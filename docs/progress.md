@@ -1076,3 +1076,15 @@ functions (`register_locals_functions`, NN-5.1: -28 % instructions there). Clang
 RECOMP_OPTIMIZATION_SURVEY.md E2) and ThinLTO: no consistent runtime gain on the desktop or the Odin. FH1-nx's Switch
 build is GCC (devkitA64), where sa2-nx's PGO gave about 15 %, so GCC PGO and LTO stay worth one console A/B each,
 after natives of the hottest functions from a stack-sampled console profile (porting guide 9.3).
+
+**The ring thread at stock clocks, by function (2026-10-26).** First stack-sampled console profile
+(`switch_profile_stacks`, free roam, 1020 MHz; the run was the 7f5356d NRO, whose ELF a rebuild reproduced byte for
+byte: builds are deterministic, and each tested build's ELF is kept in `.local/elf/` from now on). "GPU Commands":
+register writes about 38 % (the SDK's WriteRegister 16 %, WriteRegistersFromMem 7.8 %, FH1-nx's WriteRegister 7.6 %,
+IsKnownRegister 4.3 %), EmpujarDiferencias 9 %, Dibujar 7 %, XXH3 6 % (shader loads, geometry), the packet walk about
+10 %. Shader constants (SET_CONSTANT, LOAD_ALU_CONSTANT: thousands of runs a frame) went register by register through
+two virtual WriteRegisters each, since the base class's bulk path leaves constant runs to the backends; FH1-nx's
+WriteRegistersFromMem now stores a run inside the constant range in one swap-copy (its Tocar already covers the run;
+a constant write has no other effect). Game thread 82FB4AF8: sub_8300D580 17.5 % (a large float and vector routine),
+sub_82FB76C0 8.4 %, sub_82F496F8 8.0 %, sub_8301CC08 7.2 %: candidates for `register_locals_functions` (NN-5.1) or
+natives. The game threads' stacks do not walk (generated code is built with -fomit-frame-pointer): use pc self time.

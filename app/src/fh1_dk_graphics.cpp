@@ -235,8 +235,22 @@ void Deko3dCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
 }
 
 void Deko3dCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_t* base, uint32_t num_registers) {
-  if (num_registers) {
-    Tocar(start_index, start_index + num_registers - 1);
+  if (!num_registers) {
+    return;
+  }
+  Tocar(start_index, start_index + num_registers - 1);
+  // A run of shader constants (ALU, fetch, boolean and loop: SET_CONSTANT and LOAD_ALU_CONSTANT, thousands a frame)
+  // is stored in one swap-copy. The base class writes such runs one register at a time through the virtual
+  // WriteRegister (for backends that track constants by register; Tocar above covers the run here), and for a
+  // constant that only stores the value: no state hash, no side effect. It was about a third of the ring thread's
+  // time with the other register paths (console profile, 2026-10-26).
+  if (start_index >= gr::XE_GPU_REG_SHADER_CONSTANT_000_X &&
+      uint64_t(start_index) + num_registers - 1 <= gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
+    uint32_t* valores = register_file_->values + start_index;
+    for (uint32_t i = 0; i < num_registers; ++i) {
+      valores[i] = rex::byte_swap(base[i]);
+    }
+    return;
   }
   CommandProcessor::WriteRegistersFromMem(start_index, base, num_registers);
 }
