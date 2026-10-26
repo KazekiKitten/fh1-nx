@@ -1,0 +1,206 @@
+# Forza Horizon 1 for the Nintendo Switch (FH1-nx): the title NRO.
+#
+# FH1's recompiled code (../generated, produced with Pinyon Shift's ShiftGlue generator) on the merged SDK
+# (~/Port/sdk-fh1nx, branch fh1-nx-switch: ShiftGlue + sa2-nx's Horizon layer; docs/sdk-merge.md). Step 2.2 (docs/plan.md):
+# the game with the SDK's null renderer, before the deko3d renderer and Pinyon Shift's host code come in.
+#
+#   tools/switch/build_title.sh            (configures out/nx-title and builds out/nx-title/fh1nx.nro)
+
+cmake_minimum_required(VERSION 3.25)
+project(fh1nx LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT REXGLUE_PLATFORM_SWITCH)
+    message(FATAL_ERROR "app/ builds the Switch NRO only (toolchain tools/switch/cmake/switch-devkitA64.cmake)")
+endif()
+
+set(REXSDK_DIR "$ENV{HOME}/Port/sdk-fh1nx" CACHE PATH "The merged ReXGlue SDK (sdk-fh1nx worktree)")
+set(FH1_GENERATED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../generated" CACHE PATH "FH1's generated trees")
+set(REXGLUE_SWITCH_NO_NVK ON CACHE BOOL "FH1-nx draws with deko3d, never NVK" FORCE)
+add_subdirectory("${REXSDK_DIR}" rexglue-sdk EXCLUDE_FROM_ALL)
+
+# The generated headers get the merged SDK's GCC macros (tools/switch/fix_generated_pch.py; idempotent).
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+set(_fh1_trees default speech xmedia)
+set(_fh1_pchs)
+foreach(_tree IN LISTS _fh1_trees)
+    list(APPEND _fh1_pchs "${FH1_GENERATED_ROOT}/${_tree}/pinyon_shift_pch.h")
+endforeach()
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/fix_generated_pch.py"
+                        ${_fh1_pchs}
+                RESULT_VARIABLE _fh1_pch_result)
+if(_fh1_pch_result)
+    message(FATAL_ERROR "fix_generated_pch.py failed")
+endif()
+# The guest functions src/fh1_guest_fixes.cpp overrides are called through their weak names (idempotent).
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
+                        "${FH1_GENERATED_ROOT}/default" 83133430 831335F0
+                RESULT_VARIABLE _fh1_route_result)
+if(_fh1_route_result)
+    message(FATAL_ERROR "route_host_overrides.py failed")
+endif()
+
+foreach(_tree IN LISTS _fh1_trees)
+    include("${FH1_GENERATED_ROOT}/${_tree}/sources.cmake")
+    string(TOUPPER "${_tree}" _upper)
+    set(FH1_${_upper}_SOURCES ${GENERATED_SOURCES})
+endforeach()
+unset(GENERATED_SOURCES)
+# The executable's image registers through PPCFuncMappings (pinyon_shift_init.cpp); only the facade modules use
+# their registration entry point (as in Pinyon Shift's PinyonShiftRexGlue.cmake).
+list(FILTER FH1_DEFAULT_SOURCES EXCLUDE REGEX "/pinyon_shift_register\\.cpp$")
+# The facades' registration files are one function of tens of thousands of SetFunction calls that runs once: GCC -O3
+# takes minutes on such a file, -O0 seconds (sa2-nx).
+set_source_files_properties("${FH1_GENERATED_ROOT}/speech/pinyon_shift_register.cpp"
+                            "${FH1_GENERATED_ROOT}/xmedia/pinyon_shift_register.cpp"
+                            PROPERTIES COMPILE_OPTIONS -O0 SKIP_PRECOMPILE_HEADERS ON)
+
+# The options every generated unit gets (Pinyon Shift's: no strict aliasing; GCC never contracts FP here either).
+set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -g0)
+
+function(fh1_recomp_library target_name tree)
+    string(TOUPPER "${tree}" _upper)
+    add_library(${target_name} ${ARGN} ${FH1_${_upper}_SOURCES})
+    target_include_directories(${target_name} PRIVATE "${FH1_GENERATED_ROOT}/${tree}")
+    target_link_libraries(${target_name} PRIVATE rex::runtime)
+    rexglue_apply_target_settings(${target_name})
+    target_precompile_headers(${target_name} PRIVATE "${FH1_GENERATED_ROOT}/${tree}/pinyon_shift_pch.h")
+    target_compile_options(${target_name} PRIVATE ${FH1_RECOMP_OPTIONS})
+endfunction()
+
+fh1_recomp_library(fh1nx_recomp default OBJECT)
+# The facades: static archives, hidden visibility (their generated globals share names with the executable's).
+fh1_recomp_library(fh1nx_speech speech STATIC)
+fh1_recomp_library(fh1nx_xmedia xmedia STATIC)
+set_target_properties(fh1nx_speech fh1nx_xmedia PROPERTIES CXX_VISIBILITY_PRESET hidden)
+
+# Pinyon Shift's host code, vendored in pinyon/ (pinyon/README.md): the generated code calls ~200 of its hooks directly (the manifest's
+# mid-function hooks), and they reach most of the host (saves, UI, DLC, mods). Its own entry point, application object,
+# crash reporters and x86 CPU guard stay out; src/main.cpp is FH1-nx's.
+set(PINYON_SHIFT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/pinyon")
+set(FH1_PINYON_SOURCES
+    pinyon_shift_diagnostics.cpp
+    pinyon_shift_runtime_hooks.cpp
+    save_backups.cpp
+    cheats.cpp
+    cheats_map.cpp
+    audio_mix.cpp
+    dev_options.cpp
+    fh1_render_test.cpp
+    telemetry/forza_dash.cpp
+    telemetry/telemetry_out.cpp
+    dlc_token_unlocks.cpp
+    dlc_treasure_map.cpp
+    hud_toggle.cpp
+    auto_start.cpp
+    guest_native/guest_native.cpp
+    guest_native/crt_math.cpp
+    guest_native/lzx_decoder.cpp
+    guest_native/title_waits.cpp
+    guest_native/voice_chat.cpp
+    guest_native/retire_code.cpp
+    guest_native/fmod_stereo.cpp
+    guest_native/fmod_dsp.cpp
+    guest_native/fmod_output.cpp
+    guest_native/reference_verify.cpp
+    dlc/rally_progress.cpp
+    dlc/rally_pace_notes.cpp
+    dlc/rally_audio_probe.cpp
+    stall_dump.cpp
+    save/car_cards.cpp
+    save/live_profile.cpp
+    save/profile_body.cpp
+    mod/mod_host.cpp
+    mod/overlay_device.cpp
+    ui/fh1_ui_api.cpp
+    ui/ui_strings.cpp
+    ui/host_style.cpp
+    ui/hostui/fh1_archive.cpp
+    ui/hostui/glyph_atlas.cpp
+    ui/hostui/host_ui.cpp
+    ui/hostui/menu.cpp
+    ui/hostui/pad_glyphs.cpp
+    ui/hostui/vector_font.cpp
+    ui/hostui/xds_texture.cpp
+    ui/settings_menu.cpp
+    ui/music.cpp
+    ui/photo_export.cpp
+    ui/png_writer.cpp
+    ui/xam_dialogs.cpp
+    ui/achievements_menu.cpp
+    ui/touch_pad.cpp
+    config/host_config.cpp
+    platform/host_platform.cpp
+    platform/sha256.cpp
+    native_renderer/d3d_census.cpp
+    native_renderer/d3d_draw.cpp
+    native_renderer/graphics_hooks.cpp
+    native_renderer/guest_output_renderer.cpp
+    native_renderer/shader_capture.cpp)
+list(TRANSFORM FH1_PINYON_SOURCES PREPEND "${PINYON_SHIFT_DIR}/src/")
+list(APPEND FH1_PINYON_SOURCES "${REXSDK_DIR}/thirdparty/crypto/sha256.cpp")
+
+# Step 3: the deko3d renderer (src/renderer, the one the replay NRO runs) and its graphics system (src/fh1_dk_graphics.cpp).
+# nfsmw_dk_glsl.cpp is nfsmw-nx's SPIR-V to GLSL path, which FH1's shader package does not use. uam compiles the GLSL
+# to DKSH on the console (out/switch/uam, built by the replay's setup: docs/console-testing.md).
+set(FH1_RENDERER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../src/renderer")
+file(GLOB FH1_RENDERER_SOURCES CONFIGURE_DEPENDS "${FH1_RENDERER_DIR}/*.cpp")
+list(FILTER FH1_RENDERER_SOURCES EXCLUDE REGEX "/nfsmw_dk_glsl\\.cpp$")
+set(FH1_UAM_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../out/switch/uam/libuamlib.a" CACHE FILEPATH "uam for the Switch")
+
+add_executable(fh1nx
+    src/main.cpp
+    src/fh1_static_modules.cpp
+    src/fh1_dk_graphics.cpp
+    src/fh1_dk_apoyo.cpp
+    src/fh1_guest_fixes.cpp
+    ${FH1_RENDERER_SOURCES}
+    ${FH1_PINYON_SOURCES})
+target_include_directories(fh1nx PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
+                           "${FH1_GENERATED_ROOT}/default" "${REXSDK_DIR}/thirdparty/imgui")
+target_compile_definitions(fh1nx PRIVATE PINYON_SHIFT_CPU_BASELINE="armv8-a" PINYON_SHIFT_VERSION="fh1-nx")
+target_include_directories(fh1nx PRIVATE "${FH1_RENDERER_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/uam")
+target_link_libraries(fh1nx PRIVATE "${FH1_UAM_LIBRARY}" deko3d)
+target_link_libraries(fh1nx PRIVATE fh1nx_recomp rex::runtime)
+rexglue_configure_target(fh1nx GPU_PLUGINS fh1)
+
+# Each facade goes into the NRO as one object: its archive partially linked (ld -r), every symbol it did not export
+# made local, and its two entry points renamed for src/fh1_static_modules.cpp (sa2-nx's Data_DLL scheme).
+# --force-group-allocation: COMDAT groups become ordinary sections resolved inside the module.
+get_filename_component(_switch_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+foreach(_facade IN ITEMS SpeechFacade:fh1nx_speech XMediaFacade:fh1nx_xmedia)
+    string(REPLACE ":" ";" _parts "${_facade}")
+    list(GET _parts 0 _name)
+    list(GET _parts 1 _lib)
+    set(_object "${CMAKE_CURRENT_BINARY_DIR}/${_lib}_linked.o")
+    add_custom_command(OUTPUT "${_object}"
+        COMMAND "${_switch_bin}/aarch64-none-elf-ld" -r --force-group-allocation -o "${_object}.tmp"
+                --whole-archive $<TARGET_FILE:${_lib}> --no-whole-archive
+        COMMAND "${CMAKE_OBJCOPY}" --localize-hidden
+                --redefine-sym ReXModule_Register=ReXModule_Register_${_name}
+                --redefine-sym ReXModule_GetImageInfo=ReXModule_GetImageInfo_${_name}
+                "${_object}.tmp" "${_object}"
+        DEPENDS ${_lib}
+        COMMENT "Linking ${_name} into one object for the NRO"
+        VERBATIM)
+    set_source_files_properties("${_object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    target_sources(fh1nx PRIVATE "${_object}")
+endforeach()
+
+# The Switch build's fixed settings (fh1_switch_defaults.toml) are compiled in and applied before the player's
+# fh1nx.toml, which is written next to the NRO from fh1_switch.toml when there is none.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch_defaults.toml" FH1_BUILTIN_CONFIG)
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch.toml" FH1_PLAYER_CONFIG)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch_defaults.toml" "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch.toml")
+configure_file(src/fh1_builtin_config.h.in "${CMAKE_CURRENT_BINARY_DIR}/builtin_config/fh1_builtin_config.h" @ONLY)
+target_include_directories(fh1nx PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/builtin_config")
+target_compile_options(fh1nx PRIVATE -g1)
+target_link_options(fh1nx PRIVATE -g1)
+
+rexglue_switch_add_nro(fh1nx
+    NAME "Forza Horizon (FH1-nx)"
+    AUTHOR "FH1-nx"
+    VERSION "0.2.0")

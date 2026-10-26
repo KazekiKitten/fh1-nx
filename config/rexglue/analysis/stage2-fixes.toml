@@ -1,0 +1,376 @@
+# Stage 2 fixes: referenced code-pointer targets the analysis missed,
+# plus a truncated jump table. Evidence: port/docs/STAGE2-ANALYSIS-CATALOGUE.md.
+# Source: tools/find-fh1-missing-thunks.py + sa2-nx tools/pointer_audit.py
+# (thunks) and tools/switch_check.py (table bound). Import thunks
+# ("outranked by import") are excluded. Sizes clipped to next boundary.
+
+# sub_829EB348: byte table at 0x820C5DA8, 64 cases (bound at 0x829EB44C); generated 24 cases (tools/switch_check.py)
+[[switch_tables]]
+address = 0x829EB474
+register = 10
+labels = [
+    0x829EB4FC, 0x829EB508, 0x829EB514, 0x829EB520, 0x829EB52C, 0x829EB538, 0x829EB544, 0x829EB550,
+    0x829EB560, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478,
+    0x829EB478, 0x829EB478, 0x829EB4B8, 0x829EB484, 0x829EB478, 0x829EB478, 0x829EB4C0, 0x829EB478,
+    0x829EB788, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB4B8, 0x829EB488,
+    0x829EB478, 0x829EB478, 0x829EB4C0, 0x829EB478, 0x829EB780, 0x829EB478, 0x829EB478, 0x829EB478,
+    0x829EB478, 0x829EB478, 0x829EB4B8, 0x829EB48C, 0x829EB4B8, 0x829EB490, 0x829EB4C0, 0x829EB478,
+    0x829EB500, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB798, 0x829EB478, 0x829EB478, 0x829EB478,
+    0x829EB478, 0x829EB478, 0x829EB478, 0x829EB478, 0x829EB800, 0x829EB478, 0x829EB478, 0x829EB478,
+]
+
+# Code pointers whose targets were not registered.
+[functions."824A13B0"]
+size = 0x10
+
+[functions."824A13C0"]
+size = 0x10
+
+[functions."824A13D0"]
+size = 0x10
+
+[functions."824A13E0"]
+size = 0x10
+
+[functions."824A13F0"]
+size = 0x10
+
+[functions."824A1400"]
+size = 0x10
+
+[functions."824A1410"]
+size = 0x10
+
+[functions."824A1420"]
+size = 0x10
+
+[functions."824A1430"]
+size = 0x10
+
+[functions."824A1440"]
+size = 0x10
+
+[functions."824A1450"]
+size = 0x10
+
+[functions."824A1478"]
+size = 0x10
+
+[functions."826DA9C0"]
+size = 0xC
+
+[functions."827A8808"]
+size = 0x10
+
+[functions."827A8818"]
+size = 0x10
+
+[functions."8288238C"]
+size = 0x48
+
+[functions."829BA0F8"]
+size = 0x14
+
+[functions."829C1090"]
+size = 0x1C
+
+[functions."829C8978"]
+size = 0xE8
+
+[functions."829D70C0"]
+size = 0x30
+
+[functions."82A95FD0"]
+size = 0x8
+
+[functions."82A95FD8"]
+size = 0x8
+
+[functions."82A95FE0"]
+size = 0x8
+
+[functions."82A962A8"]
+size = 0x2C
+
+[functions."82A98480"]
+size = 0x8
+
+[functions."82A98488"]
+size = 0x8
+
+[functions."82A98490"]
+size = 0x8
+
+[functions."82A98B98"]
+size = 0x8
+
+[functions."82A98BA0"]
+size = 0x8
+
+[functions."82A98BA8"]
+size = 0x8
+
+[functions."82AA9B28"]
+size = 0x24
+
+[functions."82AAC9F8"]
+size = 0x8
+
+[functions."82AACA00"]
+size = 0x8
+
+[functions."82AACA08"]
+size = 0x8
+
+[functions."82D0000C"]
+size = 0x40
+
+[functions."82D19840"]
+size = 0x4
+
+[functions."82D4EFD0"]
+size = 0x2C
+
+[functions."82E873C0"]
+size = 0x8
+
+[functions."82E9BBC0"]
+size = 0x8
+
+[functions."82E9BBC8"]
+size = 0x8
+
+[functions."82E9BBE0"]
+size = 0x8
+
+[functions."82EAF178"]
+size = 0x8
+
+[functions."82EC0380"]
+size = 0x1C
+
+[functions."82EF6118"]
+size = 0xFC
+
+[functions."82EF8508"]
+size = 0x8
+
+[functions."82EF8EE8"]
+size = 0xC
+
+[functions."82EFB3A0"]
+size = 0x18
+
+[functions."82EFC060"]
+size = 0x18
+
+[functions."82F00338"]
+size = 0x20
+
+[functions."82F02998"]
+size = 0x10
+
+[functions."82F13648"]
+size = 0x8
+
+[functions."82F25A28"]
+size = 0x20
+
+[functions."82F25A48"]
+size = 0xC
+
+[functions."82F67A98"]
+size = 0x10
+
+[functions."830003E8"]
+size = 0x40
+
+[functions."83001048"]
+size = 0x8
+
+[functions."83001050"]
+size = 0x4
+
+[functions."83001348"]
+size = 0x100
+
+[functions."83051638"]
+size = 0xC
+
+[functions."830B0000"]
+size = 0x44
+
+[functions."830B0098"]
+size = 0x20
+
+[functions."830BABF8"]
+size = 0x2C
+
+[functions."830C7CE0"]
+size = 0x8
+
+[functions."830C82D0"]
+size = 0x8
+
+[functions."830C82E0"]
+size = 0x8
+
+[functions."831002E0"]
+size = 0x8
+
+[functions."831006E0"]
+size = 0x8
+
+[functions."831006E8"]
+size = 0x8
+
+[functions."831006F0"]
+size = 0x8
+
+[functions."831006F8"]
+size = 0x8
+
+[functions."83100700"]
+size = 0x8
+
+[functions."83102230"]
+size = 0x8
+
+[functions."83102238"]
+size = 0x24
+
+[functions."83102428"]
+size = 0x8
+
+[functions."8310D1C8"]
+size = 0x8
+
+[functions."83140008"]
+size = 0x4
+
+[functions."8314000C"]
+size = 0x10
+
+[functions."8314001C"]
+size = 0x10
+
+[functions."8314002C"]
+size = 0x8
+
+[functions."83143078"]
+size = 0x2C
+
+[functions."83146428"]
+size = 0x4
+
+[functions."8314D8A0"]
+size = 0x8
+
+[functions."8314D8A8"]
+size = 0x8
+
+[functions."8314D8B0"]
+size = 0x8
+
+[functions."8314D8B8"]
+size = 0x8
+
+[functions."8314D8C0"]
+size = 0x8
+
+[functions."8314D8C8"]
+size = 0x8
+
+[functions."8314D8D0"]
+size = 0x8
+
+[functions."8314D8D8"]
+size = 0x8
+
+[functions."8314D8E0"]
+size = 0x8
+
+[functions."8314D8E8"]
+size = 0x8
+
+[functions."8314D8F0"]
+size = 0x8
+
+[functions."8314D8F8"]
+size = 0x8
+
+[functions."8314D900"]
+size = 0x8
+
+[functions."8314D908"]
+size = 0x8
+
+[functions."8314D910"]
+size = 0x8
+
+[functions."8314E160"]
+size = 0x8
+
+[functions."83150E38"]
+size = 0x8
+
+[functions."83150E40"]
+size = 0x8
+
+[functions."83150E48"]
+size = 0x8
+
+[functions."83150E50"]
+size = 0x24
+
+[functions."83150ED0"]
+size = 0x8
+
+[functions."83150ED8"]
+size = 0x8
+
+[functions."83150EE0"]
+size = 0x8
+
+[functions."83150EE8"]
+size = 0x24
+
+[functions."83155B58"]
+size = 0x10
+
+[functions."83155BE8"]
+size = 0x1C
+
+[functions."83155C28"]
+size = 0x4
+
+[functions."83155CA8"]
+size = 0x20
+
+[functions."83155CC8"]
+size = 0x8
+
+[functions."83155CD0"]
+size = 0x18
+
+[functions."83155DA0"]
+size = 0x10
+
+[functions."83155E08"]
+size = 0x10
+
+[functions."83155E18"]
+size = 0x18
+
+[functions."83155E80"]
+size = 0xC
+
+[functions."831D4A90"]
+size = 0x4
+
+[functions."831E0000"]
+size = 0x4
+
+[functions."831E0004"]
+size = 0x8
+

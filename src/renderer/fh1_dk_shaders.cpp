@@ -1,0 +1,408 @@
+// FH1-nx: the game shaders' GLSL package and their variants. See fh1_dk_shaders.h.
+
+#include "fh1_dk_shaders.h"
+
+#include <zstd.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+namespace fh1::deko {
+
+namespace {
+
+#pragma pack(push, 1)
+struct Cabecera {
+  char magia[4];
+  uint32_t version, cuenta, diccionario, tabla, datos, reservado[2];
+};
+#pragma pack(pop)
+static_assert(sizeof(Cabecera) == 32, "tools/deko3d_shader_package.py's header");
+
+constexpr char kDefine[] = "#define SPIRV_CROSS_CONSTANT_ID_";
+
+}  // namespace
+
+PaqueteGlsl::~PaqueteGlsl() { Vaciar(); }
+
+void PaqueteGlsl::Vaciar() {
+  ZSTD_freeDCtx(contexto_);
+  ZSTD_freeDDict(diccionario_);
+  contexto_ = nullptr;
+  diccionario_ = nullptr;
+  datos_ = nullptr;
+  entradas_ = {};
+  archivo_.clear();
+}
+
+bool PaqueteGlsl::Cargar(std::vector<uint8_t> archivo, std::string& motivo) {
+  std::lock_guard<std::mutex> bloqueo(mutex_);
+  Vaciar();
+  if (archivo.size() < sizeof(Cabecera)) {
+    motivo = "too short";
+    return false;
+  }
+  Cabecera c;
+  std::memcpy(&c, archivo.data(), sizeof(c));
+  const uint64_t fin_tabla = uint64_t(c.tabla) + uint64_t(c.cuenta) * sizeof(Entrada);
+  if (std::memcmp(c.magia, "BDKG", 4) != 0 || c.version != 1) {
+    motivo = "not a BDKG version 1 GLSL package";
+    return false;
+  }
+  if (sizeof(Cabecera) + uint64_t(c.diccionario) > archivo.size() || fin_tabla > archivo.size() ||
+      c.datos > archivo.size() || c.tabla % alignof(Entrada) != 0) {
+    motivo = "header out of bounds";
+    return false;
+  }
+  const auto* entradas = reinterpret_cast<const Entrada*>(archivo.data() + c.tabla);
+  for (uint32_t i = 0; i < c.cuenta; ++i) {
+    if (uint64_t(c.datos) + entradas[i].desplazamiento + entradas[i].comprimido > archivo.size() ||
+        (i && entradas[i - 1].hash >= entradas[i].hash)) {
+      motivo = "entry " + std::to_string(i) + " out of bounds or out of order";
+      return false;
+    }
+  }
+  archivo_ = std::move(archivo);
+  entradas_ = {reinterpret_cast<const Entrada*>(archivo_.data() + c.tabla), c.cuenta};
+  datos_ = archivo_.data() + c.datos;
+  diccionario_ = c.diccionario ? ZSTD_createDDict(archivo_.data() + sizeof(Cabecera), c.diccionario) : nullptr;
+  contexto_ = ZSTD_createDCtx();
+  if (!contexto_ || (c.diccionario && !diccionario_)) {
+    Vaciar();
+    motivo = "zstd could not create the context or the dictionary";
+    return false;
+  }
+  return true;
+}
+
+bool PaqueteGlsl::Cargar(const std::filesystem::path& ruta, std::string& motivo) {
+  FILE* f = std::fopen(ruta.string().c_str(), "rb");
+  if (!f) {
+    motivo = "cannot open " + ruta.string();
+    return false;
+  }
+  std::vector<uint8_t> archivo;
+  if (std::fseek(f, 0, SEEK_END) == 0) {
+    const long n = std::ftell(f);
+    if (n > 0 && std::fseek(f, 0, SEEK_SET) == 0) {
+      archivo.resize(size_t(n));
+      if (std::fread(archivo.data(), 1, archivo.size(), f) != archivo.size()) {
+        archivo.clear();
+      }
+    }
+  }
+  std::fclose(f);
+  if (archivo.empty()) {
+    motivo = "cannot read " + ruta.string();
+    return false;
+  }
+  return Cargar(std::move(archivo), motivo);
+}
+
+const PaqueteGlsl::Entrada* PaqueteGlsl::Buscar(uint64_t hash) const {
+  const auto it = std::lower_bound(entradas_.begin(), entradas_.end(), hash,
+                                   [](const Entrada& e, uint64_t h) { return e.hash < h; });
+  return it != entradas_.end() && it->hash == hash ? &*it : nullptr;
+}
+
+std::string PaqueteGlsl::Glsl(const Entrada& e) const {
+  std::string texto(e.bytes, '\0');
+  std::lock_guard<std::mutex> bloqueo(mutex_);
+  if (!contexto_) {
+    return {};
+  }
+  const size_t n = diccionario_
+                       ? ZSTD_decompress_usingDDict(contexto_, texto.data(), texto.size(), datos_ + e.desplazamiento,
+                                                    e.comprimido, diccionario_)
+                       : ZSTD_decompressDCtx(contexto_, texto.data(), texto.size(), datos_ + e.desplazamiento,
+                                             e.comprimido);
+  if (ZSTD_isError(n) || n != e.bytes) {
+    return {};
+  }
+  return texto;
+}
+
+std::vector<ConstanteEspecializacion> ConstantesDeclaradas(std::string_view glsl) {
+  std::vector<ConstanteEspecializacion> r;
+  const std::string texto(glsl);  // strtoul needs the terminator
+  for (size_t p = 0; (p = texto.find(kDefine, p)) != std::string::npos;) {
+    p += sizeof(kDefine) - 1;
+    char* fin = nullptr;
+    const uint32_t id = uint32_t(std::strtoul(texto.c_str() + p, &fin, 10));
+    const uint32_t valor = uint32_t(std::strtoul(fin, nullptr, 0));
+    r.push_back({id, valor});
+  }
+  // A shader may define one in more than one place (a pass's #ifndef default and a variant's define): the first,
+  // as the preprocessor keeps it.
+  std::stable_sort(r.begin(), r.end(), [](const auto& a, const auto& b) { return a.id < b.id; });
+  r.erase(std::unique(r.begin(), r.end(), [](const auto& a, const auto& b) { return a.id == b.id; }), r.end());
+  return r;
+}
+
+uint64_t Fnv1a64(std::string_view texto) {
+  uint64_t h = 0xcbf29ce484222325ull;
+  for (const char c : texto) {
+    h = (h ^ uint8_t(c)) * 0x100000001b3ull;
+  }
+  return h;
+}
+
+std::string Variante(std::string_view glsl, std::span<const ConstanteEspecializacion> declaradas,
+                     std::span<const ConstanteEspecializacion> valores, uint64_t* clave) {
+  std::string defines;
+  for (const ConstanteEspecializacion& d : declaradas) {
+    for (const ConstanteEspecializacion& v : valores) {
+      if (v.id == d.id && v.valor != d.valor) {
+        char linea[64];
+        std::snprintf(linea, sizeof(linea), "%s%u %uu\n", kDefine, d.id, v.valor);
+        defines += linea;
+        break;
+      }
+    }
+  }
+  std::string texto;
+  const size_t nl = glsl.find('\n');
+  if (defines.empty() || nl == std::string_view::npos) {
+    texto = glsl;
+  } else {
+    texto.reserve(glsl.size() + defines.size());
+    texto.append(glsl.substr(0, nl + 1));
+    texto += defines;
+    texto.append(glsl.substr(nl + 1));
+  }
+  if (clave) {
+    *clave = Fnv1a64(texto);
+  }
+  return texto;
+}
+
+namespace {
+
+// The packed formats' decoders, as xenia's shader interpreter decodes them (with the unsigned components shifted
+// down to bit 0). Signed fractions clamp at -1: the fetch's signed_rf_mode 0, the only one FH1's fetches use.
+constexpr char kDesempaquetar[] = R"(vec4 fh1_desempaquetar(uint v, uvec3 bits, uvec3 desde, bool con_signo, bool normalizado)
+{
+    vec3 r;
+    if (con_signo) {
+        ivec3 s = ivec3(uvec3(v) << (uvec3(32u) - bits - desde)) >> ivec3(uvec3(32u) - bits);
+        r = vec3(s);
+        if (normalizado) r = max(vec3(-1.0), r / vec3((uvec3(1u) << (bits - uvec3(1u))) - uvec3(1u)));
+    } else {
+        r = vec3((uvec3(v) >> desde) & ((uvec3(1u) << bits) - uvec3(1u)));
+        if (normalizado) r /= vec3((uvec3(1u) << bits) - uvec3(1u));
+    }
+    return vec4(r, 1.0);
+}
+)";
+
+}  // namespace
+
+std::string RemapearEntradas(std::string_view glsl, std::span<const EntradaVs> entradas, std::string* error) {
+  std::string r(glsl);
+  bool con_desempaquetar = false;
+  for (size_t n = 0; n < entradas.size(); ++n) {
+    const EntradaVs& e = entradas[n];
+    if (e.Identidad()) {
+      continue;
+    }
+    const std::string clave = "layout(location = " + std::to_string(n) + ") in vec4 ";
+    // Inputs only: an output at the same location reads "out".
+    const size_t inicio = r.find(clave);
+    const size_t fin_nombre = inicio == std::string::npos ? std::string::npos : r.find(';', inicio + clave.size());
+    if (fin_nombre == std::string::npos) {
+      if (error) {
+        *error = "no vec4 input at location " + std::to_string(n);
+      }
+      return std::string(glsl);
+    }
+    const std::string nombre = r.substr(inicio + clave.size(), fin_nombre - inicio - clave.size());
+    const std::string propio = nombre + "_fh1";
+    std::string valor = propio;
+    std::string declaracion = "layout(location = " + std::to_string(n) + ") in ";
+    if (e.empaquetado != Empaquetado::kNinguno) {
+      const bool a = e.empaquetado == Empaquetado::k10_11_11;
+      valor = std::string("fh1_desempaquetar(") + propio + (a ? ", uvec3(11u, 11u, 10u), uvec3(0u, 11u, 22u), "
+                                                              : ", uvec3(10u, 11u, 11u), uvec3(0u, 10u, 21u), ") +
+              (e.con_signo ? "true, " : "false, ") + (e.normalizado ? "true)" : "false)");
+      declaracion += "uint " + propio + ";";
+      con_desempaquetar = true;
+    } else {
+      declaracion += "vec4 " + propio + ";";
+    }
+    std::string expresion;
+    if (e.remapeo == kRemapeoIdentidad) {
+      expresion = valor;
+    } else {
+      expresion = "vec4(";
+      for (uint32_t c = 0; c < 4; ++c) {
+        const uint32_t d = (e.remapeo >> (c * 3)) & 0x7;
+        expresion += c ? ", " : "";
+        if (d == 4) {
+          expresion += "0.0";
+        } else if (d == 5) {
+          expresion += "1.0";
+        } else {
+          expresion += "(" + valor + ")." + "xyzw"[d <= 3 ? d : c];
+        }
+      }
+      expresion += ")";
+    }
+    r.replace(inicio, fin_nombre + 1 - inicio, declaracion + "\n#define " + nombre + " " + expresion);
+  }
+  if (con_desempaquetar) {
+    // Ahead of the first input declaration: after the #version and #extension lines, before any use.
+    const size_t primera = r.find("layout(location = ");
+    r.insert(primera == std::string::npos ? r.size() : primera, kDesempaquetar);
+  }
+  return r;
+}
+
+std::vector<uint32_t> UbicacionesRenut(std::string_view glsl) {
+  std::vector<uint32_t> r;
+  const size_t linea = glsl.find("// banjo-dk ");
+  if (linea == std::string_view::npos) {
+    return r;
+  }
+  const size_t fin = glsl.find('\n', linea);
+  const std::string_view l = glsl.substr(linea, fin == std::string_view::npos ? std::string_view::npos : fin - linea);
+  const size_t vin = l.find(" vin=");
+  if (vin == std::string_view::npos) {
+    return r;
+  }
+  const std::string_view lista = l.substr(vin + 5, l.find(' ', vin + 5) - (vin + 5));
+  for (size_t p = 0; p < lista.size();) {
+    const size_t coma = std::min(lista.find(',', p), lista.size());
+    r.push_back(uint32_t(std::strtoul(std::string(lista.substr(p, coma - p)).c_str(), nullptr, 10)));
+    p = coma + 1;
+  }
+  return r;
+}
+
+int32_t UbicacionRenut(uint8_t uso, uint8_t indice) {
+  // DeclUsage: 0 Position, 1 BlendWeight, 2 BlendIndices, 3 Normal, 5 TexCoord, 6 Tangent, 7 Binormal, 10 Color.
+  switch (uso) {
+    case 0:
+      return indice <= 4 ? int32_t(indice) : -1;
+    case 3:
+      return indice == 0 ? 5 : indice == 1 ? 23 : -1;
+    case 6:
+      return indice == 0 ? 6 : -1;
+    case 7:
+      return indice == 0 ? 7 : -1;
+    case 5:
+      return indice <= 3 ? 8 + int32_t(indice) : indice <= 10 ? 12 + int32_t(indice) : -1;
+    case 10:
+      return indice <= 1 ? 12 + int32_t(indice) : -1;
+    case 1:
+      return indice == 0 ? 14 : -1;
+    case 2:
+      return indice == 0 ? 15 : -1;
+    default:
+      return -1;
+  }
+}
+
+bool LeerUso(std::string_view glsl, UsoShader& uso) {
+  uso = {};
+  const size_t linea = glsl.find("// banjo-dk ");
+  if (linea == std::string_view::npos) {
+    return false;
+  }
+  const size_t fin = glsl.find('\n', linea);
+  const std::string_view l = glsl.substr(linea, fin == std::string_view::npos ? std::string_view::npos : fin - linea);
+  auto campo = [&](std::string_view clave) -> std::string {
+    const size_t k = l.find(clave);
+    if (k == std::string_view::npos) {
+      return {};
+    }
+    const size_t v = k + clave.size();
+    const size_t e = l.find(' ', v);
+    return std::string(l.substr(v, e == std::string_view::npos ? std::string_view::npos : e - v));
+  };
+  uso.ubos = uint32_t(std::strtoul(campo(" ubo=").c_str(), nullptr, 16));
+  uso.ssbos = uint32_t(std::strtoul(campo(" ssbo=").c_str(), nullptr, 16));
+  uso.txq = uint32_t(std::strtoul(campo(" txq=").c_str(), nullptr, 16));
+  // texb=k:texture:sampler,... in binding order
+  const std::string texb = campo(" texb=");
+  for (size_t p = 0; p < texb.size();) {
+    const size_t coma = std::min(texb.find(',', p), texb.size());
+    unsigned k = 0, t = 0, s = 0;
+    if (std::sscanf(texb.substr(p, coma - p).c_str(), "%u:%u:%u", &k, &t, &s) == 3 && k == uso.texturas.size()) {
+      uso.texturas.push_back({uint16_t(t), uint16_t(s)});
+    }
+    p = coma + 1;
+  }
+  uso.entradas = UbicacionesRenut(glsl);
+  // The varying locations it declares (plume_deko3d.cpp, createShader).
+  static constexpr std::string_view kUbicacion = "\nlayout(location = ";
+  for (size_t p = 0; (p = glsl.find(kUbicacion, p)) != std::string_view::npos;) {
+    p += kUbicacion.size();
+    const size_t cierre = glsl.find(')', p);
+    if (cierre == std::string_view::npos) {
+      break;
+    }
+    const unsigned long n = std::strtoul(std::string(glsl.substr(p, cierre - p)).c_str(), nullptr, 10);
+    const std::string_view resto = glsl.substr(cierre);
+    if (n < 32 && resto.starts_with(") in ")) {
+      uso.lee |= 1u << n;
+    } else if (n < 32 && resto.starts_with(") out ")) {
+      uso.escribe |= 1u << n;
+    }
+  }
+  // The vertex fetch slots it reads by literal index: g_UboShared.v[36u..59u], one component (.x) or the whole vector.
+  static constexpr std::string_view kCompartidas = "g_UboShared.v[";
+  for (size_t p = 0; (p = glsl.find(kCompartidas, p)) != std::string_view::npos;) {
+    p += kCompartidas.size();
+    char* fin = nullptr;
+    const std::string resto(glsl.substr(p, 8));
+    const unsigned long v = std::strtoul(resto.c_str(), &fin, 10);
+    if (fin != resto.c_str() && *fin == 'u' && fin[1] == ']' && v >= 66 && v < 82) {
+      uso.lee_atados = true;  // g_BoundFetch(0..15)
+    }
+    if (fin == resto.c_str() || *fin != 'u' || fin[1] != ']' || v < 36 || v >= 60) {
+      continue;  // another vector, or a computed index (vfetchBound's slot, from the draw)
+    }
+    const size_t tras = p + size_t(fin - resto.c_str()) + 2;
+    uint32_t componentes = 0xF;
+    if (tras + 1 < glsl.size() && glsl[tras] == '.') {
+      componentes = 0;
+      for (size_t q = tras + 1; q < glsl.size() && q < tras + 5; ++q) {
+        const size_t c = std::string_view("xyzw").find(glsl[q]);
+        if (c == std::string_view::npos) {
+          break;
+        }
+        componentes |= 1u << c;
+      }
+    }
+    for (uint32_t c = 0; c < 4; ++c) {
+      if ((componentes >> c) & 0x1) {
+        const uint32_t k = uint32_t(v - 36) * 4 + c;
+        uso.ranuras_fetch[k / 32] |= 1u << (k % 32);
+      }
+    }
+  }
+  // The bound inputs (tools/deko3d_shader_package.py): "// fh1-bound=<input>:<usage>.<index>,...".
+  static constexpr std::string_view kAtados = "\n// fh1-bound=";
+  if (const size_t a = glsl.find(kAtados); a != std::string_view::npos) {
+    const size_t fin = glsl.find('\n', a + 1);
+    const std::string lista(glsl.substr(a + kAtados.size(), fin == std::string_view::npos ? std::string_view::npos
+                                                                                          : fin - a - kAtados.size()));
+    for (size_t p = 0; p < lista.size();) {
+      const size_t coma = std::min(lista.find(',', p), lista.size());
+      unsigned i = 0, u = 0, k = 0;
+      if (std::sscanf(lista.substr(p, coma - p).c_str(), "%u:%u.%u", &i, &u, &k) == 3) {
+        uso.atados.push_back({uint8_t(i), uint8_t(u), uint8_t(k)});
+      }
+      p = coma + 1;
+    }
+  }
+  static constexpr std::string_view kCero = "\n// banjo-vszero=0x";
+  if (const size_t z = glsl.find(kCero); z != std::string_view::npos) {
+    uso.escribe_cero = uint32_t(std::strtoul(std::string(glsl.substr(z + kCero.size(), 8)).c_str(), nullptr, 16));
+  }
+  return true;
+}
+
+}  // namespace fh1::deko

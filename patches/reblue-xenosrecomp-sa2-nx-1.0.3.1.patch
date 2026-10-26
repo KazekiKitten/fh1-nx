@@ -1,0 +1,160 @@
+diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+index 852016c..7ee1073 100644
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -51,7 +51,9 @@
+     X(TexCoord,  7, 19) \
+     X(TexCoord,  8, 20) \
+     X(TexCoord,  9, 21) \
+-    X(TexCoord, 10, 22)
++    X(TexCoord, 10, 22) \
++    /* FH1-nx: the driver's hands and some car shaders read a second normal (32 vertex shaders). */ \
++    X(Normal,    1, 23)
+ 
+ // SPEC_CONSTANTS_ONLY keeps the HLSL below out of host C++ TUs, which IntelliSense would otherwise parse.
+ #if (!defined(__cplusplus) || defined(__INTELLISENSE__)) && !defined(SHADER_COMMON_SPEC_CONSTANTS_ONLY)
+@@ -62,7 +64,8 @@
+ #ifdef __spirv__
+ 
+ // banjo-nx: 16-byte vectors of SharedConstants (render/draw.h, kSharedConstantsUboBytes / 16).
+-#define RENUT_SHARED_VECTORS 85  // banjo-nx (2026-10-19): 1360 bytes, with g_PixelOrigin
++#define RENUT_SHARED_VECTORS 93  // banjo-nx (2026-10-19): 1360 bytes, with g_PixelOrigin; FH1-nx: 1488, with the loop
++                                 // constants
+ 
+ #ifndef BANJO_DEKO3D  // banjo-nx: the deko3d build has no push constants and no 64-bit addresses
+ struct PushConstants
+@@ -126,6 +129,9 @@ struct RenutUboShared { uint4 v[RENUT_SHARED_VECTORS]; };
+ // a draw predicated to one tile renders to; the pixel position is relative to it, as the GPU's is to the EDRAM a tile
+ // renders in.
+ #define g_PixelOrigin              RENUT_SHARED_FLOAT2(1344)
++// FH1-nx: 1360..1487, the 32 Xenos loop constants (SHADER_CONSTANT_LOOP_00..31: Direct3D gives vertex shaders 0-15
++// and pixel shaders 16-31), packed as the GPU holds them (see renutLoopConstant).
++#define g_LoopConstant(i)          RENUT_SHARED_UINT(1360 + (i)*4)
+ #define g_AlphaThreshold           RENUT_SHARED_FLOAT(552)
+ #define g_AlphaTestFunc            RENUT_SHARED_UINT(556)
+ #define g_VertexFetchDataAddress   RENUT_SHARED_UINT64(560)
+@@ -191,9 +197,11 @@ struct RenutUboShared { uint4 v[RENUT_SHARED_VECTORS]; };
+     uint4 g_BoundFetchArr[16] : packoffset(c66); \
+     float2 g_ViewportSize : packoffset(c83.x); \
+     float g_ResolutionScale : packoffset(c83.z); \
+-    float2 g_PixelOrigin : packoffset(c84.x);
++    float2 g_PixelOrigin : packoffset(c84.x); \
++    uint4 g_LoopConstantsArr[8] : packoffset(c85);
+ 
+ #define g_Booleans(i) (g_BooleansArr[(i) / 4][(i) % 4])
++#define g_LoopConstant(i) (g_LoopConstantsArr[(i) / 4][(i) % 4])
+ #define g_VertexFetchSlot(i) (g_VertexFetchSlotsArr[(i) / 4][(i) % 4])
+ #define g_MemExportStream(i) (g_MemExportStreamsArr[i])
+ #define g_BoundFetch(i) (g_BoundFetchArr[i])
+@@ -597,6 +605,12 @@ float4 tfetchCubeLevel(uint resourceDescriptorIndex, uint samplerDescriptorIndex
+     return g_TextureCubeDescriptorHeap[renutDescriptor(resourceDescriptorIndex)].SampleLevel(g_SamplerDescriptorHeap[samplerDescriptorIndex], cubeMapData.cubeMapDirections[texCoord.z], lod);
+ }
+ 
++// FH1-nx: a Xenos loop constant as the translator's i#: x the iteration count (bits 0-7), y aL's start (bits 8-15),
++// z aL's signed step (bits 16-23), as xenia reads SHADER_CONSTANT_LOOP_*. A macro: the PC build declares the shared
++// constant buffer after this file.
++#define renutLoopConstant(i) int4(int(g_LoopConstant(i) & 0xFFu), int((g_LoopConstant(i) >> 8) & 0xFFu), \
++                                  int(g_LoopConstant(i) << 8) >> 24, 0)
++
+ // Xenos rcpf / rsqf: infinities become 0 rather than clamping to FLT_MAX.
+ // banjo-nx: select(), not ?: (HLSL 2021 short-circuits ?:, which DXC writes as a branch).
+ float rcpf(float value)
+diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+index 4f02a4b..838b929 100644
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -164,6 +164,9 @@ static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
+     { DeclUsage::Normal, 2 },
+     { DeclUsage::Tangent, 0 },
+     { DeclUsage::Binormal, 0 },
++    // FH1-nx: FH1's animated track materials (ANIM_FLAG_*) pass a vector through POSITION1. Last, so the
++    // interpolators before it keep their locations.
++    { DeclUsage::Position, 1 },
+ #endif
+ };
+ 
+@@ -2376,8 +2379,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+                 value = definition->values[i].get();
+ 
+-                println("\tint4 i{} = int4({}, {}, {}, {});",
+-                    (definition->registerIndex - 8992) / 4 + i, x, y, z, w);
++                const uint32_t loopIndex = (definition->registerIndex - 8992) / 4 + i;
++                println("\tint4 i{} = int4({}, {}, {}, {});", loopIndex, x, y, z, w);
++                if (loopIndex < std::size(literalLoopConstants))
++                    literalLoopConstants[loopIndex] = true;
+             }
+ #ifdef RENUT_RECOMP
+             // One (register, count) header word followed by the values.
+@@ -2391,7 +2396,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         out += "\n";
+     }
+ 
+-    bool printedRegisters[32]{};
++    // FH1-nx: Xenos shaders address up to 64 temporaries; FH1's use up to r36 (N&B's and SA2's stayed under 32).
++    // Declaring the unused ones costs nothing, DXC removes them.
++    constexpr size_t kTemporaryRegisterCount = 64;
++    bool printedRegisters[kTemporaryRegisterCount]{};
+ 
+     uint32_t interpolatorCount = (shader->interpolatorInfo >> 5) & 0x1F;
+ 
+@@ -2442,7 +2450,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         out += "\n";
+     }
+ 
+-    for (size_t i = 0; i < 32; i++)
++    for (size_t i = 0; i < kTemporaryRegisterCount; i++)
+     {
+         if (!printedRegisters[i])
+         {
+@@ -2490,6 +2498,15 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+     out += "\tint a0 = 0;\n";
+     out += "\tint aL = 0;\n";
++#ifdef RENUT_RECOMP
++    // FH1-nx: the loop constants the loops read (i#.x/y/z, see LoopStart below). The translator names them by
++    // hardware index, so all 32 are declared; DXC drops the ones a shader does not read.
++    for (uint32_t i = 0; i < 32; i++)
++    {
++        if (!literalLoopConstants[i])
++            println("\tint4 i{0} = renutLoopConstant({0});", i);
++    }
++#endif
+     out += "\tbool p0 = false;\n";
+     out += "\tfloat ps = 0.0;\n";
+ #ifdef RENUT_RECOMP
+@@ -2505,13 +2522,20 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         out += "\tfloat4 eM3 = 0.0;\n";
+         out += "\tfloat4 eM4 = 0.0;\n";
+     }
++#endif
++#ifdef RENUT_RECOMP
++    // FH1-nx: vertex shaders fetch cube maps too (FH1's driver hands and car LOD shaders: the cube ALU
++    // instruction and tfetchCubeLevel), so both stages declare the cube directions.
++    out += "\tCubeMapData cubeMapData = (CubeMapData)0;\n";
+ #endif
+     if (isPixelShader)
+     {
+ #ifdef UNLEASHED_RECOMP
+         out += "\tfloat2 pixelCoord = 0.0;\n";
+ #endif
++#ifndef RENUT_RECOMP
+         out += "\tCubeMapData cubeMapData = (CubeMapData)0;\n";
++#endif
+ #ifdef REBLUE_RECOMP
+         if (hasShadowTexture)
+             out += "\tfloat2 shadowTapUV[8] = (float2[8])0;\n";
+diff --git a/XenosRecomp/shader_recompiler.h b/XenosRecomp/shader_recompiler.h
+index d773e35..429f603 100644
+--- a/XenosRecomp/shader_recompiler.h
++++ b/XenosRecomp/shader_recompiler.h
+@@ -42,6 +42,9 @@ struct ShaderRecompiler : StringBuffer
+     std::unordered_set<uint32_t> elseLabels;
+ #endif
+     uint32_t specConstantsMask = 0;
++    // FH1-nx: loop constants the container defines as literals (int4 i# = int4(...)); the rest come from the
++    // shared constants (renutLoopConstant).
++    bool literalLoopConstants[32]{};
+ 
+ #ifdef UNLEASHED_RECOMP
+     bool hasMtxProjection = false;

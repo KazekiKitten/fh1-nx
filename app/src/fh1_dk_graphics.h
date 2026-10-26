@@ -1,0 +1,156 @@
+// FH1-nx: the game's graphics system on deko3d (Step 3).
+//
+// The SDK's command processor (ShiftGlue's, with sa2-nx's Horizon layer) reads the ring and runs every packet the CPU
+// can see (fences, waits, interrupts, register and memory writes), as it did for the null backend in Step 2. This
+// subclass hands what it would draw to the deko3d renderer in src/renderer, the same requests the replay NRO's walker
+// builds (tools/switch/replay/source/anillo.cpp): a draw with its shaders identified in the FH1 library, a resolve or
+// clear, and the swap. The window is nfsmw-nx's deko3d provider and presenter (nfsmw_dk_presentador.h).
+//
+// Predicated tiling is drawn untiled (Pinyon Shift's fh1_untile_predicated_tiling, as in the replay): the base class
+// already selects the packets that way when untile_select_all_ is set, and a later tile's draws are dropped here.
+
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <thread>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include <rex/graphics/command_processor.h>
+#include <rex/graphics/graphics_system.h>
+#include <rex/graphics/pipeline/shader/shader.h>
+
+namespace fh1::deko {
+class PaqueteGlsl;
+}
+namespace rex::graphics {
+class Fh1FrameDump;
+}
+namespace nfsmw::nativo {
+class DestinosNativos;
+class ShadersNativos;
+struct EntradaShader;
+}  // namespace nfsmw::nativo
+
+namespace fh1nx {
+
+// true when the app should use this system (cvar fh1_renderer = "deko3d", the default on the Switch).
+bool Deko3dActivo();
+
+class Deko3dGraphicsSystem final : public rex::graphics::GraphicsSystem {
+ public:
+  Deko3dGraphicsSystem();
+  ~Deko3dGraphicsSystem() override;
+
+  std::string name() const override { return "deko3d"; }
+
+ protected:
+  void CreateProvider(bool with_presentation) override;
+  std::unique_ptr<rex::graphics::CommandProcessor> CreateCommandProcessor() override;
+};
+
+class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
+ public:
+  Deko3dCommandProcessor(Deko3dGraphicsSystem* graphics_system, rex::system::KernelState* kernel_state);
+  ~Deko3dCommandProcessor() override;
+
+  void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width, uint32_t frontbuffer_height) override;
+
+ protected:
+  bool SetupContext() override;
+  void ShutdownContext() override;
+
+  void WriteRegister(uint32_t index, uint32_t value) override;
+  void WriteRegistersFromMem(uint32_t start_index, uint32_t* base, uint32_t num_registers) override;
+  void WriteRegistersHost(uint32_t start_index, const uint32_t* values, uint32_t num_registers) override;
+
+  rex::graphics::Shader* LoadShader(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
+                                    const uint32_t* host_address, uint32_t dword_count) override;
+  bool IssueDraw(rex::graphics::xenos::PrimitiveType prim_type, uint32_t index_count,
+                 IndexBufferInfo* index_buffer_info, bool major_mode_explicit) override;
+  bool IssueCopy() override;
+
+  // The game's gamma ramp (the base class keeps the 256-entry table from the DC_LUT registers): handed to the
+  // renderer, which applies it in its output pass as the Xbox 360's display does, at the next swap.
+  void OnGammaRamp256EntryTableValueWritten() override { rampa_256_cambiada_.store(true, std::memory_order_relaxed); }
+  void OnGammaRampPWLValueWritten() override { rampa_pwl_cambiada_.store(true, std::memory_order_relaxed); }
+
+ private:
+  // A loaded microcode and the library's entry for it (nullptr: the library does not have it).
+  class ShaderDk final : public rex::graphics::Shader {
+   public:
+    ShaderDk(rex::graphics::xenos::ShaderType type, uint64_t hash, const uint32_t* dwords, uint32_t count,
+             const nfsmw::nativo::EntradaShader* entrada)
+        : Shader(type, hash, dwords, count), entrada(entrada) {}
+    const nfsmw::nativo::EntradaShader* entrada;
+  };
+
+  // Generations the renderer caches by (nfsmw_nativo_peticion.h): bumped when a register range may have changed.
+  void Tocar(uint32_t primero, uint32_t ultimo);
+  int32_t PaseDeMosaico() const;
+
+  Deko3dGraphicsSystem* sistema_;
+  std::unique_ptr<fh1::deko::PaqueteGlsl> paquete_;
+  std::unique_ptr<nfsmw::nativo::ShadersNativos> biblioteca_;
+  std::unique_ptr<nfsmw::nativo::DestinosNativos> destinos_;
+  std::unordered_map<uint64_t, std::unique_ptr<ShaderDk>> shaders_;
+
+  uint64_t generacion_vs_ = 1, generacion_constantes_vs_ = 1, generacion_constantes_ps_ = 1;
+  uint64_t generacion_fetch_ = 1, generacion_encuadre_ = 1;
+
+  struct Cuentas {
+    uint64_t dibujos = 0, copias = 0, mosaicos_saltados = 0, sin_vs = 0, sin_ps = 0, sin_destinos = 0;
+    uint64_t shaders = 0, shaders_sin_identificar = 0, swaps = 0;
+  } cuentas_;
+  uint64_t informe_swaps_ = 0;
+  // Builds the renderer's 256-entry ramp from the PWL ramp or the table and sends it.
+  void EnviarRampa(bool pwl);
+  // fh1_capture_every: the front buffer to captures/ next to the NRO.
+  void Capturar(uint32_t direccion, uint32_t formato_guest);
+
+  std::atomic<bool> rampa_256_cambiada_{false};
+  std::atomic<bool> rampa_pwl_cambiada_{false};
+  bool rampa_pwl_en_uso_ = false;
+  uint64_t rampas_enviadas_ = 0;
+  std::array<std::array<uint16_t, 3>, 256> rampa_actual_{};
+  uint32_t capturas_ = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> literales_deshacer_;
+  // The GPU hang watchdog: no swap for 4 s (after the first) writes fh1nx_hang.txt next to the NRO at once (the log's
+  // last lines are lost when a GPU hang forces a hard restart) and asks the renderer for its hang report.
+  void Vigilar();
+  std::thread vigia_;
+  std::atomic<bool> vigia_parar_{false};
+  std::atomic<uint64_t> ultimo_swap_ns_{0};
+  std::atomic<uint64_t> swaps_atomicos_{0}, dibujos_atomicos_{0}, copias_atomicas_{0};
+  // Where the command processor thread is (for the watchdog): a backend call, or between them ("packets"), and since
+  // when. With rptr == wptr between packets it has run all the ring holds: the guest is waiting on something else.
+  void Fase(const char* fase);
+  // Diagnosis (the prologue race's hang): the title's process heap handle, the guest word at 0x832DF034, read back
+  // as 0 in the hang. Checked after every draw, copy and swap; a change is logged with what just ran.
+  void VigilarPalabra(const char* tras, uint32_t detalle);
+  uint32_t palabra_vista_ = 0;
+  bool palabra_iniciada_ = false;
+  uint32_t cambios_palabra_ = 0;
+  std::atomic<const char*> fase_{"setup"};
+  std::atomic<uint64_t> fase_desde_ns_{0};
+  bool trazando_ = false;
+  uint32_t copias_trazadas_ = 0;
+  std::map<uint64_t, uint32_t> dibujos_trazados_;
+  std::unordered_set<uint64_t> vs_ausentes_avisados_;
+  // A frame dump made on the console (Pinyon Shift's Fh1FrameDump, the replay NRO's input): holding both stick clicks
+  // (L3 + R3) records the next frame to captures/frame_<swap>.fh1frame, once a run. Guest memory is read as the CPU
+  // holds it (the renderer never writes its resolves back), so a texture resolved in an earlier frame is what the
+  // replay gets from that frame's resolve, as in a PC dump of a frame whose resolves it runs.
+  void VolcadoAlSwap(uint32_t frontbuffer_ptr);
+  void VolcadoDeDibujo(IndexBufferInfo* index_buffer_info);
+  std::unique_ptr<rex::graphics::Fh1FrameDump> volcado_;
+  bool volcado_hecho_ = false;
+};
+
+}  // namespace fh1nx

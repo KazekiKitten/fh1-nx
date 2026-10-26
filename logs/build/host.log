@@ -1,0 +1,3 @@
+[1/3] Building CXX object rexglue-sdk/src/input/CMakeFiles/rexinput.dir/switch/sdl_absent_switch.cpp.obj
+[2/3] Linking CXX static library /home/kaze/Port/sdk-fh1nx/out/switch-arm64/librexruntime.a
+[3/3] Building CXX object CMakeFiles/fh1nx.dir/pinyon/src/ui/settings_menu.cpp.obj

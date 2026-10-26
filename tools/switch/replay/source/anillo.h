@@ -1,0 +1,76 @@
+// FH1-nx replay NRO: the dump's packets as the GPU's command processor runs them, handed to the renderer as draws and
+// copies (what nfsmw-nx's front end, nfsmw_nativo_sistema.cpp, does with the game's ring).
+//
+// Kept: the register file and what writes it (type 0 and 1 packets, SET_CONSTANT and its variants,
+// LOAD_ALU_CONSTANT, REG_RMW), the shader loads (IM_LOAD, IM_LOAD_IMMEDIATE: identified in the library), the bin mask
+// and select, the draws (a draw in copy mode is a resolve) and the swap. The rest (waits, memory writes, events,
+// queries) answers the CPU, which the replay does not have.
+//
+// Predicated tiling is drawn untiled by default, with Pinyon Shift's rules (fh1_untile_predicated_tiling, sdk-pinyon
+// CommandProcessor::PredicatedOut and VulkanCommandProcessor::IssueDraw): the first tile's pass runs every object,
+// except packets predicated on one later tile (they set that tile's window offset, scissor and resolve), and a later
+// tile's draws, moved by a window offset, are dropped.
+
+#pragma once
+
+#include <cstdint>
+#include <vector>
+
+#include "volcado.h"
+
+namespace nfsmw::nativo {
+class DestinosNativos;
+class ShadersNativos;
+struct EntradaShader;
+}  // namespace nfsmw::nativo
+
+namespace fh1::replay {
+
+struct CuentasAnillo {
+  uint64_t paquetes = 0;
+  uint64_t dibujos = 0;          // handed to the renderer
+  uint64_t copias = 0;           // resolves and clears handed to it
+  uint64_t predicados_fuera = 0;  // packets the bin select drops
+  uint64_t mosaicos_saltados = 0;  // later tiles' draws (untiled)
+  uint64_t sin_vs = 0, sin_ps = 0;  // draws whose shader the library does not have
+  uint64_t cargas_sin_identificar = 0;
+  uint64_t swaps = 0;
+  uint64_t opcodes_desconocidos = 0;
+};
+
+class Anillo {
+ public:
+  // alto_destilado: the screen height for untiled tiling, 0 to draw the tiles as the GPU does.
+  Anillo(const Volcado& volcado, nfsmw::nativo::ShadersNativos& shaders, nfsmw::nativo::DestinosNativos& destinos,
+         uint8_t* memoria, uint32_t alto_destilado);
+
+  // One run of the frame from the dump's starting state (registers, shaders, bin mask and select).
+  CuentasAnillo Reproducir();
+
+ private:
+  void Escribir(uint32_t indice, uint32_t valor);
+  void Tipo3(uint32_t cabecera, const uint32_t* cuerpo, uint32_t palabras);
+  void CargarShader(uint32_t tipo, std::vector<uint32_t> microcodigo);
+  bool PredicadoFuera(uint32_t cabecera, uint32_t opcode) const;
+  int32_t PaseDeMosaico() const;
+  void Dibujar();
+  void Copiar();
+  void Swap(const uint32_t* cuerpo, uint32_t palabras);
+
+  const Volcado& volcado_;
+  nfsmw::nativo::ShadersNativos& shaders_;
+  nfsmw::nativo::DestinosNativos& destinos_;
+  uint8_t* memoria_;
+  uint32_t alto_destilado_;
+
+  std::vector<uint32_t> registros_;
+  uint64_t bin_mask_ = ~0ull, bin_select_ = ~0ull;
+  const nfsmw::nativo::EntradaShader* vs_ = nullptr;
+  const nfsmw::nativo::EntradaShader* ps_ = nullptr;
+  std::vector<uint32_t> vs_microcodigo_;
+  uint64_t generacion_vs_ = 0, generacion_constantes_vs_ = 0, generacion_constantes_ps_ = 0;
+  uint64_t generacion_fetch_ = 0, generacion_encuadre_ = 0;
+  CuentasAnillo cuentas_;
+};
+
+}  // namespace fh1::replay

@@ -1,0 +1,31 @@
+# FH1-nx: the Switch build's fixed settings (compiled in, applied before fh1nx.toml, which may override any of them).
+
+# Step 2.2: the SDK's null renderer (the guest's command buffers are consumed and nothing is drawn). The deko3d
+# renderer replaces it in Step 3.
+gpu_plugin = "fh1"
+gpu_backend = "null"
+
+# Logs to fh1nx.log next to the NRO while the port is brought up.
+log_level = "info"
+log_to_file = true
+
+# Read game_root/ as loose files for now. The SDK's asset pack (game_root.nxpack) would be built on the first boot from
+# the 6.8 GB folder: one file over FAT32's 4 GB limit, and a second copy of the game on the card.
+asset_pack_build = false
+
+# Face buttons by letter: the Switch's A acts as the Xbox A (confirm), B as B (back), X as X, Y as Y. true would
+# match them by position instead, as on an Xbox pad (the bottom button, B, acting as A).
+input_xbox_layout = false
+
+# The renderer's draw-by-draw GPU profile of one frame every 20 s is for performance work: off while playing.
+nfsmw_dk_perfil_gpu_s = 0
+
+# Resolved textures kept per address, size and format: FH1 alternates sizes at the same addresses every frame, and
+# without this each one was destroyed and created again every frame.
+fh1_dk_conservar_resueltas = true
+
+# DIAGNOSTIC (2026-10-26, the race's lighting): the front buffer to captures/ next to the NRO every 900 swaps (about
+# 30 s), up to 10. Remove after.
+fh1_capture_every = 900
+fh1_capture_trace = false
+fh1_capture_resolved = true

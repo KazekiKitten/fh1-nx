@@ -1,0 +1,11 @@
+[0/2] Re-checking globbed directories...
+[1/4] Building CXX object CMakeFiles/fh1nx.dir/src/main.cpp.obj
+[2/4] Building CXX object CMakeFiles/fh1nx.dir/src/fh1_dk_graphics.cpp.obj
+[3/4] Linking CXX executable fh1nx
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libstdc++.so when searching for -lstdc++
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libstdc++.so when searching for -lstdc++
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libm.so when searching for -lm
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libm.a when searching for -lm
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libg.a when searching for -lg
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libc.so when searching for -lc
+/opt/devkitpro/devkitA64/aarch64-none-elf/bin/ld: skipping incompatible /lib/libc.a when searching for -lc

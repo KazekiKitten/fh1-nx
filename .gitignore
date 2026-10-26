@@ -1,0 +1,18 @@
+# Game data and anything made from it never enters the repository.
+/generated/
+/game_root/
+*.xex
+*.iso
+# Build outputs and local state.
+/out/
+/build/
+/.local/
+# devkitPro build outputs of the Switch tools.
+/tools/switch/*/build/
+/tools/switch/*/romfs/
+/tools/switch/*/*.nro
+/tools/switch/*/*.elf
+/tools/switch/*/*.nacp
+/tools/switch/*/*.map
+# Python bytecode.
+__pycache__/

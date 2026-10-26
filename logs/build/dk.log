@@ -1,0 +1,4 @@
+[0/2] Re-checking globbed directories...
+[1/4] Building CXX object CMakeFiles/fh1nx.dir/src/fh1_dk_graphics.cpp.obj
+[2/4] Building CXX object CMakeFiles/fh1nx.dir/home/kaze/Port/FH1-nx/src/renderer/nfsmw_ajustes_graficos.cpp.obj
+[3/4] Building CXX object CMakeFiles/fh1nx.dir/src/main.cpp.obj

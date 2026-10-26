@@ -1,0 +1,30 @@
+# FH1-nx code generator manifest, for ShiftGlue (ReXGlue 0.10.0 fork) at
+# 79d3e6fa. The analysis files under analysis/ are Pinyon Shift's
+# (config/rexglue/analysis, BSD-3-Clause), unchanged; their evidence is in
+# Pinyon Shift's docs. Game inputs come from the player's own extracted disc
+# (../../../game_root, the USA retail MS-2505), and the translated output goes
+# to ../../generated, which is never committed.
+
+[project]
+# Kept as Pinyon Shift's name: its host code, which FH1-nx reuses, includes the
+# generated headers as pinyon_shift_init.h, pinyon_shift_funcs.h and pinyon_shift_pch.h.
+name = "pinyon_shift"
+sdk_version = "0.10.0"
+game_root = "../../../game_root"
+
+[entrypoint]
+file_path = "../../../game_root/default.xex"
+out_directory_path = "../../generated/default"
+includes = ["analysis/main-xex.toml", "analysis/stage2-fixes.toml"]
+
+[[modules]]
+guest_path = "SpeechFacade_default.xex"
+file_path = "../../../game_root/SpeechFacade_default.xex"
+out_directory_path = "../../generated/speech"
+includes = ["analysis/speech-facade.toml"]
+
+[[modules]]
+guest_path = "XMediaFacade_default.xex"
+file_path = "../../../game_root/XMediaFacade_default.xex"
+out_directory_path = "../../generated/xmedia"
+includes = ["analysis/xmedia-facade.toml"]
