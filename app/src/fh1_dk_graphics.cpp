@@ -18,6 +18,9 @@
 #include <rex/ui/presenter.h>
 
 #include <switch.h>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <xxhash.h>
 
 #include "fh1_ajustes_graficos.h"
@@ -221,8 +224,10 @@ void Deko3dCommandProcessor::Tocar(uint32_t primero, uint32_t ultimo) {
     // The vec4 registers written, for the renderer to look at only those (PeticionDibujo::constantes_sucias).
     const uint32_t desde = (std::max<uint32_t>(primero, 0x4000) - 0x4000) >> 2;
     const uint32_t hasta = (std::min<uint32_t>(ultimo, 0x47FF) - 0x4000) >> 2;
-    for (uint32_t i = desde; i <= hasta; ++i) {
-      constantes_sucias_[i >> 6] |= uint64_t(1) << (i & 63);
+    for (uint32_t palabra = desde >> 6; palabra <= hasta >> 6; ++palabra) {
+      const uint32_t bajo = palabra == desde >> 6 ? desde & 63 : 0;
+      const uint32_t alto = palabra == hasta >> 6 ? hasta & 63 : 63;
+      constantes_sucias_[palabra] |= (~uint64_t(0) >> (63 - alto)) & (~uint64_t(0) << bajo);
     }
   }
   if (primero < 0x48C0 && ultimo >= kRegFetch) {
@@ -253,7 +258,13 @@ void Deko3dCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
   if (start_index >= gr::XE_GPU_REG_SHADER_CONSTANT_000_X &&
       uint64_t(start_index) + num_registers - 1 <= gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
     uint32_t* valores = register_file_->values + start_index;
-    for (uint32_t i = 0; i < num_registers; ++i) {
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= num_registers; i += 4) {  // one vec4 register a step
+      vst1q_u8(reinterpret_cast<uint8_t*>(valores + i), vrev32q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(base + i))));
+    }
+#endif
+    for (; i < num_registers; ++i) {
       valores[i] = rex::byte_swap(base[i]);
     }
     return;
@@ -277,11 +288,20 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   struct Fin { Deko3dCommandProcessor* c; ~Fin() { c->Fase("packets"); } } fin_fase{this};
   (void)guest_address;
   const bool vertices = shader_type == gr::xenos::ShaderType::kVertex;
-  // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
-  const uint64_t hash = XXH3_64bits(host_address, size_t(dword_count) * 4) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
   if (vertices) {
     ++generacion_vs_;  // every VS load: D3D patches the microcode (fh1_nativo_peticion.h)
   }
+  // The same program reloaded from the same address (most of the ~3,900 loads a frame): its bytes compared with the
+  // ones that address held last time instead of hashed (XXH3 over ~0.7 KB a load was a few ms a frame at 1 GHz).
+  // Any byte that differs (D3D's patches of a vertex shader's fetches) takes the hash below.
+  const uint64_t direccion = (uint64_t(guest_address) << 32) | (uint64_t(dword_count) << 1) | (vertices ? 1 : 0);
+  UltimoCargado& ultimo = ultimos_cargados_[direccion];
+  if (ultimo.shader && ultimo.crudo.size() == dword_count &&
+      std::memcmp(ultimo.crudo.data(), host_address, size_t(dword_count) * 4) == 0) {
+    return ultimo.shader;
+  }
+  // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
+  const uint64_t hash = XXH3_64bits(host_address, size_t(dword_count) * 4) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
   auto it = shaders_.find(hash);
   if (it == shaders_.end()) {
     auto shader = std::make_unique<ShaderDk>(shader_type, hash, host_address, dword_count, nullptr);
@@ -295,6 +315,8 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
     }
     it = shaders_.emplace(hash, std::move(shader)).first;
   }
+  ultimo.crudo.assign(host_address, host_address + dword_count);
+  ultimo.shader = it->second.get();
   return it->second.get();
 }
 

@@ -100,6 +100,12 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   std::unique_ptr<fh1::nativo::ShadersNativos> biblioteca_;
   std::unique_ptr<fh1::nativo::DestinosNativos> destinos_;
   std::unordered_map<uint64_t, std::unique_ptr<ShaderDk>> shaders_;
+  // LoadShader: per (address, size, stage), the bytes last loaded there and their shader.
+  struct UltimoCargado {
+    std::vector<uint32_t> crudo;
+    ShaderDk* shader = nullptr;
+  };
+  std::unordered_map<uint64_t, UltimoCargado> ultimos_cargados_;
 
   uint64_t generacion_vs_ = 1, generacion_constantes_vs_ = 1, generacion_constantes_ps_ = 1;
   uint64_t generacion_fetch_ = 1, generacion_encuadre_ = 1;
