@@ -41,6 +41,10 @@ REXCVAR_DEFINE_INT32(fh1_capture_every, 0, "FH1",
                      "Every N swaps, save the front buffer to captures/ next to the NRO (0 = never; see "
                      "fh1_capture_max)");
 REXCVAR_DEFINE_INT32(fh1_capture_max, 10, "FH1", "The most front buffer captures fh1_capture_every saves in a run");
+REXCVAR_DEFINE_BOOL(fh1_registros_rapidos, true, "FH1",
+                    "Shader constant runs copied with NEON and their change marks set a word at a time. false: one "
+                    "register at a time, as before (for an A/B)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_cargas_por_bytes, true, "FH1",
                     "Reuse a shader reloaded from the same address when its bytes are the same, instead of hashing it "
                     "again (LoadShader). false: hash every load, as before (for an A/B)")
@@ -228,10 +232,17 @@ void Deko3dCommandProcessor::Tocar(uint32_t primero, uint32_t ultimo) {
     // The vec4 registers written, for the renderer to look at only those (PeticionDibujo::constantes_sucias).
     const uint32_t desde = (std::max<uint32_t>(primero, 0x4000) - 0x4000) >> 2;
     const uint32_t hasta = (std::min<uint32_t>(ultimo, 0x47FF) - 0x4000) >> 2;
-    for (uint32_t palabra = desde >> 6; palabra <= hasta >> 6; ++palabra) {
-      const uint32_t bajo = palabra == desde >> 6 ? desde & 63 : 0;
-      const uint32_t alto = palabra == hasta >> 6 ? hasta & 63 : 63;
-      constantes_sucias_[palabra] |= (~uint64_t(0) >> (63 - alto)) & (~uint64_t(0) << bajo);
+    static const bool rapidos = REXCVAR_GET(fh1_registros_rapidos);
+    if (!rapidos) {
+      for (uint32_t i = desde; i <= hasta; ++i) {
+        constantes_sucias_[i >> 6] |= uint64_t(1) << (i & 63);
+      }
+    } else {
+      for (uint32_t palabra = desde >> 6; palabra <= hasta >> 6; ++palabra) {
+        const uint32_t bajo = palabra == desde >> 6 ? desde & 63 : 0;
+        const uint32_t alto = palabra == hasta >> 6 ? hasta & 63 : 63;
+        constantes_sucias_[palabra] |= (~uint64_t(0) >> (63 - alto)) & (~uint64_t(0) << bajo);
+      }
     }
   }
   if (primero < 0x48C0 && ultimo >= kRegFetch) {
@@ -264,7 +275,8 @@ void Deko3dCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
     uint32_t* valores = register_file_->values + start_index;
     uint32_t i = 0;
 #if defined(__aarch64__)
-    for (; i + 4 <= num_registers; i += 4) {  // one vec4 register a step
+    static const bool rapidos = REXCVAR_GET(fh1_registros_rapidos);
+    for (; rapidos && i + 4 <= num_registers; i += 4) {  // one vec4 register a step
       vst1q_u8(reinterpret_cast<uint8_t*>(valores + i), vrev32q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(base + i))));
     }
 #endif

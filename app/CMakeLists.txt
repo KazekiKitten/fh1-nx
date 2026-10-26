@@ -70,6 +70,11 @@ endif()
 if(FH1_GUEST_VOLATILE)
     list(APPEND FH1_RECOMP_OPTIONS -DREX_GUEST_VOLATILE=volatile)
 endif()
+# A/B: the loop barriers of tools/loop_barriers.py compiled out (only safe with volatile guest accesses).
+option(FH1_NO_LOOP_BARRIERS "REX_LOOP_BARRIER() empty" OFF)
+if(FH1_NO_LOOP_BARRIERS)
+    list(APPEND FH1_RECOMP_OPTIONS "-DREX_LOOP_BARRIER()=")
+endif()
 
 function(fh1_recomp_library target_name tree)
     string(TOUPPER "${tree}" _upper)
@@ -210,6 +215,13 @@ configure_file(src/fh1_builtin_config.h.in "${CMAKE_CURRENT_BINARY_DIR}/builtin_
 target_include_directories(fh1nx PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/builtin_config")
 target_compile_options(fh1nx PRIVATE -g1)
 target_link_options(fh1nx PRIVATE -g1)
+# nfsmw-nx's performance history, step 6 (porting guide 9.2): the functions that ran most on the console grouped at the
+# start of .text (app/hot_functions.ld, tools/hot_order.py over console stack samples), for the A57's 48 KB
+# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file).
+option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" OFF)
+if(FH1_HOT_ORDER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+    target_link_options(fh1nx PRIVATE "-Wl,--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+endif()
 
 rexglue_switch_add_nro(fh1nx
     NAME "Forza Horizon 1"
