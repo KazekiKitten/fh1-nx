@@ -1023,3 +1023,14 @@ MigrarNombresAntiguos; logged as "config: N setting(s) renamed"). The DKSH cache
 `cache/fh1_dksh.bin` now (rebuilt on the first run; the big `shadercache_dksh.bin` is unchanged). Checked: both NROs
 and `dksh_precompile` build; the host identification test gives the same results (opening frame 123/123 and
 134/134, the driver's hands found). The repository is under git from this point (baseline commit before the rename).
+
+**Player settings file (2026-10-26).** `app/fh1_switch.toml` (written as `fh1nx.toml` next to the NRO when there is
+none) now lists the settings a player can change, commented out with their values: the FPS cap, anti-aliasing, the
+colour filters, the button layout, the log and the captures. Found on the way: nfsmw-nx's settings code was compiled
+in but never wired up. `VigilarAjustesEnVivo` was not called, so `fh1_antialiasing` and the colour filters were
+never read (FXAA could not be turned on); it is called at the renderer's setup now. `AplicarAjustesGraficos` (video
+mode, clocks, NFS: Most Wanted's resolution table) stays unused. `fh1_limite_fps` is FH1-nx's own now: "30"
+(default), "60" or "unlimited", applied at each swap by `LimitarRitmo` (the ring thread waits for the frame's slot;
+a slower frame keeps its time). Measured before: gameplay 18-23 FPS, menus about 50. Not offered: a higher docked
+resolution. FH1 draws at 1280x720 only, and nfsmw-nx's 1080p went through its game's own mode table; here it would
+take scaling every render target, copy and fetch, at 2.25x the pixels for 1.7x the docked GPU clock.

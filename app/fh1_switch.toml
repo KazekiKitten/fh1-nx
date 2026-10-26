@@ -1,1 +1,54 @@
 # Forza Horizon (FH1-nx) settings, read at start. Any setting of the build can be overridden here.
+#
+# To change one, remove the # in front of it and edit the value. Lines starting with # are ignored.
+# If this file is deleted, the game writes it again with the defaults.
+
+# ---- Frame rate --------------------------------------------------------------------------------------------------
+
+# FPS cap. "30" is FH1's own rate on the Xbox 360 and keeps the pace even (the menus would otherwise run faster).
+#   "30" (default), "60", "unlimited"
+#fh1_limite_fps = "30"
+
+# ---- Image quality -----------------------------------------------------------------------------------------------
+
+# Anti-aliasing. The Xbox 360 draws the game with 4x MSAA, which this port does not (too expensive on the Switch).
+# FXAA smooths jagged edges after the frame is drawn, for a little GPU time.
+#   "off" (default), "fxaa"
+#fh1_antialiasing = "fxaa"
+
+# Resolution: the game draws at 1280x720 (the Xbox 360's) in handheld and docked mode; docked, the Switch scales it
+# to the TV. A higher resolution when docked is not available yet.
+
+# ---- Colour ------------------------------------------------------------------------------------------------------
+
+# A colour filter over the finished image.
+#   "apagado" (off, default), "cine" (film), "sepia", "noir" (black and white), "frio" (cold), "calido" (warm),
+#   "vivo" (vivid), "matrix", "crt" (scanlines), "personalizado" (custom: the values below)
+#fh1_posproceso = "apagado"
+
+# With fh1_posproceso = "personalizado":
+#fh1_posproceso_brillo = "0.00"       # brightness, -1 to 1
+#fh1_posproceso_contraste = "1.00"    # contrast, 1 = unchanged
+#fh1_posproceso_saturacion = "1.00"   # saturation, 0 = black and white, 1 = unchanged
+#fh1_posproceso_vibracion = "0.00"    # vibrance: more colour in dull colours only
+#fh1_posproceso_temperatura = "0.00"  # colour temperature, -1 (blue) to 1 (orange)
+#fh1_posproceso_gamma = "1.00"        # gamma, 1 = unchanged
+#fh1_posproceso_vineta = "0.00"       # vignette (darker corners), 0 to 1
+#fh1_posproceso_lineas = "0.00"       # scanlines, 0 to 1
+
+# ---- Controls ----------------------------------------------------------------------------------------------------
+
+# false (default): the Switch's A, B, X and Y act as the Xbox's A, B, X and Y (by letter). true: by position, as on an
+# Xbox pad (the Switch's bottom button, B, acts as A).
+#input_xbox_layout = false
+
+# ---- Troubleshooting ---------------------------------------------------------------------------------------------
+
+# Log file logs/fh1nx_NNN.log next to the game. Useful for bug reports; turning it off saves a little SD writing.
+#log_to_file = true
+
+# Screenshots of the game's image (and of its intermediate images from the second one on) to captures/ every N
+# frames, up to fh1_capture_max. For bug reports. On (900, about every 30 s) while the port is being debugged; 0 turns
+# them off. Each one pauses the game for a few seconds.
+#fh1_capture_every = 0
+#fh1_capture_max = 10

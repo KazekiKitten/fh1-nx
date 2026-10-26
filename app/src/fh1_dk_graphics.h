@@ -147,6 +147,9 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // (L3 + R3) records the next frame to captures/frame_<swap>.fh1frame, once a run. Guest memory is read as the CPU
   // holds it (the renderer never writes its resolves back), so a texture resolved in an earlier frame is what the
   // replay gets from that frame's resolve, as in a PC dump of a frame whose resolves it runs.
+  // fh1_limite_fps: the swap waits for its slot (1/30 or 1/60 s after the previous one).
+  void LimitarRitmo();
+  uint64_t proximo_swap_ns_ = 0;
   void VolcadoAlSwap(uint32_t frontbuffer_ptr);
   void VolcadoDeDibujo(IndexBufferInfo* index_buffer_info);
   std::unique_ptr<rex::graphics::Fh1FrameDump> volcado_;

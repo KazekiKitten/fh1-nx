@@ -104,11 +104,14 @@ REXCVAR_DEFINE_BOOL(fh1_switch_relojes_reverse, false, "Graficos",
  * in the PM4 ring thread spending 6.4-7.5 ms per frame inside presentation without recording the next
  * frame.
  */
-REXCVAR_DEFINE_STRING(fh1_limite_fps, "60", "Graficos",
-                      "FPS maximos del juego. 60: sin limite propio (el juego va al ritmo de un vblank de 60 Hz). 30: "
-                      "ritmo fijo de 30 FPS, sin altibajos, con el juego a su velocidad. Se aplica al reiniciar")
-    .allowed({"60", "30"})
-    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+// FH1-nx: the comments above are nfsmw-nx's, whose game paced itself by vblanks; FH1-nx never applies that (its
+// AplicarAjustesGraficos is not called). Here the cap is the swap's pacing (fh1_dk_graphics.cpp, LimitarRitmo):
+// each frame is held until 1/N s after the previous one, so a slower frame keeps its own time (vsync interval 2
+// would round a 40 ms frame up to 50). Read every swap: it applies at once.
+REXCVAR_DEFINE_STRING(fh1_limite_fps, "30", "Graficos",
+                      "FPS cap. 30 (default): FH1's own rate on the Xbox 360; holds the menus at 30. 60: up to 60. "
+                      "unlimited: no cap")
+    .allowed({"30", "60", "unlimited"});
 
 /*
  * Pace fixed by hardware, not by software.
@@ -148,10 +151,10 @@ REXCVAR_DEFINE_UINT32(fh1_intervalo_swap, 0, "Graficos",
 
 // Optional antialiasing on the output, applied live. The Xbox 360 draws the scene with 4x MSAA; the Switch
 // has none (it costs GPU time and hung NVK in another port), and FXAA smooths the edges with little work.
-REXCVAR_DEFINE_STRING(fh1_antialiasing, "apagado", "Graficos",
-                      "Antialiasing de la imagen. apagado: como hasta ahora. fxaa: suaviza los bordes dentados (la Xbox "
-                      "360 usa MSAA 4x, que aqui no hay); cuesta algo de GPU")
-    .allowed({"apagado", "fxaa"});
+REXCVAR_DEFINE_STRING(fh1_antialiasing, "off", "Graficos",
+                      "Anti-aliasing. off (default): none (the Xbox 360's 4x MSAA is not drawn here). fxaa: smooths "
+                      "jagged edges after the frame is drawn, for a little GPU time. apagado: the old name of off")
+    .allowed({"off", "fxaa", "apagado"});
 
 // Sky glow, applied live. The game's bright pass (PS n137) subtracts the threshold per channel: with an
 // intense blue sky only the blue channel passes and leaves blue edges over the trees. natural: the same

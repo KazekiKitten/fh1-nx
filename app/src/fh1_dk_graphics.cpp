@@ -20,6 +20,7 @@
 #include <switch.h>
 #include <xxhash.h>
 
+#include "fh1_ajustes_graficos.h"
 #include "fh1_dk_shaders.h"
 #include "fh1_dk_presentador.h"
 #include "fh1_dk_render.h"
@@ -46,6 +47,8 @@ REXCVAR_DEFINE_BOOL(fh1_capture_resolved, true, "FH1",
 // Predicated tiling drawn untiled, as in the replay: the guest screen height, 0 to draw the tiles as the GPU does.
 // Defined by the SDK's Vulkan backend (compiled into the Switch build too), default 720.
 REXCVAR_DECLARE(int32_t, fh1_untile_height);
+// The FPS cap (src/renderer/fh1_ajustes_graficos.cpp): "30", "60" or "unlimited".
+REXCVAR_DECLARE(std::string, fh1_limite_fps);
 
 namespace fh1nx {
 
@@ -106,6 +109,9 @@ Deko3dCommandProcessor::Deko3dCommandProcessor(Deko3dGraphicsSystem* graphics_sy
 Deko3dCommandProcessor::~Deko3dCommandProcessor() = default;
 
 bool Deko3dCommandProcessor::SetupContext() {
+  // The settings the output pass reads while playing (fh1_antialiasing, fh1_posproceso*): without this they were
+  // never read, and FXAA could not be turned on.
+  fh1::ajustes::VigilarAjustesEnVivo();
   const uint32_t alto = uint32_t(std::max(0, REXCVAR_GET(fh1_untile_height)));
   untile_tiling_ = alto != 0;
   untile_select_all_ = untile_tiling_;
@@ -619,10 +625,25 @@ void Deko3dCommandProcessor::VolcadoDeDibujo(IndexBufferInfo* index_buffer_info)
                              index_buffer_info ? uint32_t(index_buffer_info->length) : 0);
 }
 
+// fh1_limite_fps: each swap waits until 1/N s after the previous one's slot. The ring thread waits, so the guest
+// waits on its fences and paces itself. A frame slower than the slot keeps its time (the next slot starts from it).
+void Deko3dCommandProcessor::LimitarRitmo() {
+  const std::string limite = REXCVAR_GET(fh1_limite_fps);
+  const uint64_t periodo = limite == "30" ? 1'000'000'000ull / 30 : limite == "60" ? 1'000'000'000ull / 60 : 0;
+  uint64_t ahora = AhoraNs();
+  if (periodo && proximo_swap_ns_ > ahora && proximo_swap_ns_ - ahora <= periodo) {
+    std::this_thread::sleep_for(std::chrono::nanoseconds(proximo_swap_ns_ - ahora));
+    ahora = AhoraNs();
+  }
+  // From the slot when on time (no drift), from now when late or after a change of cap.
+  proximo_swap_ns_ = periodo ? (proximo_swap_ns_ + periodo > ahora ? proximo_swap_ns_ : ahora) + periodo : 0;
+}
+
 void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                        uint32_t frontbuffer_height) {
   Fase("swap (present)");
   struct Fin { Deko3dCommandProcessor* c; ~Fin() { c->Fase("packets"); } } fin_fase{this};
+  LimitarRitmo();
   ++cuentas_.swaps;
   swaps_atomicos_.store(cuentas_.swaps);
   dibujos_atomicos_.store(cuentas_.dibujos);
