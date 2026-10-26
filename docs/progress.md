@@ -1118,3 +1118,16 @@ its own stack (96(r1) while it is 997, ERROR_IO_PENDING), which another thread w
 count stack loads as memory reads (sa2-nx has no REX_PLAIN_STACK). With REX_STACK_LOAD counted: 59 self-branches, 22
 in recompiled functions, all of them in the classic build too (one of its 23, sub_830B7050, gone). Not yet run on the
 console; `FH1_GUEST_VOLATILE=ON` is the A/B build.
+
+**The visual breakage bisected (2026-10-27).** The no-volatile build drew exploded vertices and broken textures and
+text (faster). Builds on the console: A (guest accesses without volatile, stack volatile) broken; B (guest volatile,
+stack without) broken; C (everything volatile, the loop barriers and 3cb23b1 kept) broken, with the shader reload
+cache on and off; D (C without the loop barriers) right, with 3cb23b1's NEON copy and word marks on and off. So the
+loop barriers alone break FH1's picture, though they only force memory to be re-read: placed where intended (after
+loop labels), cause not understood; without volatile they are required, so the no-volatile change is shelved. The
+defaults are D's (FH1_GUEST_VOLATILE ON, FH1_PLAIN_STACK OFF, FH1_NO_LOOP_BARRIERS ON). In A and B the ring thread
+took 14-17 ms a frame and the game threads about half their earlier time.
+**Function ordering (nfsmw-nx's history step 6).** `tools/hot_order.py` (sa2-nx's) writes `app/hot_functions.ld`
+(1,500 functions, 1,010 recompiled, from the A and B profiles), linked with `--section-ordering-file`
+(`FH1_HOT_ORDER`, on). FH1's recompiled code is in `.text.__imp__sub_X` (sub_X is a weak alias): the tool now names
+both. The hottest game functions now sit in the first 200 KB of .text (sub_8300D580 at 0xa420), _start at 0.

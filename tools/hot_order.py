@@ -97,7 +97,11 @@ def main():
              '  KEEP (*(.crt0))',
              '  /* newlib assembly routines without their own section: by archive member */']
     lines += [f'  *libc.a:libc_a-{n}.o(.text .text.*)' for n in libc]
-    lines += [f'  *(.text.{n})' for n in hot]
+    # FH1-nx: a recompiled function's code is __imp__sub_X (sub_X is its weak alias), in .text.__imp__sub_X.
+    for n in hot:
+        if n.startswith('sub_8'):
+            lines.append(f'  *(.text.__imp__{n})')
+        lines.append(f'  *(.text.{n})')
     lines.append('}')
     with open(a.out, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')

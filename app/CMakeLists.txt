@@ -59,11 +59,14 @@ set_source_files_properties("${FH1_GENERATED_ROOT}/speech/pinyon_shift_register.
 
 # The options every generated unit gets (Pinyon Shift's: no strict aliasing; GCC never contracts FP here either).
 set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -g0)
+# 2026-10-27: all three back to the generated behaviour by default. Without volatile (A and B builds) and with the loop
+# barriers even with volatile (C), FH1 drew broken vertices, textures and text on the console; with volatile and no
+# barriers (D) it is right. Not understood yet (docs/progress.md).
 # Porting guide 9.1: stack accesses without volatile (REX_PLAIN_STACK: a thread's stack is its own), and guest loads and
 # stores without volatile once tools/codegen_post.sh has run (with its loop barriers). FH1_GUEST_VOLATILE=ON restores
 # the generated volatile guest accesses, the A/B build.
-option(FH1_GUEST_VOLATILE "guest loads and stores through volatile pointers, as generated" OFF)
-option(FH1_PLAIN_STACK "stack accesses without volatile (REX_PLAIN_STACK)" ON)
+option(FH1_GUEST_VOLATILE "guest loads and stores through volatile pointers, as generated" ON)
+option(FH1_PLAIN_STACK "stack accesses without volatile (REX_PLAIN_STACK)" OFF)
 if(FH1_PLAIN_STACK)
     list(APPEND FH1_RECOMP_OPTIONS -DREX_PLAIN_STACK)
 endif()
@@ -71,7 +74,7 @@ if(FH1_GUEST_VOLATILE)
     list(APPEND FH1_RECOMP_OPTIONS -DREX_GUEST_VOLATILE=volatile)
 endif()
 # A/B: the loop barriers of tools/loop_barriers.py compiled out (only safe with volatile guest accesses).
-option(FH1_NO_LOOP_BARRIERS "REX_LOOP_BARRIER() empty" OFF)
+option(FH1_NO_LOOP_BARRIERS "REX_LOOP_BARRIER() empty" ON)
 if(FH1_NO_LOOP_BARRIERS)
     list(APPEND FH1_RECOMP_OPTIONS "-DREX_LOOP_BARRIER()=")
 endif()
@@ -218,9 +221,10 @@ target_link_options(fh1nx PRIVATE -g1)
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): the functions that ran most on the console grouped at the
 # start of .text (app/hot_functions.ld, tools/hot_order.py over console stack samples), for the A57's 48 KB
 # instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file).
-option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" OFF)
+option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" ON)
 if(FH1_HOT_ORDER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
     target_link_options(fh1nx PRIVATE "-Wl,--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+    set_property(TARGET fh1nx APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
 endif()
 
 rexglue_switch_add_nro(fh1nx
