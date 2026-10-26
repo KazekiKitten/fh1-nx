@@ -1034,3 +1034,15 @@ mode, clocks, NFS: Most Wanted's resolution table) stays unused. `fh1_limite_fps
 a slower frame keeps its time). Measured before: gameplay 18-23 FPS, menus about 50. Not offered: a higher docked
 resolution. FH1 draws at 1280x720 only, and nfsmw-nx's 1080p went through its game's own mode table; here it would
 take scaling every render target, copy and fetch, at 2.25x the pixels for 1.7x the docked GPU clock.
+
+**Optimization: where the time goes (2026-10-26).** The user's play logs were taken overclocked (the profile says
+CPU 2397, GPU 1152, memory 1600 MHz): 18-23 FPS in free roam even so. There the thread "GPU Commands" (the PM4 ring
+walker and the renderer recording deko3d commands) used 84.5 % of a core at 2.4 GHz, the game's busiest threads
+30-37 % each, and the GPU sat idle 20-50 ms a frame between works: the ring thread is the limit. The renderer costs
+about 9.5 us a draw at 2.4 GHz (setup 1.3, textures 1.1, state 1.4, vertices 2.4-3.0, constants and draw 2.0) for
+about 2,000 draws handed over a frame; the game also loads about 3,900 shaders a frame. At the target clocks the
+race frame's replay takes 44 ms of CPU (the ring thread alone) and 41 ms of GPU, against 33.3. Its GPU split by
+category is not trusted yet (copies 30.7 ms a frame: the category timestamps likely charge the draws after a copy
+to it). Next: the replay with `fh1_dk_perfil_gpu_s = 1` (GPU time draw by draw) and `fh1_dk_informe_s = 0` (new:
+the renderer's report every frame, with the CPU split per draw), and a play session at stock clocks with
+`switch_profile_stacks` (where the ring thread's time goes, by function).
