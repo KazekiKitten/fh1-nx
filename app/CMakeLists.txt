@@ -201,6 +201,6 @@ target_compile_options(fh1nx PRIVATE -g1)
 target_link_options(fh1nx PRIVATE -g1)
 
 rexglue_switch_add_nro(fh1nx
-    NAME "Forza Horizon (FH1-nx)"
-    AUTHOR "FH1-nx"
+    NAME "Forza Horizon 1"
+    AUTHOR "KazekiKitten"
     VERSION "0.2.0")
