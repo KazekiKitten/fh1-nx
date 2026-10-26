@@ -103,6 +103,8 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
 
   uint64_t generacion_vs_ = 1, generacion_constantes_vs_ = 1, generacion_constantes_ps_ = 1;
   uint64_t generacion_fetch_ = 1, generacion_encuadre_ = 1;
+  // The vec4 constants written since the renderer last took them (PeticionDibujo::constantes_sucias): all at first.
+  std::array<uint64_t, 8> constantes_sucias_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
 
   struct Cuentas {
     uint64_t dibujos = 0, copias = 0, mosaicos_saltados = 0, sin_vs = 0, sin_ps = 0, sin_destinos = 0;

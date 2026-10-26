@@ -49,6 +49,10 @@ struct PeticionDibujo {
   uint64_t generacion_vs = 0;                // changes with every VS IM_LOAD
   uint64_t generacion_constantes_vs = 0;     // changes when 0x4000-0x43FF are written
   uint64_t generacion_constantes_ps = 0;     // changes when 0x4400-0x47FF are written
+  // FH1-nx: one bit per vec4 shader constant written since the renderer last looked (0x4000-0x47FF: bit
+  // (index - 0x4000) / 4; the first 256 the vertex shader's, the next 256 the pixel shader's), set by the producer,
+  // cleared by the renderer as it takes them (RenderDk::Dibujar). nullptr: the generations above only.
+  uint64_t* constantes_sucias = nullptr;
   /*
    * The two most expensive stages of recording a draw on the console are "texturas" (4.1 ms per frame) and
    * the viewport/scissor that the C6 report includes in "pipeline". Both are pure functions of registers

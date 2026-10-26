@@ -788,6 +788,8 @@ class RenderDk final : public DestinosNativos {
   std::array<uint32_t, 1024> sombra_vs_{};  // 256 registers
   std::array<uint32_t, 1024> sombra_ps_{};  // 256 registers
   std::array<uint32_t, 384> sombra_compartidas_{};
+  // FH1-nx: shader constants written and not yet compared (PeticionDibujo::constantes_sucias, EmpujarSucias).
+  std::array<uint64_t, 8> constantes_pendientes_{};
   uint64_t bloque_vs_generacion_ = UINT64_MAX, bloque_ps_generacion_ = UINT64_MAX;
   uint32_t bloque_vs_cubierto_ = 0, bloque_ps_cubierto_ = 0;  // bytes compared at that generation
   uint64_t registros_empujados_ = 0, empujes_ = 0, informe_registros_empujados_ = 0, informe_empujes_ = 0;

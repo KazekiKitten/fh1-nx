@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -69,6 +70,7 @@ class Anillo {
   const fh1::nativo::EntradaShader* ps_ = nullptr;
   std::vector<uint32_t> vs_microcodigo_;
   uint64_t generacion_vs_ = 0, generacion_constantes_vs_ = 0, generacion_constantes_ps_ = 0;
+  std::array<uint64_t, 8> constantes_sucias_{};  // PeticionDibujo::constantes_sucias
   uint64_t generacion_fetch_ = 0, generacion_encuadre_ = 0;
   CuentasAnillo cuentas_;
 };

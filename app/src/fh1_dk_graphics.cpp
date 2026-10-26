@@ -218,6 +218,12 @@ void Deko3dCommandProcessor::Tocar(uint32_t primero, uint32_t ultimo) {
   if (primero <= 0x47FF && ultimo >= 0x4000) {
     if (primero <= 0x43FF) ++generacion_constantes_vs_;
     if (ultimo >= 0x4400) ++generacion_constantes_ps_;
+    // The vec4 registers written, for the renderer to look at only those (PeticionDibujo::constantes_sucias).
+    const uint32_t desde = (std::max<uint32_t>(primero, 0x4000) - 0x4000) >> 2;
+    const uint32_t hasta = (std::min<uint32_t>(ultimo, 0x47FF) - 0x4000) >> 2;
+    for (uint32_t i = desde; i <= hasta; ++i) {
+      constantes_sucias_[i >> 6] |= uint64_t(1) << (i & 63);
+    }
   }
   if (primero < 0x48C0 && ultimo >= kRegFetch) {
     ++generacion_fetch_;
@@ -372,6 +378,7 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   peticion.generacion_vs = generacion_vs_;
   peticion.generacion_constantes_vs = generacion_constantes_vs_;
   peticion.generacion_constantes_ps = generacion_constantes_ps_;
+  peticion.constantes_sucias = constantes_sucias_.data();
   peticion.generacion_fetch = generacion_fetch_;
   peticion.generacion_encuadre = generacion_encuadre_;
   peticion.alto_destilado = alto;

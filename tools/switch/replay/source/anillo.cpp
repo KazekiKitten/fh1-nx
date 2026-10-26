@@ -82,6 +82,7 @@ void Anillo::Escribir(uint32_t indice, uint32_t valor) {
   if (registros_[indice] != valor) {
     if (indice >= 0x4000 && indice < 0x4800) {
       ++(indice < 0x4400 ? generacion_constantes_vs_ : generacion_constantes_ps_);
+      constantes_sucias_[(indice - 0x4000) >> 8] |= uint64_t(1) << (((indice - 0x4000) >> 2) & 63);
     } else if (indice >= kRegFetch && indice < 0x48C0) {
       ++generacion_fetch_;
     } else if (DeEncuadre(indice)) {
@@ -98,6 +99,7 @@ CuentasAnillo Anillo::Reproducir() {
   // Everything the renderer caches by generation is computed again.
   ++generacion_constantes_vs_;
   ++generacion_constantes_ps_;
+  constantes_sucias_.fill(~0ull);
   ++generacion_fetch_;
   ++generacion_encuadre_;
   bin_mask_ = bin_select_ = ~0ull;  // the dump's first packets set them
@@ -337,6 +339,7 @@ void Anillo::Dibujar() {
   peticion.generacion_vs = generacion_vs_;
   peticion.generacion_constantes_vs = generacion_constantes_vs_;
   peticion.generacion_constantes_ps = generacion_constantes_ps_;
+  peticion.constantes_sucias = constantes_sucias_.data();
   peticion.generacion_fetch = generacion_fetch_;
   peticion.generacion_encuadre = generacion_encuadre_;
   peticion.alto_destilado = alto_destilado_;

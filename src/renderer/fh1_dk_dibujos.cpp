@@ -83,6 +83,10 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_cielo_aplazado, true, "FH1",
                     "Renderizador nativo (22/09): aplazar el dibujo del cielo hasta despues de los opacos "
                     "del mismo pase, en vez de dibujarlo el primero sobre un Z-buffer vacio. Es un solo "
                     "dibujo opaco que prueba la profundidad y no la escribe, asi que la imagen es identica");
+REXCVAR_DEFINE_BOOL(fh1_dk_constantes_sucias, true, "FH1",
+                    "deko3d: with fh1_dk_constantes_por_diferencias, look only at the shader constants written since "
+                    "the last draw (PeticionDibujo::constantes_sucias) instead of all of them after any write")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_constantes_por_diferencias, true, "FH1",
                     "deko3d: las constantes de los shaders se mandan por diferencias (solo los registros que cambiaron, "
                     "dentro de la lista de comandos) en vez de copiar el bloque entero en cada dibujo. false = copiar")
@@ -216,6 +220,50 @@ uint32_t EmpujarDiferencias(DkCmdBuf cmd, DkGpuAddr bloque, uint32_t tam_bloque,
     ++empujes;
     r = f;
   }
+  return empujados;
+}
+
+// FH1-nx: EmpujarDiferencias for the registers marked in `sucias` (one bit per 16-byte register of the block) below
+// `registros`: each marked one that differs from `sombra` is pushed, runs together, and its mark cleared; the marks
+// at `registros` and above stay for a later draw that reads them. The producer marks every write
+// (PeticionDibujo::constantes_sucias), so the unmarked ones are as last pushed: after any write
+// EmpujarDiferencias compared all the registers the shaders read (12 % of the ring thread, console profile).
+uint32_t EmpujarSucias(DkCmdBuf cmd, DkGpuAddr bloque, uint32_t tam_bloque, const uint32_t* actual, uint32_t* sombra,
+                       uint64_t* sucias, uint32_t registros, uint64_t& empujes) {
+  uint32_t empujados = 0;
+  uint32_t inicio = UINT32_MAX, fin = 0;  // the run being gathered: [inicio, fin)
+  auto empujar = [&] {
+    if (inicio != UINT32_MAX) {
+      const uint32_t bytes = (fin - inicio) * 16;
+      dkCmdBufPushConstants(cmd, bloque, tam_bloque, inicio * 16, bytes, actual + inicio * 4);
+      std::memcpy(sombra + inicio * 4, actual + inicio * 4, bytes);
+      empujados += fin - inicio;
+      ++empujes;
+      inicio = UINT32_MAX;
+    }
+  };
+  for (uint32_t palabra = 0; palabra * 64 < registros; ++palabra) {
+    uint64_t bits = sucias[palabra];
+    if (palabra * 64 + 64 > registros) {
+      bits &= (uint64_t(1) << (registros - palabra * 64)) - 1;
+    }
+    sucias[palabra] &= ~bits;
+    while (bits) {
+      const uint32_t r = palabra * 64 + uint32_t(__builtin_ctzll(bits));
+      bits &= bits - 1;
+      if (std::memcmp(actual + r * 4, sombra + r * 4, 16) == 0) {
+        continue;
+      }
+      if (r != fin) {
+        empujar();
+      }
+      if (inicio == UINT32_MAX) {
+        inicio = r;
+      }
+      fin = r + 1;
+    }
+  }
+  empujar();
   return empujados;
 }
 
@@ -2033,6 +2081,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   MarcarPasoBarrera(27);
   cortar_etapa(4);
   static const bool por_diferencias = REXCVAR_GET(fh1_dk_constantes_por_diferencias);
+  static const bool por_sucias = REXCVAR_GET(fh1_dk_constantes_sucias);
+  const bool sucias = por_sucias && p.constantes_sucias;
+  if (sucias) {
+    // The producer's marks become the renderer's (cleared there, kept here until a draw reads them).
+    for (uint32_t i = 0; i < 8; ++i) {
+      constantes_pendientes_[i] |= p.constantes_sucias[i];
+      p.constantes_sucias[i] = 0;
+    }
+  }
   if (por_diferencias && !es_cielo) {
     // FH1-nx: Renut's SharedConstants (1488 bytes), rounded up to the 256-byte steps dkCmdBufPushConstants wants.
     // nfsmw-nx's layout fit in 512; with 512 here the block was overrun by the copy, bound short (the shaders read zeros
@@ -2061,6 +2118,18 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
       bloque_ps_generacion_ = p.generacion_constantes_ps;
       bloque_vs_cubierto_ = kUboBytesVs;
       bloque_ps_cubierto_ = kUboBytesPs;
+      constantes_pendientes_.fill(0);  // the blocks hold every register as it is now
+    } else if (sucias) {
+      // Only the registers written since, within what this draw's shaders read.
+      registros_empujados_ += EmpujarSucias(cmd, bloque_vs_, kUboBytesVs, r + kRegConstantesVs, sombra_vs_.data(),
+                                            constantes_pendientes_.data(), bytes_vs / 16, empujes_);
+      if (ps) {
+        registros_empujados_ += EmpujarSucias(cmd, bloque_ps_, kUboBytesPs, r + kRegConstantesPs,
+                                              sombra_ps_.data(), constantes_pendientes_.data() + 4, bytes_ps / 16,
+                                              empujes_);
+      }
+      registros_empujados_ += EmpujarDiferencias(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
+                                                 sombra_compartidas_.data(), 0, sizeof(compartidas), empujes_);
     } else {
       // What changed since what was pushed, within what this draw's shaders read.
       if (bloque_vs_generacion_ != p.generacion_constantes_vs) {
