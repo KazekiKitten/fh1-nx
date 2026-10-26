@@ -156,6 +156,10 @@ REXCVAR_DEFINE_INT32(fh1_dk_perfil_gpu_s, 20, "FH1",
                      "deko3d: cada cuantos segundos se mide un fotograma dibujo a dibujo en la GPU (una marca de tiempo "
                      "antes y despues de cada dibujo; ese fotograma va algo mas lento) para el informe de pases y "
                      "shaders mas caros. 0 = nunca");
+// FH1-nx: the replay NRO runs a dozen frames in a second or two, under the 10 s interval: 0 reports every frame.
+REXCVAR_DEFINE_INT32(fh1_dk_informe_s, 10, "FH1",
+                     "deko3d: seconds between the renderer's statistics reports in the log (per frame and per draw "
+                     "costs). 0 = every frame (the replay)");
 REXCVAR_DEFINE_BOOL(fh1_dk_perfil_barrera, true, "FH1",
                     "deko3d: en el fotograma medido, el primer dibujo de cada pase se mide despues de que la GPU acabe "
                     "todo lo anterior (una barrera completa), para no contarle trabajo ajeno (copias, borrados, esperas)");
@@ -2842,7 +2846,7 @@ void RenderDk::InformePeriodico() {
     tomar();
     return;
   }
-  if (ahora - informe_ns_ < 10'000'000'000ull) {
+  if (ahora - informe_ns_ < uint64_t(std::max(0, REXCVAR_GET(fh1_dk_informe_s))) * 1'000'000'000ull) {
     return;
   }
   // Everything per frame or per interval, except the totals marked as such.
