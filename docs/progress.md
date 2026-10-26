@@ -1088,3 +1088,13 @@ WriteRegistersFromMem now stores a run inside the constant range in one swap-cop
 a constant write has no other effect). Game thread 82FB4AF8: sub_8300D580 17.5 % (a large float and vector routine),
 sub_82FB76C0 8.4 %, sub_82F496F8 8.0 %, sub_8301CC08 7.2 %: candidates for `register_locals_functions` (NN-5.1) or
 natives. The game threads' stacks do not walk (generated code is built with -fomit-frame-pointer): use pc self time.
+
+**Ring thread round 2 (2026-10-26).** Shader constants pushed by marks (`PeticionDibujo::constantes_sucias`,
+`EmpujarSucias`, `fh1_dk_constantes_sucias`): the command processor marks every vec4 constant it writes and the
+renderer compares and pushes only those within what the draw's shaders read. Replay of the race frame at stock
+clocks, A/B: 43.5 ms of CPU both ways (its walker marks only real changes, so it never rescanned much) and
+byte-identical front buffers. Free roam at stock clocks (the console's 1 s intervals, CPU time from the kernel): the
+ring thread from 57.9 to 41.5 ms a frame, EmpujarDiferencias from 12 % to about 5 %; with the new
+shadercache_dksh.bin (9,837 entries), no draw waited for a compile (cause 61: 0). Then: LoadShader compares a reload
+with the bytes its address held last time before hashing (XXH3 was about 15 % of the ring thread, ~2.7 MB a frame
+from shader loads), the constant runs are swapped with NEON, and Tocar marks constants a word at a time.
