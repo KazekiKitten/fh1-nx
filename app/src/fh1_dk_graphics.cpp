@@ -41,6 +41,10 @@ REXCVAR_DEFINE_INT32(fh1_capture_every, 0, "FH1",
                      "Every N swaps, save the front buffer to captures/ next to the NRO (0 = never; see "
                      "fh1_capture_max)");
 REXCVAR_DEFINE_INT32(fh1_capture_max, 10, "FH1", "The most front buffer captures fh1_capture_every saves in a run");
+REXCVAR_DEFINE_BOOL(fh1_cargas_por_bytes, true, "FH1",
+                    "Reuse a shader reloaded from the same address when its bytes are the same, instead of hashing it "
+                    "again (LoadShader). false: hash every load, as before (for an A/B)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_capture_trace, true, "FH1",
                     "With fh1_capture_every: log every resolve and the draws per tile pass of the frame before each "
                     "capture from the second on");
@@ -296,7 +300,8 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   // Any byte that differs (D3D's patches of a vertex shader's fetches) takes the hash below.
   const uint64_t direccion = (uint64_t(guest_address) << 32) | (uint64_t(dword_count) << 1) | (vertices ? 1 : 0);
   UltimoCargado& ultimo = ultimos_cargados_[direccion];
-  if (ultimo.shader && ultimo.crudo.size() == dword_count &&
+  static const bool por_bytes = REXCVAR_GET(fh1_cargas_por_bytes);
+  if (por_bytes && ultimo.shader && ultimo.crudo.size() == dword_count &&
       std::memcmp(ultimo.crudo.data(), host_address, size_t(dword_count) * 4) == 0) {
     return ultimo.shader;
   }

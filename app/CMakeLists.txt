@@ -63,7 +63,10 @@ set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-point
 # stores without volatile once tools/codegen_post.sh has run (with its loop barriers). FH1_GUEST_VOLATILE=ON restores
 # the generated volatile guest accesses, the A/B build.
 option(FH1_GUEST_VOLATILE "guest loads and stores through volatile pointers, as generated" OFF)
-list(APPEND FH1_RECOMP_OPTIONS -DREX_PLAIN_STACK)
+option(FH1_PLAIN_STACK "stack accesses without volatile (REX_PLAIN_STACK)" ON)
+if(FH1_PLAIN_STACK)
+    list(APPEND FH1_RECOMP_OPTIONS -DREX_PLAIN_STACK)
+endif()
 if(FH1_GUEST_VOLATILE)
     list(APPEND FH1_RECOMP_OPTIONS -DREX_GUEST_VOLATILE=volatile)
 endif()
