@@ -8,6 +8,8 @@
 #   lzx          libmspack's LZX decoder (fh1_lzx.cpp), from the SDK's thirdparty tree
 #   spirv-cross  SPIRV-Cross's command line at vulkan-sdk-1.4.363.0 (.local/tools/spirv-cross-src, building.md 3)
 #   zstd         zstd 1.5.7's command line (XenosRecomp's thirdparty copy): --train and -19 -D as the package uses
+#   dksh         tools/dksh_precompile with uam (thirdparty/uam): the renderer's DKSH cache (shadercache_dksh.bin),
+#                one --shard per worker and --merge; cmake and ninja on PATH for uam
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SDK="${SDK:-$ROOT/../sdk-fh1nx}"
@@ -53,6 +55,18 @@ for target in "${TARGETS[@]}"; do
       "$Z"/programs/zstdcli.c "$Z"/programs/fileio.c "$Z"/programs/fileio_asyncio.c "$Z"/programs/util.c \
       "$Z"/programs/timefn.c "$Z"/programs/dibio.c "$Z"/programs/zstdcli_trace.c \
       -o "$OUT/zstd.mjs" -sEXPORT_NAME=createZstdModule "${COMMON[@]}" -sEXPORTED_RUNTIME_METHODS=FS,callMain
+    ;;
+  dksh)
+    # uam with Emscripten: mesa's platform header knows no WebAssembly, so its endianness comes from the flags.
+    emcmake cmake -G Ninja -S "$ROOT/thirdparty/uam" -B "$OUT/uam" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_C_FLAGS=-DPIPE_ARCH_LITTLE_ENDIAN -DCMAKE_CXX_FLAGS=-DPIPE_ARCH_LITTLE_ENDIAN >/dev/null
+    ninja -C "$OUT/uam" uamlib
+    Z="$X/thirdparty/zstd"
+    em++ -std=c++20 -O2 -DZSTD_DISABLE_ASM -I"$ROOT/src/renderer" -I"$ROOT/thirdparty/uam" -I"$SDK/thirdparty/xxHash" \
+      -I"$Z/lib" "$ROOT/tools/dksh_precompile/main.cpp" "$ROOT/src/renderer/fh1_dk_shaders.cpp" \
+      "$ROOT/src/renderer/fh1_dk_cache_dksh.cpp" -x c "$Z"/lib/common/*.c "$Z"/lib/decompress/*.c -x none \
+      "$OUT/uam/libuamlib.a" -o "$OUT/dksh.mjs" -sEXPORT_NAME=createDkshModule "${COMMON[@]}" \
+      -sEXPORTED_RUNTIME_METHODS=FS,callMain
     ;;
   *)
     echo "unknown module $target" >&2

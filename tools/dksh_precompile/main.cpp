@@ -2,7 +2,12 @@
 // it plays (src/renderer/fh1_dk_cache_dksh.h).
 //
 //   dksh_precompile <deko3d_glsl.bin> <out cache> [--jobs N] [--alpha 8,7,5,0] [--list <fh1_variants.txt>]
-//                   [--check <console cache>] [--limit N]
+//                   [--check <console cache>] [--limit N] [--shard K/N]
+//   dksh_precompile --merge <out cache> <partial cache>...
+//
+// --shard K/N compiles only tasks K, K + N, ... into <out cache> (a partial cache) in this process, and --merge joins
+// partial caches: the installer page (FH1-nx-installer, wasm/dksh.mjs) runs N shards in N workers (no fork in
+// WebAssembly) and merges them, which gives the same file as --jobs N here.
 //
 // --list adds the variants a console run compiled (cache/fh1_variants.txt next to the NRO, one recipe a line, written
 // by RenderDk::GuardarCacheSiHaceFalta): the vertex shaders whose inputs the draw rebuilds, which cannot be enumerated
@@ -96,6 +101,26 @@ int Hijo(const std::vector<Tarea>& tareas, size_t primero, size_t paso, const fs
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 3 && !std::strcmp(argv[1], "--merge")) {
+    CacheDksh cache;
+    std::string motivo;
+    for (int i = 3; i < argc; ++i) {
+      CacheDksh parte;
+      if (!parte.Cargar(Leer(argv[i]), motivo)) {
+        std::fprintf(stderr, "%s: %s\n", argv[i], motivo.c_str());
+        return 1;
+      }
+      for (const auto& [clave, dksh] : parte.entradas()) {
+        cache.Anadir(clave, dksh);
+      }
+    }
+    if (!Escribir(argv[2], cache.Serializar())) {
+      std::fprintf(stderr, "%s: cannot write\n", argv[2]);
+      return 1;
+    }
+    std::printf("%s: %zu entries\n", argv[2], cache.size());
+    return 0;
+  }
   if (argc < 3) {
     std::fprintf(stderr, "usage: %s <deko3d_glsl.bin> <out cache> [--jobs N] [--alpha 8,7,5,0] [--list <fh1_variants.txt>] [--check <cache>] "
                  "[--limit N]\n",
@@ -106,6 +131,7 @@ int main(int argc, char** argv) {
   unsigned jobs = std::max(1u, unsigned(sysconf(_SC_NPROCESSORS_ONLN)));
   fs::path ruta_comprobar, ruta_lista;
   size_t limite = SIZE_MAX;
+  long shard = -1, shards = 0;
   std::vector<uint32_t> alfas = {8, 7, 5, 0};
   for (int i = 3; i + 1 < argc; i += 2) {
     if (!std::strcmp(argv[i], "--jobs")) {
@@ -120,6 +146,11 @@ int main(int argc, char** argv) {
         char* fin = nullptr;
         alfas.push_back(uint32_t(std::strtoul(c, &fin, 10)));
         c = *fin ? fin + 1 : fin;
+      }
+    } else if (!std::strcmp(argv[i], "--shard")) {
+      if (std::sscanf(argv[i + 1], "%ld/%ld", &shard, &shards) != 2 || shards < 1 || shard < 0 || shard >= shards) {
+        std::fprintf(stderr, "--shard takes K/N with 0 <= K < N\n");
+        return 2;
       }
     } else if (!std::strcmp(argv[i], "--limit")) {
       limite = std::strtoull(argv[i + 1], nullptr, 10);
@@ -234,6 +265,14 @@ int main(int argc, char** argv) {
   }
   std::printf("%zu vertex and %zu pixel shaders: %zu variants to compile with %u jobs (%s)\n", vs, ps, tareas.size(),
               jobs, fh1::deko::IdCompilador().c_str());
+
+  if (shard >= 0) {
+    // One shard in this process: the same tasks as fork's child number `shard` of `shards`.
+    const auto inicio_parte = std::chrono::steady_clock::now();
+    const int estado = Hijo(tareas, size_t(shard), size_t(shards), ruta_salida);
+    std::printf("shard %ld/%ld: %.0f s\n", shard, shards, Segundos(inicio_parte));
+    return estado == 3 ? 0 : estado;
+  }
 
   // The compiles, in child processes.
   const auto inicio = std::chrono::steady_clock::now();

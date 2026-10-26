@@ -1068,3 +1068,11 @@ Plan, by expected gain: the variants into the precompiled cache (and a DKSH cach
 generator's register-locals options (non_volatile_as_local, non_argument_as_local: supported by sdk-fh1nx's codegen,
 off here), LTO and PGO, then native versions of the hottest game functions, from a stack-sampled profile; the
 renderer's per-draw cost (the geometry hashing first); the post passes and copies on the GPU.
+
+**CPU levers already measured by Pinyon Shift on FH1 (2026-10-26).** Before changing the code generator: Pinyon Shift
+measured `non_volatile_as_local` globally on FH1 (NEXT_LEVEL_RESEARCH.md NL-1.4): correct but 20-27 % more cycles on
+the render and simulation threads, `.text` 55.6 to 92.3 MB; off. The per-function form is on for 19 hot physics
+functions (`register_locals_functions`, NN-5.1: -28 % instructions there). Clang PGO (DEVELOPMENT.md, NN-1.4,
+RECOMP_OPTIMIZATION_SURVEY.md E2) and ThinLTO: no consistent runtime gain on the desktop or the Odin. FH1-nx's Switch
+build is GCC (devkitA64), where sa2-nx's PGO gave about 15 %, so GCC PGO and LTO stay worth one console A/B each,
+after natives of the hottest functions from a stack-sampled console profile (porting guide 9.3).
