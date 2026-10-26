@@ -1098,3 +1098,13 @@ ring thread from 57.9 to 41.5 ms a frame, EmpujarDiferencias from 12 % to about 
 shadercache_dksh.bin (9,837 entries), no draw waited for a compile (cause 61: 0). Then: LoadShader compares a reload
 with the bytes its address held last time before hashing (XXH3 was about 15 % of the ring thread, ~2.7 MB a frame
 from shader loads), the constant runs are swapped with NEON, and Tocar marks constants a word at a time.
+
+**Checked against nfsmw-nx's performance history (docs/performance-history.md there).** Its race went 16.1 FPS
+(first stock-clock measurement) -> 26.0 (GPU work 60 to 33 ms) -> 30.3 (ring thread per-draw cost, GPU at 460.8 MHz,
+the game's Direct3D busy-waits replaced by real waits) -> about 34 (direct calls, LTO, PGO, function ordering) -> 35.4
+(native front-end functions). FH1-nx: the GPU is at 460.8 MHz (the logs' clocks line); the ring thread is the round
+in progress (57.9 -> 41.5 ms a frame so far); FH1's game threads show no spin in a host wait (their waits are a few
+% of their samples; 825A6320 is spread over 0x8241-0x8245, the game's Direct3D layer at work); direct calls are on;
+next after the volatile round: function ordering, then LTO and PGO (GCC), then natives of the hottest functions. Its
+lessons stand here too: stock clocks only, check the log for what the config really ran, and watch frames over 33.3
+and 50 ms, not only the mean.

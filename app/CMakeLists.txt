@@ -59,6 +59,14 @@ set_source_files_properties("${FH1_GENERATED_ROOT}/speech/pinyon_shift_register.
 
 # The options every generated unit gets (Pinyon Shift's: no strict aliasing; GCC never contracts FP here either).
 set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -g0)
+# Porting guide 9.1: stack accesses without volatile (REX_PLAIN_STACK: a thread's stack is its own), and guest loads and
+# stores without volatile once tools/codegen_post.sh has run (with its loop barriers). FH1_GUEST_VOLATILE=ON restores
+# the generated volatile guest accesses, the A/B build.
+option(FH1_GUEST_VOLATILE "guest loads and stores through volatile pointers, as generated" OFF)
+list(APPEND FH1_RECOMP_OPTIONS -DREX_PLAIN_STACK)
+if(FH1_GUEST_VOLATILE)
+    list(APPEND FH1_RECOMP_OPTIONS -DREX_GUEST_VOLATILE=volatile)
+endif()
 
 function(fh1_recomp_library target_name tree)
     string(TOUPPER "${tree}" _upper)
