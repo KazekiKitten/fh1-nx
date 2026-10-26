@@ -4,7 +4,7 @@
     python3 tools/fh1_shader_library.py [--containers .local/shaders/containers] \
         [--glsl .local/shaders/deko3d2/out/glsl ...] [--out out/switch/shaders/fh1_shaders.nfsspv]
 
-The ring only carries microcode. src/renderer/nfsmw_nativo_shaders.cpp finds each loaded program's container by its
+The ring only carries microcode. src/renderer/fh1_nativo_shaders.cpp finds each loaded program's container by its
 microcode (vertex fetches masked), and the container gives the vertex elements, samplers and outputs the draw needs.
 The container's hash, XXH3-64 of its virtual and physical parts, is also the GLSL package's key
 (tools/deko3d_shader_package.py), since XenosRecomp hashes the same bytes.
@@ -12,7 +12,7 @@ The container's hash, XXH3-64 of its virtual and physical parts, is also the GLS
 Containers are found as XenosRecomp's scan finds them (main.cpp: flags 0x102A11xx, words 0x1C and 0x20 zero, a
 match skips its size, anything else four bytes). Only the ones with GLSL are kept: one per hash.
 
-Output, nfsmw-nx's NFSSPV layout (src/renderer/nfsmw_shader_library.cpp), version 2 (containers only), little endian:
+Output, nfsmw-nx's NFSSPV layout (src/renderer/fh1_shader_library.cpp), version 2 (containers only), little endian:
   "NFSSPV\\0\\0", u32 2, u32 count, u64 XXH3-64 of the rest
   entries sorted by (hash, bytes): u32 container size, u32 0 (no SPIR-V), u64 hash, the container
 The library is game data: the build tree and the SD card only.

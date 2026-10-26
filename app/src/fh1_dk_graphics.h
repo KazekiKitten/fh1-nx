@@ -4,7 +4,7 @@
 // can see (fences, waits, interrupts, register and memory writes), as it did for the null backend in Step 2. This
 // subclass hands what it would draw to the deko3d renderer in src/renderer, the same requests the replay NRO's walker
 // builds (tools/switch/replay/source/anillo.cpp): a draw with its shaders identified in the FH1 library, a resolve or
-// clear, and the swap. The window is nfsmw-nx's deko3d provider and presenter (nfsmw_dk_presentador.h).
+// clear, and the swap. The window is nfsmw-nx's deko3d provider and presenter (fh1_dk_presentador.h).
 //
 // Predicated tiling is drawn untiled (Pinyon Shift's fh1_untile_predicated_tiling, as in the replay): the base class
 // already selects the packets that way when untile_select_all_ is set, and a later tile's draws are dropped here.
@@ -32,11 +32,11 @@ class PaqueteGlsl;
 namespace rex::graphics {
 class Fh1FrameDump;
 }
-namespace nfsmw::nativo {
+namespace fh1::nativo {
 class DestinosNativos;
 class ShadersNativos;
 struct EntradaShader;
-}  // namespace nfsmw::nativo
+}  // namespace fh1::nativo
 
 namespace fh1nx {
 
@@ -86,19 +86,19 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   class ShaderDk final : public rex::graphics::Shader {
    public:
     ShaderDk(rex::graphics::xenos::ShaderType type, uint64_t hash, const uint32_t* dwords, uint32_t count,
-             const nfsmw::nativo::EntradaShader* entrada)
+             const fh1::nativo::EntradaShader* entrada)
         : Shader(type, hash, dwords, count), entrada(entrada) {}
-    const nfsmw::nativo::EntradaShader* entrada;
+    const fh1::nativo::EntradaShader* entrada;
   };
 
-  // Generations the renderer caches by (nfsmw_nativo_peticion.h): bumped when a register range may have changed.
+  // Generations the renderer caches by (fh1_nativo_peticion.h): bumped when a register range may have changed.
   void Tocar(uint32_t primero, uint32_t ultimo);
   int32_t PaseDeMosaico() const;
 
   Deko3dGraphicsSystem* sistema_;
   std::unique_ptr<fh1::deko::PaqueteGlsl> paquete_;
-  std::unique_ptr<nfsmw::nativo::ShadersNativos> biblioteca_;
-  std::unique_ptr<nfsmw::nativo::DestinosNativos> destinos_;
+  std::unique_ptr<fh1::nativo::ShadersNativos> biblioteca_;
+  std::unique_ptr<fh1::nativo::DestinosNativos> destinos_;
   std::unordered_map<uint64_t, std::unique_ptr<ShaderDk>> shaders_;
 
   uint64_t generacion_vs_ = 1, generacion_constantes_vs_ = 1, generacion_constantes_ps_ = 1;

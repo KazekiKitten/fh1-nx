@@ -21,11 +21,11 @@
 #include <xxhash.h>
 
 #include "fh1_dk_shaders.h"
-#include "nfsmw_dk_presentador.h"
-#include "nfsmw_dk_render.h"
-#include "nfsmw_nativo_destinos.h"
-#include "nfsmw_nativo_peticion.h"
-#include "nfsmw_nativo_shaders.h"
+#include "fh1_dk_presentador.h"
+#include "fh1_dk_render.h"
+#include "fh1_nativo_destinos.h"
+#include "fh1_nativo_peticion.h"
+#include "fh1_nativo_shaders.h"
 
 REXCVAR_DEFINE_STRING(fh1_renderer, "deko3d", "FH1",
                       "deko3d: the native renderer (Step 3); null: the SDK's null backend (nothing drawn, Step 2)");
@@ -90,7 +90,7 @@ Deko3dGraphicsSystem::~Deko3dGraphicsSystem() = default;
 void Deko3dGraphicsSystem::CreateProvider(bool with_presentation) {
   (void)with_presentation;
   // The device, its queue and the shader compile worker; a deko3d failure ends the process (logged).
-  provider_ = nfsmw::deko::ProveedorDeko3d::Crear();
+  provider_ = fh1::deko::ProveedorDeko3d::Crear();
 }
 
 std::unique_ptr<gr::CommandProcessor> Deko3dGraphicsSystem::CreateCommandProcessor() {
@@ -119,18 +119,18 @@ bool Deko3dCommandProcessor::SetupContext() {
                  motivo);
     return true;
   }
-  biblioteca_ = std::make_unique<nfsmw::nativo::ShadersNativos>();
+  biblioteca_ = std::make_unique<fh1::nativo::ShadersNativos>();
   if (!biblioteca_->Cargar(carpeta / "fh1_shaders.nfsspv")) {
     REXLOG_ERROR("[fh1-dk] shader library {} not loaded; nothing will be drawn",
                  (carpeta / "fh1_shaders.nfsspv").string());
     return true;
   }
-  auto* proveedor = static_cast<nfsmw::deko::ProveedorDeko3d*>(sistema_->provider());
+  auto* proveedor = static_cast<fh1::deko::ProveedorDeko3d*>(sistema_->provider());
   if (!proveedor) {
     REXLOG_ERROR("[fh1-dk] no deko3d provider; nothing will be drawn");
     return true;
   }
-  destinos_ = nfsmw::nativo::CrearDestinosDeko3d(proveedor, memory_, *paquete_);
+  destinos_ = fh1::nativo::CrearDestinosDeko3d(proveedor, memory_, *paquete_);
   vigia_ = std::thread([this] { Vigilar(); });
   REXLOG_INFO("[fh1-dk] renderer ready: {} shaders in the package, untiled tiling {}", paquete_->entradas().size(),
               alto ? std::to_string(alto) + " px" : std::string("off"));
@@ -254,7 +254,7 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
   const uint64_t hash = XXH3_64bits(host_address, size_t(dword_count) * 4) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
   if (vertices) {
-    ++generacion_vs_;  // every VS load: D3D patches the microcode (nfsmw_nativo_peticion.h)
+    ++generacion_vs_;  // every VS load: D3D patches the microcode (fh1_nativo_peticion.h)
   }
   auto it = shaders_.find(hash);
   if (it == shaders_.end()) {
@@ -340,11 +340,11 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   // The shaders' literals Renut's XenosRecomp reads from their constant registers, for this draw only.
   literales_deshacer_.clear();
   auto escribir = [this](uint32_t indice, uint32_t valor) { WriteRegister(indice, valor); };
-  nfsmw::nativo::PonerLiterales(vs->entrada, r, literales_deshacer_, escribir);
+  fh1::nativo::PonerLiterales(vs->entrada, r, literales_deshacer_, escribir);
   if (ps) {
-    nfsmw::nativo::PonerLiterales(ps->entrada, r, literales_deshacer_, escribir);
+    fh1::nativo::PonerLiterales(ps->entrada, r, literales_deshacer_, escribir);
   }
-  nfsmw::nativo::PeticionDibujo peticion;
+  fh1::nativo::PeticionDibujo peticion;
   peticion.registros = r;
   peticion.vs = vs->entrada;
   peticion.ps = ps ? ps->entrada : nullptr;
@@ -378,7 +378,7 @@ bool Deko3dCommandProcessor::IssueCopy() {
     return true;
   }
   const uint32_t* v = register_file_->values;
-  nfsmw::nativo::RegistrosCopia r;
+  fh1::nativo::RegistrosCopia r;
   r.rb_surface_info = v[kRegSurfaceInfo];
   r.rb_color_info[0] = v[kRegColorInfo];
   r.rb_color_info[1] = v[kRegColor1Info];
@@ -595,7 +595,7 @@ void Deko3dCommandProcessor::VolcadoDeDibujo(IndexBufferInfo* index_buffer_info)
     return;
   }
   if (vs->entrada) {
-    for (const nfsmw::nativo::ElementoVertice& e : vs->entrada->elementos) {
+    for (const fh1::nativo::ElementoVertice& e : vs->entrada->elementos) {
       const size_t i = size_t(e.instruccion) * 3;
       if (i >= vs->ucode_dword_count()) {
         continue;
@@ -610,7 +610,7 @@ void Deko3dCommandProcessor::VolcadoDeDibujo(IndexBufferInfo* index_buffer_info)
   uint32_t texturas = 0;
   for (const ShaderDk* s : {vs, ps}) {
     if (s && s->entrada) {
-      for (const nfsmw::nativo::SamplerShader& m : s->entrada->samplers) {
+      for (const fh1::nativo::SamplerShader& m : s->entrada->samplers) {
         texturas |= m.registro < 32 ? 1u << m.registro : 0u;
       }
     }
@@ -640,7 +640,7 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   }
   if (destinos_) {
     // The front buffer's texture fetch (fetch constant 0) with the swap's address, as the replay's Swap.
-    nfsmw::nativo::TexturaSwap swap;
+    fh1::nativo::TexturaSwap swap;
     std::memcpy(swap.dword, register_file_->values + kRegFetch, sizeof(swap.dword));
     if (frontbuffer_ptr) {
       swap.dword[1] = frontbuffer_ptr;

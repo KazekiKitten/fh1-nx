@@ -6,14 +6,14 @@
 #include <cstdio>
 
 #include "fh1_dk_shaders.h"
-#include "nfsmw_shader_library.h"
+#include "fh1_shader_library.h"
 
 int main(int argc, char** argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <fh1_shaders.nfsspv> <deko3d_glsl.bin>\n", argv[0]);
     return 2;
   }
-  nfsmw::native::BibliotecaShaders biblioteca;
+  fh1::native::BibliotecaShaders biblioteca;
   try {
     biblioteca.Cargar(std::filesystem::path(argv[1]));
   } catch (const std::exception& e) {

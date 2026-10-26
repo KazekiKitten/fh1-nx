@@ -4,13 +4,13 @@
 
 #include <algorithm>
 
-#include "nfsmw_nativo_shaders.h"
+#include "fh1_nativo_shaders.h"
 
 namespace fh1::deko {
 
 namespace {
 
-// Components a fetch swizzle writes (the ones that are not 7), as a mask (nfsmw_nativo_xenos.h's MascaraEscrita).
+// Components a fetch swizzle writes (the ones that are not 7), as a mask (fh1_nativo_xenos.h's MascaraEscrita).
 uint32_t Escritos(uint32_t swizzle) {
   uint32_t m = 0;
   for (uint32_t i = 0; i < 4; ++i) {
@@ -20,7 +20,7 @@ uint32_t Escritos(uint32_t swizzle) {
 }
 
 // The shader writes r[i] = input[original[i]], the patched fetch r[i] = data[patched[i]] (or 0 / 1): the input's
-// component original[i] has to come from patched[i] (nfsmw_nativo_xenos.h's CodigoRemapeo).
+// component original[i] has to come from patched[i] (fh1_nativo_xenos.h's CodigoRemapeo).
 uint16_t Remapeo(uint32_t original, uint32_t parcheado) {
   uint32_t codigo = kRemapeoIdentidad;
   for (uint32_t i = 0; i < 4; ++i) {
@@ -41,11 +41,11 @@ uint16_t Remapeo(uint32_t original, uint32_t parcheado) {
 
 // An element as the patched fetch reads it: the patched fetch that writes the same register (Direct3D reorders the
 // fetches, but keeps their registers), of several the one writing the same components. false if there is none.
-bool Describir(const nfsmw::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
-               const nfsmw::nativo::ElementoVertice& el, ElementoFh1& e) {
+bool Describir(const fh1::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
+               const fh1::nativo::ElementoVertice& el, ElementoFh1& e) {
   const uint32_t registro = (vs.microcodigo[size_t(el.instruccion) * 3] >> 12) & 0x3F;
   size_t q = SIZE_MAX;
-  for (const nfsmw::nativo::ElementoVertice& otro : vs.elementos) {
+  for (const fh1::nativo::ElementoVertice& otro : vs.elementos) {
     const size_t i = size_t(otro.instruccion) * 3;
     if (((parcheado[i] >> 12) & 0x3F) != registro || (parcheado[i] & 0x1F) != 0) {
       continue;
@@ -88,14 +88,14 @@ std::array<uint32_t, 4> ElementoFh1::Atado() const {
   return {ranura, uint32_t(offset / 4), zancada / 4, tipo};
 }
 
-const char* ElementosFh1(const nfsmw::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
+const char* ElementosFh1(const fh1::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
                          std::span<const uint32_t> ubicaciones, std::vector<ElementoFh1>& elementos) {
   elementos.clear();
   if (parcheado.size() != vs.microcodigo.size()) {
     return "the ring's VS does not have the container's length";
   }
   uint32_t dadas = 0;  // GLSL locations already given (an element fetched by several instructions gives one)
-  for (const nfsmw::nativo::ElementoVertice& el : vs.elementos) {
+  for (const fh1::nativo::ElementoVertice& el : vs.elementos) {
     const int32_t renut = UbicacionRenut(el.uso, el.indice_uso);
     const auto it = std::find(ubicaciones.begin(), ubicaciones.end(), uint32_t(renut));
     if (renut < 0 || it == ubicaciones.end()) {
@@ -116,7 +116,7 @@ const char* ElementosFh1(const nfsmw::nativo::EntradaShader& vs, std::span<const
   return nullptr;
 }
 
-const char* AtadosFh1(const nfsmw::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
+const char* AtadosFh1(const fh1::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
                       std::span<const UsoShader::Atado> atados, std::array<std::array<uint32_t, 4>, 16>& descripciones,
                       uint32_t ranuras[3]) {
   if (parcheado.size() != vs.microcodigo.size()) {

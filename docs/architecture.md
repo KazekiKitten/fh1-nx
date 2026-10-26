@@ -61,11 +61,11 @@ render thread:  PM4 reader ──> Xenos register file ──> draw records
 
 | Piece | Taken from | Why |
 |---|---|---|
-| PM4 → deko3d renderer: the deko3d core (device, work slots, upload ring, command memory, image heap, DKSH loading, descriptors, swapchain), the back end `RenderDk` (render targets, copies, draws, textures), the request and back-end interfaces | nfsmw-nx, branch `deko3d-implementation` at `266f943` (GPL-3.0): `app/src/nfsmw_dk_*`, `nfsmw_nativo_peticion.h`, `nfsmw_nativo_destinos.h`, `nfsmw_nativo_xenos.h` | The only PM4-level renderer on deko3d that has run a whole game on the console. Its back end reads every draw from the Xenos register file (`PeticionDibujo`), which is what FH1's display lists need. The deko3d core has no runtime dependency |
+| PM4 → deko3d renderer: the deko3d core (device, work slots, upload ring, command memory, image heap, DKSH loading, descriptors, swapchain), the back end `RenderDk` (render targets, copies, draws, textures), the request and back-end interfaces | nfsmw-nx, branch `deko3d-implementation` at `266f943` (GPL-3.0): `app/src/fh1_dk_*`, `fh1_nativo_peticion.h`, `fh1_nativo_destinos.h`, `fh1_nativo_xenos.h` | The only PM4-level renderer on deko3d that has run a whole game on the console. Its back end reads every draw from the Xenos register file (`PeticionDibujo`), which is what FH1's display lists need. The deko3d core has no runtime dependency |
 | Shader translator | Renut's XenosRecomp from sa2-nx 1.0.3.1, with FH1-nx's fixes ([shaders.md](shaders.md)) | nfsmw-nx's translator reads NFS's 2005 container layout and rewrites NFS shadow samplers by name; Renut's handles FH1's containers (3,863 of 3,864) |
 | The shader interface between them | Renut's (`SharedConstants`, sa2-nx `render/draw.cpp`), filled from registers | nfsmw-nx's back end fills its own translator's layout; FH1-nx's back end fills Renut's: booleans, screen offset/scale/space, alpha test, bound fetches, point state, viewport size, resolution scale, pixel origin, and FH1-nx's loop constants. Every field is a function of Xenos registers |
 | FH1's rules | Pinyon Shift's FH1 native executor (`sdk-pinyon/src/graphics/vulkan/fh1_native_executor.cpp`, BSD-3-Clause) | EDRAM aliasing, the 20 resolve kinds, untiled predicated tiling, per-band culling; ported as rules, not code |
-| Front end | New: first a walker over a frame dump (the replay NRO), then the game's ring | nfsmw-nx's front end (`nfsmw_nativo_sistema.cpp`) is tied to its runtime and to NFS's hooks |
+| Front end | New: first a walker over a frame dump (the replay NRO), then the game's ring | nfsmw-nx's front end (`fh1_nativo_sistema.cpp`) is tied to its runtime and to NFS's hooks |
 
 FH1-nx is therefore GPL-3.0, like the sibling ports it takes code from.
 

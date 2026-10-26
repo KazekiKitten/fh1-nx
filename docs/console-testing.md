@@ -76,4 +76,4 @@ If the GPU stops finishing work, the replay waits 10 s (`fh1_dk_cuelgue_s`), log
 menu: `log.txt` then ends with `the GPU does not finish`, the last draw the GPU finished, and the draws recorded around it
 (each with its frame, draw number, work and shader hashes). The GPU writes a timestamp after every draw for this
 (`fh1_dk_progreso_gpu`). Every flag can be overridden from an optional `sdmc:/switch/fh1-nx/replay/flags.txt`, one
-`name=value` per line (for example `nfsmw_dk_perfil_gpu_s=0` turns off the per-draw profile run).
+`name=value` per line (for example `fh1_dk_perfil_gpu_s=0` turns off the per-draw profile run).

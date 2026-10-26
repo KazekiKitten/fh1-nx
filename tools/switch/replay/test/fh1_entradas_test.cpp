@@ -13,8 +13,8 @@
 
 #include "fh1_dk_entrada.h"
 #include "fh1_dk_shaders.h"
-#include "nfsmw_nativo_shaders.h"
-#include "nfsmw_shader_library.h"
+#include "fh1_nativo_shaders.h"
+#include "fh1_shader_library.h"
 
 namespace fh1::replay {
 void LogLine(char, const std::string&) {}
@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: %s <fh1_shaders.nfsspv> <deko3d_glsl.bin> <loads.bin> <uam> <directory>\n", argv[0]);
     return 2;
   }
-  nfsmw::nativo::ShadersNativos shaders;
+  fh1::nativo::ShadersNativos shaders;
   fh1::deko::PaqueteGlsl paquete;
   std::string motivo;
   if (!shaders.Cargar(argv[1]) || !paquete.Cargar(std::filesystem::path(argv[2]), motivo)) {
@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> codigo(palabras);
     for (uint32_t& w : codigo) w = u32();
     if (etapa != 0) continue;
-    const nfsmw::nativo::EntradaShader* e = shaders.Identificar(true, codigo);
+    const fh1::nativo::EntradaShader* e = shaders.Identificar(true, codigo);
     if (!e) continue;
     ++programas;
     const std::string glsl = paquete.Glsl(*paquete.Buscar(e->shader->huella));

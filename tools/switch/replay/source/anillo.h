@@ -1,5 +1,5 @@
 // FH1-nx replay NRO: the dump's packets as the GPU's command processor runs them, handed to the renderer as draws and
-// copies (what nfsmw-nx's front end, nfsmw_nativo_sistema.cpp, does with the game's ring).
+// copies (what nfsmw-nx's front end, fh1_nativo_sistema.cpp, does with the game's ring).
 //
 // Kept: the register file and what writes it (type 0 and 1 packets, SET_CONSTANT and its variants,
 // LOAD_ALU_CONSTANT, REG_RMW), the shader loads (IM_LOAD, IM_LOAD_IMMEDIATE: identified in the library), the bin mask
@@ -18,11 +18,11 @@
 
 #include "volcado.h"
 
-namespace nfsmw::nativo {
+namespace fh1::nativo {
 class DestinosNativos;
 class ShadersNativos;
 struct EntradaShader;
-}  // namespace nfsmw::nativo
+}  // namespace fh1::nativo
 
 namespace fh1::replay {
 
@@ -41,7 +41,7 @@ struct CuentasAnillo {
 class Anillo {
  public:
   // alto_destilado: the screen height for untiled tiling, 0 to draw the tiles as the GPU does.
-  Anillo(const Volcado& volcado, nfsmw::nativo::ShadersNativos& shaders, nfsmw::nativo::DestinosNativos& destinos,
+  Anillo(const Volcado& volcado, fh1::nativo::ShadersNativos& shaders, fh1::nativo::DestinosNativos& destinos,
          uint8_t* memoria, uint32_t alto_destilado);
 
   // One run of the frame from the dump's starting state (registers, shaders, bin mask and select).
@@ -58,15 +58,15 @@ class Anillo {
   void Swap(const uint32_t* cuerpo, uint32_t palabras);
 
   const Volcado& volcado_;
-  nfsmw::nativo::ShadersNativos& shaders_;
-  nfsmw::nativo::DestinosNativos& destinos_;
+  fh1::nativo::ShadersNativos& shaders_;
+  fh1::nativo::DestinosNativos& destinos_;
   uint8_t* memoria_;
   uint32_t alto_destilado_;
 
   std::vector<uint32_t> registros_;
   uint64_t bin_mask_ = ~0ull, bin_select_ = ~0ull;
-  const nfsmw::nativo::EntradaShader* vs_ = nullptr;
-  const nfsmw::nativo::EntradaShader* ps_ = nullptr;
+  const fh1::nativo::EntradaShader* vs_ = nullptr;
+  const fh1::nativo::EntradaShader* ps_ = nullptr;
   std::vector<uint32_t> vs_microcodigo_;
   uint64_t generacion_vs_ = 0, generacion_constantes_vs_ = 0, generacion_constantes_ps_ = 0;
   uint64_t generacion_fetch_ = 0, generacion_encuadre_ = 0;

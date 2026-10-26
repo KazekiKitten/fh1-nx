@@ -17,7 +17,7 @@
 
 #include "fh1_dk_shaders.h"
 
-namespace nfsmw::nativo {
+namespace fh1::nativo {
 struct EntradaShader;
 }
 
@@ -41,12 +41,12 @@ struct ElementoFh1 {
 
 // The elements of `vs` the GLSL takes as inputs, as `parcheado` (the loaded microcode, host order) reads them.
 // `ubicaciones` is UbicacionesRenut of its GLSL. Returns nullptr, or why the input cannot be made.
-const char* ElementosFh1(const nfsmw::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
+const char* ElementosFh1(const fh1::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
                          std::span<const uint32_t> ubicaciones, std::vector<ElementoFh1>& elementos);
 
 // The bound fetch descriptions (SharedConstants.bound_fetch, by vfetchBound's input index) of the shader's bound
 // inputs (UsoShader::atados), as `parcheado` reads them, and the fetch slots they name (bit k of word k / 32).
-const char* AtadosFh1(const nfsmw::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
+const char* AtadosFh1(const fh1::nativo::EntradaShader& vs, std::span<const uint32_t> parcheado,
                       std::span<const UsoShader::Atado> atados, std::array<std::array<uint32_t, 4>, 16>& descripciones,
                       uint32_t ranuras[3]);
 

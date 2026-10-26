@@ -32,7 +32,7 @@ from pathlib import Path
 import xxhash
 
 ROOT = Path(__file__).resolve().parent.parent
-FETCH_KEEP = (0x0007FFFF, 0x80000000, 0x80000000)  # nfsmw_nativo_shaders.cpp, kFetchConservaFh1
+FETCH_KEEP = (0x0007FFFF, 0x80000000, 0x80000000)  # fh1_nativo_shaders.cpp, kFetchConservaFh1
 
 
 def load_frame_stats():
@@ -93,14 +93,14 @@ ALU_NOP = [0xC8000000, 0x00000000, 0x02000000]
 
 
 def renumbered_export(a: list[int], b: list[int]) -> bool:
-    """nfsmw_nativo_shaders.cpp's ExportacionRenumerada: an interpolator export with only its register changed."""
+    """fh1_nativo_shaders.cpp's ExportacionRenumerada: an interpolator export with only its register changed."""
     if a[1] != b[1] or a[2] != b[2] or (a[0] ^ b[0]) & ~0x3F3F or not (a[0] >> 15) & 1:
         return False
     return all(not (x & 0x30) and not ((x >> 8) & 0x30) for x in (a[0], b[0]))
 
 
 def differing(a: tuple[int, ...], b: list[int], elements: list[int], stage: int) -> int:
-    """Instructions that differ as identification compares them (nfsmw_nativo_shaders.cpp, Identificar): vertex
+    """Instructions that differ as identification compares them (fh1_nativo_shaders.cpp, Identificar): vertex
     fetch fields masked, and for vertex shaders the pruned (ALU no-op) and renumbered exports allowed."""
     a, b = list(a), list(b)
     for e in elements:

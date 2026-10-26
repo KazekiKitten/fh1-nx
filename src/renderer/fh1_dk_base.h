@@ -3,16 +3,16 @@
 //
 // nfsmw-nx's RenderDk took the whole ProveedorDeko3d (a rex::ui::GraphicsProvider), of which it only used these two.
 // With them here, the replay NRO (tools/switch/replay) runs the renderer without the SDK's presenter, and the game
-// build's ProveedorDeko3d (nfsmw_dk_presentador.h) is one of these plus the presenter and the UI drawer.
+// build's ProveedorDeko3d (fh1_dk_presentador.h) is one of these plus the presenter and the UI drawer.
 
 #pragma once
 
 #include <memory>
 
-#include "nfsmw_dk_compilador.h"
-#include "nfsmw_dk_nucleo.h"
+#include "fh1_dk_compilador.h"
+#include "fh1_dk_nucleo.h"
 
-namespace nfsmw::deko {
+namespace fh1::deko {
 
 class BaseDeko3d {
  public:
@@ -29,7 +29,7 @@ class BaseDeko3d {
 
  protected:
   // The device (with ZCULL unless told otherwise) and the worker. A deko3d failure ends the process
-  // (nfsmw_dk_nucleo.h).
+  // (fh1_dk_nucleo.h).
   void CrearBase(bool zcull = true) {
     dispositivo_.Crear(zcull);
     compilador_ = std::make_unique<Compilador>();
@@ -39,4 +39,4 @@ class BaseDeko3d {
   std::unique_ptr<Compilador> compilador_;
 };
 
-}  // namespace nfsmw::deko
+}  // namespace fh1::deko

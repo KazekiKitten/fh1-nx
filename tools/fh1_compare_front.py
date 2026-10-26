@@ -29,7 +29,7 @@ DK_R32_FLOAT, DK_RG16_FLOAT, DK_RGBA8_UNORM, DK_RGBA16_FLOAT, DK_Z24S8, DK_RGB10
 
 
 def tiled_offset(x: int, y: int, pitch: int, log2_bytes: int) -> int:
-    """nfsmw_nativo_xenos.h DesplazamientoMosaico2D (xenia's GetTiledOffset2D); pitch in blocks."""
+    """fh1_nativo_xenos.h DesplazamientoMosaico2D (xenia's GetTiledOffset2D); pitch in blocks."""
     pitch = (pitch + 31) & ~31
     macro = ((x >> 5) + (y >> 5) * (pitch >> 5)) << (log2_bytes + 7)
     micro = ((x & 7) + ((y & 0xE) << 2)) << log2_bytes

@@ -9,8 +9,8 @@
 #include <memory>
 
 #include "anillo.h"
-#include "nfsmw_nativo_destinos.h"
-#include "nfsmw_nativo_shaders.h"
+#include "fh1_nativo_destinos.h"
+#include "fh1_nativo_shaders.h"
 #include "volcado.h"
 
 namespace fh1::replay {
@@ -19,14 +19,14 @@ void LogLine(char, const std::string&) {}
 
 namespace {
 
-class Contador final : public nfsmw::nativo::DestinosNativos {
+class Contador final : public fh1::nativo::DestinosNativos {
  public:
   uint64_t dibujos = 0, solo_profundidad = 0, primer_mosaico = 0, copias = 0, swaps = 0;
-  bool Copiar(const nfsmw::nativo::RegistrosCopia&) override { return ++copias, true; }
-  bool Presentar(rex::ui::Presenter*, const nfsmw::nativo::TexturaSwap&, uint32_t, uint32_t) override {
+  bool Copiar(const fh1::nativo::RegistrosCopia&) override { return ++copias, true; }
+  bool Presentar(rex::ui::Presenter*, const fh1::nativo::TexturaSwap&, uint32_t, uint32_t) override {
     return ++swaps, true;
   }
-  bool Dibujar(const nfsmw::nativo::PeticionDibujo& p) override {
+  bool Dibujar(const fh1::nativo::PeticionDibujo& p) override {
     ++dibujos;
     solo_profundidad += (p.registros[0x2208] & 7) == 5;
     primer_mosaico += p.primer_mosaico;
@@ -36,7 +36,7 @@ class Contador final : public nfsmw::nativo::DestinosNativos {
   void EmpezarOclusion(uint32_t) override {}
   bool TerminarOclusion(uint32_t, uint64_t&) override { return false; }
   void EstadisticasOclusion(uint64_t[5]) const override {}
-  nfsmw::nativo::EstadisticasDibujos EstadisticasDeDibujos() const override { return {}; }
+  fh1::nativo::EstadisticasDibujos EstadisticasDeDibujos() const override { return {}; }
   void EsperarSubidas() override {}
   uint64_t CopiasProfundidad() const override { return 0; }
   uint64_t BorradosProfundidad() const override { return 0; }
@@ -47,13 +47,13 @@ class Contador final : public nfsmw::nativo::DestinosNativos {
   void EsperasGpu(uint64_t&, uint64_t&) const override {}
   void DuracionTrabajosGpu(uint64_t&, uint64_t&) const override {}
   void CosteGrabar(uint64_t[6]) const override {}
-  void TiempoGpuPorCategoria(std::array<uint64_t, nfsmw::nativo::kGpuCategorias>&) const override {}
-  void EstadisticasPipeline(std::array<uint64_t, nfsmw::nativo::kGpuCategorias>&,
-                            std::array<uint64_t, nfsmw::nativo::kGpuCategorias>&,
-                            std::array<uint64_t, nfsmw::nativo::kGpuCategorias>&) const override {}
+  void TiempoGpuPorCategoria(std::array<uint64_t, fh1::nativo::kGpuCategorias>&) const override {}
+  void EstadisticasPipeline(std::array<uint64_t, fh1::nativo::kGpuCategorias>&,
+                            std::array<uint64_t, fh1::nativo::kGpuCategorias>&,
+                            std::array<uint64_t, fh1::nativo::kGpuCategorias>&) const override {}
   void CopiasPorTamano(std::array<uint64_t, 4>&, std::array<uint64_t, 4>&) const override {}
   void EstadisticasPorShader(std::vector<uint64_t>&, std::vector<uint64_t>&, uint64_t&) const override {}
-  void IntervalosEntreSwaps(std::array<uint64_t, nfsmw::nativo::kCubetasSwap>&, uint64_t&, double&) const override {}
+  void IntervalosEntreSwaps(std::array<uint64_t, fh1::nativo::kCubetasSwap>&, uint64_t&, double&) const override {}
   void CostePresentar(uint64_t[12]) const override {}
 };
 
@@ -70,7 +70,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "%s\n", motivo.c_str());
     return 1;
   }
-  nfsmw::nativo::ShadersNativos shaders;
+  fh1::nativo::ShadersNativos shaders;
   if (!shaders.Cargar(argv[2])) return 1;
   std::unique_ptr<uint8_t[]> memoria(new uint8_t[512u << 20]());
   for (const auto& b : volcado.bloques) {

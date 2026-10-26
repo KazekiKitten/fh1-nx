@@ -1,5 +1,5 @@
 // FH1-nx: the deko3d renderer's DKSH cache made on the PC, so the console does not compile the game's shaders while
-// it plays (src/renderer/nfsmw_dk_cache_dksh.h).
+// it plays (src/renderer/fh1_dk_cache_dksh.h).
 //
 //   dksh_precompile <deko3d_glsl.bin> <out cache> [--jobs N] [--alpha 8,7,5,0] [--list <fh1_variants.txt>]
 //                   [--check <console cache>] [--limit N]
@@ -8,7 +8,7 @@
 // by RenderDk::GuardarCacheSiHaceFalta): the vertex shaders whose inputs the draw rebuilds, which cannot be enumerated
 // here, and any other. Kept across package rebuilds, it lets the PC make them again.
 //
-// Every shader in the package, in the variants the renderer asks for (RenderDk::ShaderDe, nfsmw_dk_dibujos.cpp):
+// Every shader in the package, in the variants the renderer asks for (RenderDk::ShaderDe, fh1_dk_dibujos.cpp):
 //   vertex shaders: constant 908 = 0 (kValores), with the inputs as the shader declares them;
 //   pixel shaders:  908 = 0, 903 = the alpha function + 1 (fh1_dk_alfa_constante), 909 = early Z (0, 1).
 // The alpha functions are --alpha's (default 8, 7, 5 and 0: no test, GEQUAL, which alpha to mask also becomes,
@@ -21,7 +21,7 @@
 // uam is not reentrant, so the work is split across --jobs child processes (fork), each with its own uam; each
 // writes a partial cache and the parent merges them. --check compares every entry of a cache the console made with
 // the same key's DKSH here: the PC's uam must give the console's bytes. The result goes next to the NRO as
-// shadercache_dksh.bin (nfsmw_dk_destinos.cpp, RutaCache's fallback) or replaces cache/nfsmw_dksh.bin.
+// shadercache_dksh.bin (fh1_dk_destinos.cpp, RutaCache's fallback) or replaces cache/fh1_dksh.bin.
 
 #include <sys/wait.h>
 #include <unistd.h>
@@ -38,12 +38,12 @@
 #include <vector>
 
 #include "fh1_dk_shaders.h"
-#include "nfsmw_dk_cache_dksh.h"
+#include "fh1_dk_cache_dksh.h"
 #include "uam_api.h"
 
 namespace fs = std::filesystem;
 using fh1::deko::ConstanteEspecializacion;
-using nfsmw::deko::CacheDksh;
+using fh1::deko::CacheDksh;
 
 namespace {
 
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
                 tareas.size() - antes, sin_shader);
   }
   std::printf("%zu vertex and %zu pixel shaders: %zu variants to compile with %u jobs (%s)\n", vs, ps, tareas.size(),
-              jobs, nfsmw::deko::IdCompilador().c_str());
+              jobs, fh1::deko::IdCompilador().c_str());
 
   // The compiles, in child processes.
   const auto inicio = std::chrono::steady_clock::now();

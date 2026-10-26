@@ -7,7 +7,7 @@
 
 #pragma once
 
-namespace nfsmw::deko {
+namespace fh1::deko {
 class Compilador;
 class Dispositivo;
 }
@@ -20,7 +20,7 @@ namespace fh1::replay {
 
 // false if a rung did not finish (the GPU is then stuck: the caller stops).
 // `paquete`: FH1's shaders, for the last rungs (the frame's first hung draw's shaders on synthetic data).
-bool ProbarNucleo(nfsmw::deko::Dispositivo& disp, nfsmw::deko::Compilador& compilador,
+bool ProbarNucleo(fh1::deko::Dispositivo& disp, fh1::deko::Compilador& compilador,
                   const fh1::deko::PaqueteGlsl& paquete);
 
 }  // namespace fh1::replay

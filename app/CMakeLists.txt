@@ -143,11 +143,11 @@ list(TRANSFORM FH1_PINYON_SOURCES PREPEND "${PINYON_SHIFT_DIR}/src/")
 list(APPEND FH1_PINYON_SOURCES "${REXSDK_DIR}/thirdparty/crypto/sha256.cpp")
 
 # Step 3: the deko3d renderer (src/renderer, the one the replay NRO runs) and its graphics system (src/fh1_dk_graphics.cpp).
-# nfsmw_dk_glsl.cpp is nfsmw-nx's SPIR-V to GLSL path, which FH1's shader package does not use. uam compiles the GLSL
+# fh1_dk_glsl.cpp is nfsmw-nx's SPIR-V to GLSL path, which FH1's shader package does not use. uam compiles the GLSL
 # to DKSH on the console (out/switch/uam, built by the replay's setup: docs/console-testing.md).
 set(FH1_RENDERER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../src/renderer")
 file(GLOB FH1_RENDERER_SOURCES CONFIGURE_DEPENDS "${FH1_RENDERER_DIR}/*.cpp")
-list(FILTER FH1_RENDERER_SOURCES EXCLUDE REGEX "/nfsmw_dk_glsl\\.cpp$")
+list(FILTER FH1_RENDERER_SOURCES EXCLUDE REGEX "/fh1_dk_glsl\\.cpp$")
 set(FH1_UAM_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../out/switch/uam/libuamlib.a" CACHE FILEPATH "uam for the Switch")
 
 add_executable(fh1nx

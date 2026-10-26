@@ -5,13 +5,13 @@
 
 #pragma once
 
-namespace nfsmw::deko {
+namespace fh1::deko {
 class Dispositivo;
 }
 
 namespace fh1::replay {
 
 // false if one did not finish (the GPU is then stuck: the caller stops).
-bool ProbarSubidas(nfsmw::deko::Dispositivo& disp);
+bool ProbarSubidas(fh1::deko::Dispositivo& disp);
 
 }  // namespace fh1::replay

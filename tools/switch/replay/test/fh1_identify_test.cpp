@@ -1,4 +1,4 @@
-// FH1-nx: host test of nfsmw-nx's shader identification (src/renderer/nfsmw_nativo_shaders.cpp) on FH1's container
+// FH1-nx: host test of nfsmw-nx's shader identification (src/renderer/fh1_nativo_shaders.cpp) on FH1's container
 // library: the programs a frame dump loads (tools/fh1_frame_stats.py --export-loads) are found by their microcode,
 // and each one found has GLSL in the package.
 //
@@ -12,9 +12,9 @@
 #include <map>
 
 #include "fh1_dk_shaders.h"
-#include "nfsmw_nativo_shaders.h"
-#include "nfsmw_nativo_xenos.h"
-#include "nfsmw_shader_library.h"
+#include "fh1_nativo_shaders.h"
+#include "fh1_nativo_xenos.h"
+#include "fh1_shader_library.h"
 
 namespace fh1::replay {
 void LogLine(char level, const std::string& line) { std::fprintf(stderr, "%c %s\n", level, line.c_str()); }
@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "usage: %s <fh1_shaders.nfsspv> <deko3d_glsl.bin> <loads.bin>\n", argv[0]);
     return 2;
   }
-  nfsmw::nativo::ShadersNativos shaders;
+  fh1::nativo::ShadersNativos shaders;
   if (!shaders.Cargar(argv[1])) {
     return 1;
   }
@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> codigo(palabras);
     for (uint32_t& w : codigo) w = u32();
     ++total[etapa];
-    const nfsmw::nativo::EntradaShader* e = shaders.Identificar(etapa == 0, codigo);
+    const fh1::nativo::EntradaShader* e = shaders.Identificar(etapa == 0, codigo);
     if (!e) {
       std::printf("%s not identified: %u words\n", etapa ? "PS" : "VS", palabras);
       continue;
@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
         const size_t k = size_t(otro.instruccion) * 3;
         if (((codigo[k] >> 12) & 0x3F) != registro || (codigo[k] & 0x1F) != 0) continue;
         if (q == SIZE_MAX) q = k;
-        if (nfsmw::nativo::MascaraEscrita(codigo[k + 1] & 0xFFF) == nfsmw::nativo::MascaraEscrita(original)) {
+        if (fh1::nativo::MascaraEscrita(codigo[k + 1] & 0xFFF) == fh1::nativo::MascaraEscrita(original)) {
           q = k;
           break;
         }
@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
         ++remapeos[{~0u, 0, 0}];
         continue;
       }
-      ++remapeos[{nfsmw::nativo::CodigoRemapeo(original, codigo[q + 1] & 0xFFF), (codigo[q + 1] >> 16) & 0x3F, el.uso}];
+      ++remapeos[{fh1::nativo::CodigoRemapeo(original, codigo[q + 1] & 0xFFF), (codigo[q + 1] >> 16) & 0x3F, el.uso}];
       if (std::getenv("FH1_SWIZZLES")) {
         auto sw = [](uint32_t s) {
           std::string t;
@@ -92,12 +92,12 @@ int main(int argc, char** argv) {
         };
         const uint32_t d1 = codigo[q + 1];
         std::printf("    %-10s fmt %2u original %s patched %s signed %u integer %u rf %u exp %d\n",
-                    nfsmw::nativo::NombreUso(el.uso), (d1 >> 16) & 0x3F, sw(original).c_str(), sw(d1 & 0xFFF).c_str(),
+                    fh1::nativo::NombreUso(el.uso), (d1 >> 16) & 0x3F, sw(original).c_str(), sw(d1 & 0xFFF).c_str(),
                     (d1 >> 12) & 1, (d1 >> 13) & 1, (d1 >> 14) & 1, int32_t(d1 << 2) >> 26);
       }
     }
   }
-  const nfsmw::nativo::EstadisticasShaders est = shaders.Estadisticas();
+  const fh1::nativo::EstadisticasShaders est = shaders.Estadisticas();
   std::printf("vertex %u/%u, pixel %u/%u identified; %u of them without GLSL; %llu ambiguous, %llu with pruned exports\n",
               hallados[0], total[0], hallados[1], total[1], sin_glsl, (unsigned long long)est.ambiguos,
               (unsigned long long)est.podados);
@@ -105,7 +105,7 @@ int main(int argc, char** argv) {
   for (const auto& [k, n] : remapeos) {
     const auto [codigo, formato, uso] = k;
     if (codigo == ~0u) std::printf("  without a patched fetch: %u\n", n);
-    else std::printf("  %03o fmt %2u %-10s %u\n", codigo, formato, nfsmw::nativo::NombreUso(uint8_t(uso)), n);
+    else std::printf("  %03o fmt %2u %-10s %u\n", codigo, formato, fh1::nativo::NombreUso(uint8_t(uso)), n);
   }
   return 0;
 }

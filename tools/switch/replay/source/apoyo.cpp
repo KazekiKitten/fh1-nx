@@ -6,8 +6,8 @@
 #include <mutex>
 #include <string>
 
-#include "nfsmw_ajustes_graficos.h"
-#include "nfsmw_nativo_peticion.h"
+#include "fh1_ajustes_graficos.h"
+#include "fh1_nativo_peticion.h"
 
 namespace fh1::replay {
 
@@ -23,11 +23,11 @@ void LogLine(char level, const std::string& line) {
 
 }  // namespace fh1::replay
 
-namespace nfsmw::nativo {
+namespace fh1::nativo {
 
 void InformeDiferido(std::string linea) { fh1::replay::LogLine('I', linea); }
 
-}  // namespace nfsmw::nativo
+}  // namespace fh1::nativo
 
 namespace rex::filesystem {
 
@@ -36,7 +36,7 @@ std::filesystem::path GetExecutableFolder() { return "sdmc:/switch/fh1-nx/replay
 
 }  // namespace rex::filesystem
 
-namespace nfsmw::ajustes {
+namespace fh1::ajustes {
 
 Posproceso LeerPosproceso() { return {}; }
 uint64_t VersionPosproceso() { return 0; }
@@ -44,10 +44,10 @@ bool AntialiasingFxaa() { return false; }
 int ResplandorCielo() { return 0; }
 int TratamientoVisual() { return 0; }
 
-}  // namespace nfsmw::ajustes
+}  // namespace fh1::ajustes
 
 // The game build's profiler and 30 fps guard (nfsmw-nx's runtime): nothing to do in the replay.
 extern "C" void RexSwitchPerfCount(unsigned) {}
-namespace nfsmw::guardia30 {
+namespace fh1::guardia30 {
 void Latir(double) {}
-}  // namespace nfsmw::guardia30
+}  // namespace fh1::guardia30

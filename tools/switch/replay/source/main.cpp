@@ -30,9 +30,9 @@
 #include "anillo.h"
 #include "fh1_dk_base.h"
 #include "fh1_dk_shaders.h"
-#include "nfsmw_dk_nucleo.h"
-#include "nfsmw_dk_render.h"
-#include "nfsmw_nativo_shaders.h"
+#include "fh1_dk_nucleo.h"
+#include "fh1_dk_render.h"
+#include "fh1_nativo_shaders.h"
 #include "prueba_cubos.h"
 #include "prueba_nucleo.h"
 #include "volcado.h"
@@ -107,7 +107,7 @@ void Ajustes(const std::string& carpeta) {
 constexpr uint64_t kVueltaMaximaNs = 90'000'000'000ull;  // past a first run's shader compiles
 std::atomic<uint64_t> g_vuelta_desde{0};  // armGetSystemTick of the current run's start, 0 between runs
 
-class Deko3dReplay final : public nfsmw::deko::BaseDeko3d {
+class Deko3dReplay final : public fh1::deko::BaseDeko3d {
  public:
   Deko3dReplay() { CrearBase(REXCVAR_GET(fh1_replay_zcull)); }
 };
@@ -152,7 +152,7 @@ bool Reproducir() {
     Resultado("GLSL package: %s\n", motivo.c_str());
     return false;
   }
-  nfsmw::nativo::ShadersNativos shaders;
+  fh1::nativo::ShadersNativos shaders;
   if (!shaders.Cargar(carpeta + "/fh1_shaders.nfsspv")) {
     Resultado("shader library: not loaded (log.txt says why)\n");
     return false;
@@ -199,7 +199,7 @@ bool Reproducir() {
       }
       Resultado("upload test: every case finished\n");
     }
-    auto destinos = nfsmw::nativo::CrearDestinosDeko3d(&deko3d, &memoria_guest, paquete);
+    auto destinos = fh1::nativo::CrearDestinosDeko3d(&deko3d, &memoria_guest, paquete);
     fh1::replay::Anillo anillo(volcado, shaders, *destinos, memoria, kAltoPantalla);
     uint64_t gpu_previo = 0, trabajos_previos = 0;
     Resultado("\nrun   CPU ms   GPU ms (works read back by then)   draws  copies  rejected\n");
@@ -229,7 +229,7 @@ bool Reproducir() {
       REXLOG_INFO("[replay] run {}: packets walked", v);
       if (!c.swaps) {
         // No swap in the packets: the frame's work is closed here, or the GPU never runs it.
-        nfsmw::nativo::TexturaSwap swap;
+        fh1::nativo::TexturaSwap swap;
         swap.dword[1] = volcado.frontal_direccion;
         destinos->Presentar(nullptr, swap, 0, 0);
       }
@@ -256,13 +256,13 @@ bool Reproducir() {
     }
     terminar.store(true);
     vigia.join();
-    const nfsmw::nativo::EstadisticasDibujos e = destinos->EstadisticasDeDibujos();
+    const fh1::nativo::EstadisticasDibujos e = destinos->EstadisticasDeDibujos();
     Resultado("\nrejections by cause over all runs (cause: count; the causes are RenderDk's Rechazar numbers, "
               "log.txt has their text):\n");
     for (const auto& [causa, cuenta] : e.causas) {
       Resultado("  %4u: %" PRIu64 "\n", causa, cuenta);
     }
-    std::array<uint64_t, nfsmw::nativo::kGpuCategorias> categorias{};
+    std::array<uint64_t, fh1::nativo::kGpuCategorias> categorias{};
     destinos->TiempoGpuPorCategoria(categorias);
     Resultado("\nGPU time by pass kind over all runs (ms): shadows %.1f, scene %.1f, reflection %.1f, 320 %.1f, "
               "smaller %.1f, copies %.1f, clears %.1f, full-screen %.1f, other %.1f\n",
@@ -325,7 +325,7 @@ int main(int, char**) {
   mkdir(kCarpeta, 0777);
   g_resultados = std::fopen((std::string(kCarpeta) + "/results.txt").c_str(), "w");
   // The renderer's own lines ([dk]: fence waits, deko3d errors, Fatal) go to log.txt too, not to the screen only.
-  nfsmw::deko::FijarRegistro([](const char* linea) { fh1::replay::LogLine('D', linea); }, [] {});
+  fh1::deko::FijarRegistro([](const char* linea) { fh1::replay::LogLine('D', linea); }, [] {});
   Resultado("FH1-nx frame replay 0.1.0\n");
 
   // 512 MB of guest memory and the dump: only an application (the Homebrew Menu started over a game, holding R) has

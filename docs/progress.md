@@ -116,7 +116,7 @@ shader. In this frame:
 
 - nfsmw-nx's renderer (`deko3d-implementation` at `266f943`) vendored into `src/renderer/` (12,545 lines, its include
   closure). `fh1_dk_base.h` replaces `ProveedorDeko3d` as what `RenderDk` takes (the device and the compile worker, no
-  ReXGlue UI); `FH1_REPLAY` compiles out the presenter (`nfsmw_dk_destinos.cpp`, `Presentar`).
+  ReXGlue UI); `FH1_REPLAY` compiles out the presenter (`fh1_dk_destinos.cpp`, `Presentar`).
 - Replay shims for ReXGlue's headers in `tools/switch/replay/compat/rex/` (`cvar.h`, `logging.h`, and sa2-nx's
   Switch-aware `platform.h`); built as gnu++23 (`std::byteswap`). The patched uam is built for the Switch:
   `out/switch/uam/libuamlib.a`.
@@ -135,7 +135,7 @@ shader. In this frame:
   its microcode; FH1's containers are its library now. `tools/fh1_shader_library.py` writes the containers the
   package has (3,863, 6.4 MB, `out/switch/shaders/fh1_shaders.nfsspv`, NFSSPV version 2: containers only). The
   container's XXH3 is the package key (XenosRecomp hashes the same bytes). Two FH1 differences in
-  `nfsmw_nativo_shaders.cpp`: the 2008 layout (shader header at +24; the microcode at the header's offset and size,
+  `fh1_nativo_shaders.cpp`: the 2008 layout (shader header at +24; the microcode at the header's offset and size,
   after the definitions' literals; elements from +36), and FH1's Direct3D rewrites the fetch's destination swizzle too
   (`kFetchConservaFh1`). Host test `fh1_identify_test.cpp` on the opening frame's distinct programs
   (`tools/fh1_frame_stats.py --export-loads`): **pixel 133/134, vertex 97/123**, every one found has GLSL. Left: the
@@ -233,7 +233,7 @@ shader. In this frame:
 1,656 draws and 101 copies per run (as the PC walker test), 280 rejected; no shader failed (144 variants compiled
 in run 0, 48 s, cached). CPU recording 77-84 ms. Then it froze in run 3: the screen stopped, no error reached the log.
 GPU time read back: 0, 0, then 1 work (33 ms) by run 2: the GPU was behind or stuck from the start. Run 1 was the
-per-draw profile run (`nfsmw_dk_perfil_gpu_s` fires 20 s after start, and run 0 took 48 s), which also draws its
+per-draw profile run (`fh1_dk_perfil_gpu_s` fires 20 s after start, and run 0 took 48 s), which also draws its
 variant tests.
 
 Why nothing was logged: the renderer's `Registro` lines (fence waits, deko3d errors, `Fatal`) went to stdout, which
@@ -251,7 +251,7 @@ of work 2, from its first draw on; the queue reported no fault. The draw's shade
 console hung as a whole (black screen, no HOME, hard reset), as when the GPU never finishes a job: Maxwell graphics
 does not preempt in the middle of a draw or copy. The progress ring now also marks texture uploads (behind a full
 barrier in the pre-list), work starts and copies, and the report lists work 2's uploads. Next run says which.
-Fallback test, if needed: `nfsmw_dk_subida_mb=64` in `flags.txt` keeps the frame in one work.
+Fallback test, if needed: `fh1_dk_subida_mb=64` in `flags.txt` keeps the frame in one work.
 
 **Third console run (2026-10-25).** The report names it: the last event the GPU finished is work 1's end; the first
 command of work 2 is the frame's only cubemap upload (`0F464000`, 256x256 BC1, 6 faces, 1 level, 196,608 bytes: the
@@ -281,11 +281,11 @@ before, at the same place (work 2's start: nothing of its pre-list or its comman
 a hard reset; the previous run, which ended on a queue error, went back to the menu by itself. What is left: work 2
 is both the first use of slot 2 (its command, pre-list and upload regions) and the work opened in the middle of a
 draw, inside a texture's upload, when slot 1's upload ring filled. Next run tells them apart with flags only
-(`flags.txt`: `nfsmw_dk_subida_mb=64`, `fh1_replay_prueba_cubos=false`): the frame then fits one work, and slot 2
+(`flags.txt`: `fh1_dk_subida_mb=64`, `fh1_replay_prueba_cubos=false`): the frame then fits one work, and slot 2
 is first used by run 1's work, opened normally. A hang at run 1's start points at slot 2; no hang, at the
 mid-draw switch.
 
-**Sixth console run (2026-10-25): it is not the split.** With `nfsmw_dk_subida_mb=64` run 0 fits one work (work 1,
+**Sixth console run (2026-10-25): it is not the split.** With `fh1_dk_subida_mb=64` run 0 fits one work (work 1,
 slot 1) and the GPU finishes it; run 1's work (work 2, slot 2, opened normally at the frame's start) hangs the same
 way: nothing of it done, not even its start mark, no queue error, a hard reset. So the second work hangs whatever
 it holds, and the cube and the mid-draw switch were only where work 2 happened to begin. A copy left running by
@@ -299,7 +299,7 @@ bad as submitted; no hang means a later recording overwrites something work 2 st
 cloned, nfsmw-nx's `266f943` re-cloned and diffed):
 - Our `Nucleo` (slots, command and pre-list memory, fences) is upstream's but for the diagnostics, and the work start
   and end (`AsegurarTrabajo`, `InicioDeTrabajo`, `CerrarTrabajo`) are upstream's; the FH1 changes in
-  `nfsmw_dk_destinos.cpp` are formats, the replay switches and the diagnostics.
+  `fh1_dk_destinos.cpp` are formats, the replay switches and the diagnostics.
 - No GPU-side wait: the renderer never records a fence wait, and deko3d's queue only adds semaphore acquires for
   them (`Queue::waitFence`). `dkCmdBufPushData` is inline-to-memory, as in every work before.
 - The GPFIFO ring cannot overflow (libnx kicks off at 0x800 entries and retries on Busy). The cube upload and every
@@ -369,7 +369,7 @@ work 1 passed; only the one after the frame's last operations does not. Those ar
 the end of the frame uses (1280x1280 RGB10A2 color and depth, created with hardware compression, which NFSMW only
 uses for RGBA8). Next run: `fh1_dk_barrera_cada_evento` puts a full barrier before every draw and copy mark (the
 first mark not done sits right behind what never finishes), and compression is off for color and depth targets
-(`nfsmw_dk_compresion_color=false`, `nfsmw_dk_compresion_profundidad=false`): no hang means compression; a hang
+(`fh1_dk_compresion_color=false`, `fh1_dk_compresion_profundidad=false`): no hang means compression; a hang
 names the draw or copy.
 
 **Eleventh console run (2026-10-25): frozen before any report.** With a full barrier before every draw and copy
@@ -460,7 +460,7 @@ after each group (AntesDe3D, code invalidation, shader bind, fixed state up to t
 vertex buffers, the storage buffer window, the index buffer; the constants are between 27 and 18).
 
 **Twentieth console run (2026-10-25): the cause.** Steps 19-27 for draw 2 all done; step 18 not: the hang is the
-constants. `Dibujar`'s per-difference path (`nfsmw_dk_constantes_por_diferencias`, on by default) kept nfsmw's
+constants. `Dibujar`'s per-difference path (`fh1_dk_constantes_por_diferencias`, on by default) kept nfsmw's
 512-byte shared block (`kBloqueCompartidas`), but FH1-nx's SharedConstants is 1488 bytes: the block was reserved at
 512 and 1488 copied into it (overrunning the next reservation), bound with size 512 (the shaders read zeros past byte
 512: tessellation kind, bound fetches, viewport size, loop constants), and the first push past byte 512 hung the GPU
@@ -497,7 +497,7 @@ rectangles: nothing to draw). No hang. GPU per frame **52.8-53.2 ms** (was 45; t
 scene 196.4, "smaller" (targets under 320 wide) 233.0 (0.2 before: the newly drawn point and rectangle lists land
 there, about 26 ms a frame), copies 26.0, 320 11.9, reflection 2.9, clears 1.5. The "smaller" share is suspicious
 (sprites far larger than they should be, or a full-screen pass per rectangle). Next run: the per-draw GPU profile
-(`nfsmw_dk_perfil_gpu_s=1`, flags only) to name the expensive draws.
+(`fh1_dk_perfil_gpu_s=1`, flags only) to name the expensive draws.
 
 **Twenty-third console run (2026-10-25): the per-draw profile.** 47.0 ms inside the draws (1,497 measured). The
 "smaller" share of the run totals was a bookkeeping artefact (2.0 ms by draw). The cost: pass 7 (1280x1280 scene
@@ -616,7 +616,7 @@ tile's resolve, right after the untiled scene pass: base 0, RGBA16F, 1280x1280) 
 before copies 70 and 75 it holds only tile 0's clear colour (0.52, 0.08, 0.32) in rows 0-255. So the scene's draws
 leave nothing in their target. (The car seen in 1C4E1000's top band in run 32 was the previous run's resolve 98: the
 texture is reused by the frame's last pass.) Every image check so far ran after the alpha (903) and early Z (909)
-constants: the first suspect. Next run turns both off (`fh1_dk_alfa_constante=false`, new; `nfsmw_nativo_z_temprana=
+constants: the first suspect. Next run turns both off (`fh1_dk_alfa_constante=false`, new; `fh1_nativo_z_temprana=
 false`) and saves the target before copy 65 again: a scene there convicts them; still empty clears them.
 
 **Thirty-sixth console run (2026-10-25): not the speed constants.** With 903 and 909 off (GPU back to 50 ms) the
@@ -761,7 +761,7 @@ the 21 swaps/s and the busy worker. Next: Step 3, the deko3d renderer in this NR
 ## Step 3: the deko3d renderer in the game
 
 **3.1 The renderer replaces the null backend (2026-10-25).** `app/src/fh1_dk_graphics.{h,cpp}`: a GraphicsSystem whose
-provider and presenter are nfsmw-nx's deko3d ones (`nfsmw_dk_presentador.cpp`, on the SDK's `ViNWindowSurface`) and
+provider and presenter are nfsmw-nx's deko3d ones (`fh1_dk_presentador.cpp`, on the SDK's `ViNWindowSurface`) and
 whose CommandProcessor subclasses the SDK's (ShiftGlue's, which already runs every CPU-visible packet, as Step 2 showed).
 It hands the renderer what the replay's walker hands it:
 - `LoadShader`: the microcode identified in the FH1 library once per distinct load (XXH3 of the guest bytes);
@@ -805,7 +805,7 @@ menu frame with no post chain. The replay with a PC reference frame is the faste
 
 **3.4 The title screen is right (2026-10-26).** Found with the title-screen replay against the PC, stage by stage; four
 renderer bugs, each hidden by the one before:
-- **Repeated clears skipped across bands.** nfsmw-nx's `nfsmw_nativo_saltar_borrados_repetidos` skipped a clear of
+- **Repeated clears skipped across bands.** nfsmw-nx's `fh1_nativo_saltar_borrados_repetidos` skipped a clear of
   the same target to the same value with no draw between, keyed on the target alone: each tile's resolve clears its
   own band, so the second and third bands were never cleared (color and depth). `EstadoBorrado` keeps the rows and
   columns a clear covered; a repeat is skipped only inside them.
@@ -840,16 +840,16 @@ Past it, the race ran at 0.1 frames/s, which looked like a freeze: the watchdog'
 being recorded. Every pixel shader variant the race needs is compiled on the spot the first time (0.1-1 s each;
 79 in the first minute, the DKSH cache on the SD card went from 105 to 133 entries), and the diagnostic build's
 per-draw GPU timestamps and the 20 s draw-by-draw profile added to it. The diagnostics are out of the defaults
-(`nfsmw_dk_perfil_gpu_s = 0`); the cache makes later runs faster. Trees drew their cards' backgrounds: FH1's foliage
+(`fh1_dk_perfil_gpu_s = 0`); the cache makes later runs faster. Trees drew their cards' backgrounds: FH1's foliage
 uses alpha to mask (RB_COLORCONTROL bit 4), which the renderer ignored; it is now an alpha test at 0.5
-(`ControlColorEfectivo`, nfsmw_dk_dibujos.cpp), the PC build's fh1_stable_alpha_to_coverage threshold at one sample.
+(`ControlColorEfectivo`, fh1_dk_dibujos.cpp), the PC build's fh1_stable_alpha_to_coverage threshold at one sample.
 
 **3.6 Shaders compiled on the PC (2026-10-26).** `tools/dksh_precompile` (host build: `cmake -S tools/dksh_precompile
 -B out/host/dksh_precompile -G Ninja -DCMAKE_BUILD_TYPE=Release && ninja -C out/host/dksh_precompile`) compiles the
 package with the host uam into the renderer's DKSH cache: every vertex shader, every pixel shader with alpha function
 8, 7 and 5 (903 = no test, GEQUAL, GREATER: the first race used 8 and 7) and early Z off and on. 7,401 variants in
 2 minutes on 8 jobs, 29 MB: `dksh_precompile out/switch/shaders/deko3d_glsl.bin out/switch/dksh/shadercache_dksh.bin`,
-next to the NRO on the card. `--check <cache/nfsmw_dksh.bin from the console>` compares the console's entries with the
+next to the NRO on the card. `--check <cache/fh1_dksh.bin from the console>` compares the console's entries with the
 PC's bytes (not run yet). The renderer loads both files (the console's entries win) and saves only its own
 (`cache_propia_`). A shader still missing (a vertex shader whose inputs the draw rebuilds, another alpha function)
 compiles in the background and its draws are skipped until the next swap (cause 61) instead of stopping the ring.
@@ -1015,3 +1015,11 @@ depth, pitch 1280) with one at 640 too; the redirect took depth-only clears with
 targets of their own and the mask was never cleared. The redirect now takes any 4x MSAA rectangle list whose targets
 all have a 1x twin of twice the pitch. The user's report this run: dark far shadows, black smears, black lines in the
 road, blur and shadow stuck on screen; the cockpit camera's world is back (captures swap2700, swap4500).
+
+**nfsmw renamed to fh1 (2026-10-26).** The renderer's files, namespaces, settings, macros and log tags from nfsmw-nx
+are fh1 now (`src/renderer/fh1_*`, `fh1::nativo`, `fh1_*` settings; mentions of nfsmw-nx as the code's origin stay).
+A player's `fh1nx.toml` with the old `nfsmw_*` keys is rewritten once at start (app/src/main.cpp,
+MigrarNombresAntiguos; logged as "config: N setting(s) renamed"). The DKSH cache's small file is
+`cache/fh1_dksh.bin` now (rebuilt on the first run; the big `shadercache_dksh.bin` is unchanged). Checked: both NROs
+and `dksh_precompile` build; the host identification test gives the same results (opening frame 123/123 and
+134/134, the driver's hands found). The repository is under git from this point (baseline commit before the rename).

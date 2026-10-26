@@ -46,7 +46,7 @@ BUILD		:=	build
 # SPIR-V to GLSL path nfsmw-nx's shaders took and the texture pool's debugger hook.
 RENDERER	:=	../../../src/renderer
 SOURCES		:=	source $(RENDERER)
-EXCLUDED	:=	nfsmw_ajustes_graficos.cpp nfsmw_dk_glsl.cpp nfsmw_dk_presentador.cpp nfsmw_nativo_texturas_pool.cpp
+EXCLUDED	:=	fh1_ajustes_graficos.cpp fh1_dk_glsl.cpp fh1_dk_presentador.cpp fh1_nativo_texturas_pool.cpp
 DATA		:=	data
 INCLUDES	:=	source compat $(RENDERER) ../../../thirdparty/uam ../../../thirdparty/reblue-XenosRecomp/thirdparty/xxHash
 # ReXGlue's headers (xenos, registers, memory utilities) from Pinyon Shift's SDK checkout next to FH1-nx, and fmt

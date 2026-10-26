@@ -94,7 +94,7 @@ uint64_t Fnv1a64(std::string_view texto);
 // table, g_InputRemap; FH1's GLSL has none, and a swizzle in the text costs nothing on the GPU). Packed formats with
 // no deko3d attribute arrive as one uint and are decoded here.
 
-inline constexpr uint16_t kRemapeoIdentidad = 0xFFF;  // nfsmw_nativo_xenos.h's
+inline constexpr uint16_t kRemapeoIdentidad = 0xFFF;  // fh1_nativo_xenos.h's
 
 enum class Empaquetado : uint8_t {
   kNinguno,

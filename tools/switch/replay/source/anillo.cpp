@@ -6,8 +6,8 @@
 
 #include <rex/logging.h>
 
-#include "nfsmw_nativo_destinos.h"
-#include "nfsmw_nativo_shaders.h"
+#include "fh1_nativo_destinos.h"
+#include "fh1_nativo_shaders.h"
 
 namespace fh1::replay {
 
@@ -71,8 +71,8 @@ uint32_t BaseDeConstantes(uint32_t tipo) {
 
 }  // namespace
 
-Anillo::Anillo(const Volcado& volcado, nfsmw::nativo::ShadersNativos& shaders,
-               nfsmw::nativo::DestinosNativos& destinos, uint8_t* memoria, uint32_t alto_destilado)
+Anillo::Anillo(const Volcado& volcado, fh1::nativo::ShadersNativos& shaders,
+               fh1::nativo::DestinosNativos& destinos, uint8_t* memoria, uint32_t alto_destilado)
     : volcado_(volcado), shaders_(shaders), destinos_(destinos), memoria_(memoria), alto_destilado_(alto_destilado) {}
 
 void Anillo::Escribir(uint32_t indice, uint32_t valor) {
@@ -170,7 +170,7 @@ bool Anillo::PredicadoFuera(uint32_t cabecera, uint32_t opcode) const {
 
 void Anillo::CargarShader(uint32_t tipo, std::vector<uint32_t> microcodigo) {
   const bool vertices = (tipo & 0x3) == 0;
-  const nfsmw::nativo::EntradaShader* e = shaders_.Identificar(vertices, microcodigo);
+  const fh1::nativo::EntradaShader* e = shaders_.Identificar(vertices, microcodigo);
   if (!e) {
     ++cuentas_.cargas_sin_identificar;
   }
@@ -325,11 +325,11 @@ void Anillo::Dibujar() {
   // FH1-nx: the shaders' literals XenosRecomp reads from their constant registers, for this draw only.
   std::vector<std::pair<uint32_t, uint32_t>> deshacer;
   auto escribir = [this](uint32_t indice, uint32_t valor) { Escribir(indice, valor); };
-  nfsmw::nativo::PonerLiterales(vs_, registros_.data(), deshacer, escribir);
+  fh1::nativo::PonerLiterales(vs_, registros_.data(), deshacer, escribir);
   if (ps_) {
-    nfsmw::nativo::PonerLiterales(ps_, registros_.data(), deshacer, escribir);
+    fh1::nativo::PonerLiterales(ps_, registros_.data(), deshacer, escribir);
   }
-  nfsmw::nativo::PeticionDibujo peticion;
+  fh1::nativo::PeticionDibujo peticion;
   peticion.registros = registros_.data();
   peticion.vs = vs_;
   peticion.ps = ps_;
@@ -349,7 +349,7 @@ void Anillo::Dibujar() {
 }
 
 void Anillo::Copiar() {
-  nfsmw::nativo::RegistrosCopia r;
+  fh1::nativo::RegistrosCopia r;
   r.rb_surface_info = registros_[kRegSurfaceInfo];
   r.rb_color_info[0] = registros_[kRegColorInfo];
   r.rb_color_info[1] = registros_[kRegColor1Info];
@@ -381,7 +381,7 @@ void Anillo::Copiar() {
 void Anillo::Swap(const uint32_t* c, uint32_t palabras) {
   // "SWAP", then the front buffer's address (xenia's ExecutePacketType3_XE_SWAP). RenderDk::Presentar takes the base
   // from the texture fetch's second word.
-  nfsmw::nativo::TexturaSwap swap;
+  fh1::nativo::TexturaSwap swap;
   std::memcpy(swap.dword, registros_.data() + kRegFetch, sizeof(swap.dword));
   if (palabras >= 2 && c[1]) {
     swap.dword[1] = c[1];

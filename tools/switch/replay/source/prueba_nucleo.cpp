@@ -13,8 +13,8 @@
 #include <rex/logging.h>
 
 #include "fh1_dk_shaders.h"
-#include "nfsmw_dk_compilador.h"
-#include "nfsmw_dk_nucleo.h"
+#include "fh1_dk_compilador.h"
+#include "fh1_dk_nucleo.h"
 
 namespace fh1::replay {
 
@@ -81,7 +81,7 @@ constexpr char kPsVacio[] = "#version 460\nvoid main() {}\n";
 
 class Banco {
  public:
-  Banco(nfsmw::deko::Dispositivo& disp, nfsmw::deko::Compilador& compilador)
+  Banco(fh1::deko::Dispositivo& disp, fh1::deko::Compilador& compilador)
       : disp_(disp), compilador_(compilador) {
     dev_ = disp.dispositivo();
     imagenes_ = disp.CrearBloque(kBytesImagenes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image,
@@ -113,7 +113,7 @@ class Banco {
   }
 
   bool Shader(DkShader& s, bool vertices, const std::string& glsl, const char* nombre) {
-    const nfsmw::deko::Compilador::Resultado r = compilador_.Compilar(vertices, glsl);
+    const fh1::deko::Compilador::Resultado r = compilador_.Compilar(vertices, glsl);
     if (!r.ok) {
       REXLOG_ERROR("[core] shader {} does not compile: {}", nombre, r.log);
       return false;
@@ -180,7 +180,7 @@ class Banco {
     DkFence valla{};
     dkCmdBufSignalFence(cmd_, &valla, true);
     REXLOG_INFO("[core] {}: submitting", nombre);
-    nfsmw::deko::VaciarRegistro();
+    fh1::deko::VaciarRegistro();
     disp_.Enviar(dkCmdBufFinishList(cmd_), "the core test");
     const DkResult r = dkFenceWait(&valla, 2'000'000'000ll);
     if (r != DkResult_Success) {
@@ -240,8 +240,8 @@ class Banco {
   }
 
  private:
-  nfsmw::deko::Dispositivo& disp_;
-  nfsmw::deko::Compilador& compilador_;
+  fh1::deko::Dispositivo& disp_;
+  fh1::deko::Compilador& compilador_;
   DkDevice dev_ = nullptr;
   DkMemBlock imagenes_ = nullptr, codigo_ = nullptr, comandos_ = nullptr, datos_ = nullptr, uniformes_ = nullptr;
   DkCmdBuf cmd_ = nullptr;
@@ -251,7 +251,7 @@ class Banco {
 
 }  // namespace
 
-bool ProbarNucleo(nfsmw::deko::Dispositivo& disp, nfsmw::deko::Compilador& compilador,
+bool ProbarNucleo(fh1::deko::Dispositivo& disp, fh1::deko::Compilador& compilador,
                   const fh1::deko::PaqueteGlsl& paquete) {
   Banco b(disp, compilador);
   DkShader vs, vs_salidas, vs_dentro, vs_fuera, ps, ps_salidas, ps_vacio;

@@ -9,7 +9,7 @@
 
 #include <rex/logging.h>
 
-#include "nfsmw_dk_nucleo.h"
+#include "fh1_dk_nucleo.h"
 
 namespace fh1::replay {
 
@@ -38,7 +38,7 @@ constexpr Caso kCasos[] = {
 
 }  // namespace
 
-bool ProbarSubidas(nfsmw::deko::Dispositivo& disp) {
+bool ProbarSubidas(fh1::deko::Dispositivo& disp) {
   const DkDevice dev = disp.dispositivo();
   DkMemBlock imagenes = disp.CrearBloque(kBytesImagenes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image,
                                          "upload test: images");

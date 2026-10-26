@@ -18,7 +18,7 @@ asset_pack_build = false
 input_xbox_layout = false
 
 # The renderer's draw-by-draw GPU profile of one frame every 20 s is for performance work: off while playing.
-nfsmw_dk_perfil_gpu_s = 0
+fh1_dk_perfil_gpu_s = 0
 
 # Resolved textures kept per address, size and format: FH1 alternates sizes at the same addresses every frame, and
 # without this each one was destroyed and created again every frame.

@@ -16,7 +16,7 @@ pkg_check_modules(ZSTD REQUIRED IMPORTED_TARGET libzstd)
 add_executable(dksh_precompile
     main.cpp
     "${FH1_ROOT}/src/renderer/fh1_dk_shaders.cpp"
-    "${FH1_ROOT}/src/renderer/nfsmw_dk_cache_dksh.cpp")
+    "${FH1_ROOT}/src/renderer/fh1_dk_cache_dksh.cpp")
 target_compile_features(dksh_precompile PRIVATE cxx_std_20)
 target_include_directories(dksh_precompile PRIVATE
     "${FH1_ROOT}/src/renderer" "${FH1_ROOT}/thirdparty/uam" "${FH1_XXHASH_DIR}")

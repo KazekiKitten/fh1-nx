@@ -2,7 +2,12 @@
 //
 // The generated game on the merged SDK, Pinyon Shift's host code (app/pinyon) and, from Step 3, the deko3d renderer.
 
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <string_view>
 #include <system_error>
 
 #include <rex/cvar.h>
@@ -41,6 +46,7 @@ class Fh1NxApp : public rex::ReXApp {
   // Without --game_data_root: game_root/ next to the NRO (sdmc:/switch/fh1-nx/game_root), the folder itself or only
   // its asset pack (game_root.nxpack + .nxidx, the SDK's pack_device.h). An explicit path wins.
   void OnConfigurePaths(rex::PathConfig& paths) override {
+    MigrarNombresAntiguos(paths.config_path);
     if (!paths.game_data_root.empty()) {
       return;
     }
@@ -56,6 +62,48 @@ class Fh1NxApp : public rex::ReXApp {
       paths.game_data_root = folder / "game_root";
     }
   }
+
+  void OnPostInitLogging() override {
+    if (claves_migradas_) {
+      REXLOG_INFO("config: {} setting(s) renamed from nfsmw_ to fh1_ in {}", claves_migradas_,
+                  rex::path_to_utf8(migrado_.filename()));
+    }
+  }
+
+ private:
+  // The renderer's settings were named nfsmw_* (from nfsmw-nx) until 2026-10-26 and are fh1_* now. A player's
+  // fh1nx.toml with the old keys is rewritten once, before the SDK reads it, so their values carry over.
+  void MigrarNombresAntiguos(const std::filesystem::path& archivo) {
+    std::error_code ec;
+    if (archivo.empty() || !std::filesystem::is_regular_file(archivo, ec)) {
+      return;
+    }
+    std::ifstream entrada(archivo, std::ios::binary);
+    std::string texto{std::istreambuf_iterator<char>(entrada), std::istreambuf_iterator<char>()};
+    entrada.close();
+    static constexpr std::string_view kAntiguo = "nfsmw_";
+    size_t linea = 0;
+    uint32_t cambios = 0;
+    while (linea < texto.size()) {
+      size_t clave = texto.find_first_not_of(" \t", linea);
+      if (clave != std::string::npos && texto.compare(clave, kAntiguo.size(), kAntiguo) == 0) {
+        texto.replace(clave, kAntiguo.size(), "fh1_");
+        ++cambios;
+      }
+      const size_t fin = texto.find('\n', linea);
+      linea = fin == std::string::npos ? texto.size() : fin + 1;
+    }
+    if (!cambios) {
+      return;
+    }
+    std::ofstream salida(archivo, std::ios::binary | std::ios::trunc);
+    salida.write(texto.data(), std::streamsize(texto.size()));
+    claves_migradas_ = cambios;
+    migrado_ = archivo;
+  }
+
+  uint32_t claves_migradas_ = 0;
+  std::filesystem::path migrado_;
 };
 
 }  // namespace
