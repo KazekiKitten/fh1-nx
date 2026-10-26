@@ -416,8 +416,20 @@ RenderDk::RenderDk(deko::BaseDeko3d& proveedor, rex::memory::Memory* memoria, co
   // next to the NRO, both; the console's entries win, and only they are saved again (cache_propia_).
   std::string motivo;
   bool propia = true;
+  // The console's cache was cache/nfsmw_dksh.bin until the rename of 2026-10-26: taken over once, or everything the
+  // console had compiled was compiled again (cars invisible while it was). If a new one was made meanwhile, the old
+  // one is read too, after it, like the PC's.
+  const std::filesystem::path antigua = RutaCache().parent_path() / "nfsmw_dksh.bin";
+  {
+    std::error_code error;
+    if (!std::filesystem::exists(RutaCache(), error) && std::filesystem::exists(antigua, error)) {
+      std::filesystem::rename(antigua, RutaCache(), error);
+      REXLOG_INFO("[deko3d] DKSH cache {} renamed to {}{}", antigua.filename().string(), RutaCache().filename().string(),
+                  error ? " (failed: " + error.message() + ")" : "");
+    }
+  }
   for (const std::filesystem::path& ruta :
-       {RutaCache(), rex::filesystem::GetExecutableFolder() / "shadercache_dksh.bin"}) {
+       {RutaCache(), antigua, rex::filesystem::GetExecutableFolder() / "shadercache_dksh.bin"}) {
     std::ifstream f(ruta, std::ios::binary | std::ios::ate);
     const bool es_propia = std::exchange(propia, false);
     if (!f) {
