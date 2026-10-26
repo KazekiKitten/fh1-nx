@@ -1046,3 +1046,25 @@ category is not trusted yet (copies 30.7 ms a frame: the category timestamps lik
 to it). Next: the replay with `fh1_dk_perfil_gpu_s = 1` (GPU time draw by draw) and `fh1_dk_informe_s = 0` (new:
 the renderer's report every frame, with the CPU split per draw), and a play session at stock clocks with
 `switch_profile_stacks` (where the ring thread's time goes, by function).
+
+**Optimization: stock clocks measured (2026-10-26).** Free roam at CPU 1020 / GPU 460.8 / memory 1331 MHz:
+- 19-28 FPS at first; then 4-9 FPS for about 170 s while the console compiled about 67 shader variants (the compile
+  worker at 100 % of core 0, 2.5 s a shader; 613,269 draws skipped by cause 61, the user's invisible cars and stray
+  blur), then about 10 FPS in a heavier area with the three cores full: the ring thread ("GPU Commands") 82 %, the
+  game's threads about 1.8 cores (82FB4AF8 50 %, 8255AE10 47 %, 825A6320 40 %, ...), XMA 16 %.
+- The game's busiest thread needs about 18 ms a frame at 2.4 GHz and 45 ms at 1 GHz: real work, which alone caps the
+  game near 22 FPS at stock clocks. 30 FPS needs the translated code faster (porting guide 9.1-9.3), not only the
+  renderer.
+- The race frame's replay at stock clocks: renderer 12.8 us a draw (vertices 4.24, constants and draw 3.36, state
+  2.23, setup 1.53, textures 1.35) for 1,501 draws, about 19 ms; the whole frame 43-64 ms of CPU (walking the PM4 and
+  register writes are the rest). The geometry cache hashes about 6 MB of vertices a frame. GPU about 42 ms: 31.6 ms
+  inside draws (the scene pass 7.2 ms in 482 draws; full-screen post passes about 10 ms, one of them, PS n2291, 3.35 ms
+  alone), the rest copies, clears and barriers.
+- The rename to fh1 had left the console's own DKSH cache (cache/nfsmw_dksh.bin, 216 entries) unread: fixed. The
+  car shaders' variants are not in the PC-made shadercache_dksh.bin; the console's cache/fh1_variants.txt lists them
+  for `dksh_precompile --list`. The installer's zip has no shadercache_dksh.bin at all: a new player compiles every
+  variant on the console.
+Plan, by expected gain: the variants into the precompiled cache (and a DKSH cache the installer can make); the code
+generator's register-locals options (non_volatile_as_local, non_argument_as_local: supported by sdk-fh1nx's codegen,
+off here), LTO and PGO, then native versions of the hottest game functions, from a stack-sampled profile; the
+renderer's per-draw cost (the geometry hashing first); the post passes and copies on the GPU.
