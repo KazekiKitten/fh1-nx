@@ -22,7 +22,11 @@ The same steps as the PC build (docs/shaders.md), each checked byte for byte aga
 | `deko3d_glsl.bin` | `deko3d_shader_package.py` (zstd 1.5.7 `--train`, `-19 -D`) | `lib/package.js` + `wasm/zstd` (zstd's own command line) | SHA-256 identical |
 | `fh1_shaders.nfsspv` | `fh1_shader_library.py` | `lib/package.js` | SHA-256 identical |
 
-From the ISO in Node the shader files take about 7 minutes (DXC is most of it, single threaded).
+DXC is about 93 % of the shader time (about 0.1-0.17 s a shader, against 9 ms for SPIRV-Cross and 4 ms for the GLSL
+passes). The page runs it in a pool of workers (`dxc_worker.js`, `lib/dxc_pool.js`; up to 6, by the browser's thread
+count): from the ISO in Node, the shaders took 445 s on one thread and 132 s with 6 workers, both files byte-identical.
+Tried and not kept: DXC built with native WebAssembly exceptions (`-fwasm-exceptions` for all of LLVM and the link),
+29.3 s against 29.9 s for 297 shaders with the same SPIR-V: Emscripten's JavaScript exceptions were not the cost.
 
 Two things worth knowing:
 
