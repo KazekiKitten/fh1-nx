@@ -1131,3 +1131,13 @@ took 14-17 ms a frame and the game threads about half their earlier time.
 (1,500 functions, 1,010 recompiled, from the A and B profiles), linked with `--section-ordering-file`
 (`FH1_HOT_ORDER`, on). FH1's recompiled code is in `.text.__imp__sub_X` (sub_X is a weak alias): the tool now names
 both. The hottest game functions now sit in the first 200 KB of .text (sub_8300D580 at 0xa420), _start at 0.
+The loop-barrier breakage is not contraction: the broken C and the right D both have 7,641 vector fmla/fmls and
+12,795 / 12,802 scalar fmadd-family instructions in recompiled functions (sa2-nx's check_switch_build.py check).
+**~/Port/docs/optimising-functions.md read (2026-10-27).** Its method: localized copies of the profile's hot functions
+(registers as C++ locals, plain guest memory without volatile, smart sync at calls), changed-only write-backs,
+inlined small callees, hand-written natives against the copies, all checked by a verify mode and judged by the next
+console profile. Its tools (sa2-nx's localize_native.py; the others are not on this machine) depend on sa2-nx's hook
+and guard code and its codegen's shape; FH1's codegen already has the per-function `register_locals_functions`
+(Pinyon Shift's NN-5.1, -28 % instructions on its 19 functions). Plan: function ordering (staged), LTO, PGO, then
+`register_locals_functions` batches from the console profiles, judged profile by profile; a localized-copy port later
+if that runs out.
