@@ -49,6 +49,16 @@ python3 ../pinyon-shift/tools/verify-codegen-log.py out/codegen.log \
     --allowlist config/rexglue/accepted-codegen-warnings.json
 ```
 
+Then the post-codegen steps (porting guide 9.1): guest loads and stores without `volatile`, and compiler barriers at
+the loop headers that need one, so that a guest loop polling memory is not turned into an infinite loop:
+
+```sh
+tools/codegen_post.sh
+python3 tools/find_self_loops.py out/nx-title/fh1nx   # after a build: compare with the previous ELF's list
+```
+
+The CMake option `FH1_GUEST_VOLATILE=ON` builds the generated `volatile` accesses back, for an A/B.
+
 ## 3. Host tools for the deko3d shader chain
 
 ```sh

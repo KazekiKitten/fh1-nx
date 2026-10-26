@@ -1108,3 +1108,13 @@ in progress (57.9 -> 41.5 ms a frame so far); FH1's game threads show no spin in
 next after the volatile round: function ordering, then LTO and PGO (GCC), then natives of the hottest functions. Its
 lessons stand here too: stock clocks only, check the log for what the config really ran, and watch frames over 33.3
 and 50 ms, not only the mean.
+
+**Guest memory without volatile (2026-10-26, porting guide 9.1).** sa2-nx's `pch_no_volatile.py`, `loop_barriers.py`
+and `find_self_loops.py` (now in `tools/`, run by `tools/codegen_post.sh` after each codegen) and `REX_PLAIN_STACK`
+for the generated code: guest loads, stores and stack accesses are no longer volatile (masseffect-nx measured
++15-20 % FPS), with a compiler barrier at 35,361 of 44,534 loop headers. The NRO went from 120.4 to 116.7 MB. The
+self-loop check against the classic build found one new infinite loop: sub_82C0A468 polls an overlapped I/O status on
+its own stack (96(r1) while it is 997, ERROR_IO_PENDING), which another thread writes, and loop_barriers.py did not
+count stack loads as memory reads (sa2-nx has no REX_PLAIN_STACK). With REX_STACK_LOAD counted: 59 self-branches, 22
+in recompiled functions, all of them in the classic build too (one of its 23, sub_830B7050, gone). Not yet run on the
+console; `FH1_GUEST_VOLATILE=ON` is the A/B build.
