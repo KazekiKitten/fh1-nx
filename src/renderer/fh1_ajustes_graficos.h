@@ -65,6 +65,11 @@ void VigilarAjustesEnVivo();
 // before the game requests the video mode.
 void AplicarAjustesGraficos();
 
+// Asks Horizon for the GPU profile fh1_switch_gpu_mhz in handheld mode (apm: the official 460.8 MHz profile, memory
+// left at 1331.2 MHz). FH1-nx calls only this at startup: AplicarAjustesGraficos (nfsmw-nx's) is not wired in, and
+// until 2026-10-27 the GPU was never raised (the console ran at 307.2 MHz unless something else raised it).
+void PedirPerfilGpu();
+
 // With the native renderer, removes from the menu the FPS, resolution and graphics settings that do
 // nothing, and the video mode settings that the ones above replace.
 void OcultarAjustesSinEfecto();

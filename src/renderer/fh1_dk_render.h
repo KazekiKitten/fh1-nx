@@ -36,6 +36,7 @@
 #include "fh1_dk_cache_dksh.h"
 #include "fh1_dk_geometria.h"
 #include "fh1_dk_nucleo.h"
+#include "fh1_hash_corto.h"
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_vertices_dedupe.h"
 
@@ -135,10 +136,11 @@ struct EntradaVerticesDk {
   };
   std::vector<Enlace> enlaces;
   std::array<DkVtxBufferState, 16> estado_bufers{};
-  // FH1-nx: by GLSL input location, what the vertex shader's variant rebuilds (fh1_dk_entrada.h), and a hash of the
-  // ones that are not the identity (0: none), its part of the variant key.
+  // FH1-nx: by GLSL input location, what the vertex shader rebuilds (fh1_dk_entrada.h), and the table it reads
+  // that from (fh1::deko::PalabraEntrada, two to a word), written after SharedConstants for each draw.
   std::array<fh1::deko::EntradaVs, 16> entradas_vs{};
-  uint64_t clave_entradas = 0;
+  std::array<uint32_t, fh1::deko::kPalabrasTablaEntradas> tabla_entradas{};
+  uint64_t clave_entradas = 0;  // fh1_dk_tabla_entradas = false: the inputs' part of the variant key (0: none)
   // FH1-nx: SharedConstants.bound_fetch by vfetchBound's input index, and the fetch slots they name (bit k of word
   // k / 32): the shader reads them through the memory window.
   std::array<std::array<uint32_t, 4>, 16> atados{};
@@ -391,8 +393,8 @@ class RenderDk final : public DestinosNativos {
   // `variante_ps` (pixel shaders): kVariante* flags (fh1_dk_dibujos.cpp), part of the DKSH cache key; 0 is the
   // library's shader as is.
   // FH1-nx: the DKSH of a game shader's variant: the specialization constants it declares at `valores` (the rest
-  // at their defaults) and, for a vertex shader, its inputs rebuilt as `entrada_vs` says. nullptr if it cannot be
-  // compiled (logged once).
+  // at their defaults) and, for a vertex shader, its inputs rebuilt from the draw's table (RemapearEntradas).
+  // nullptr if it cannot be compiled (logged once).
   const DkShader* ShaderDe(const EntradaShader& entrada, std::span<const fh1::deko::ConstanteEspecializacion> valores,
                            const EntradaVerticesDk* entrada_vs = nullptr);
   // FH1-nx: a game shader's GLSL (from the package, by the container's hash), the constants it declares and what it
@@ -494,6 +496,7 @@ class RenderDk final : public DestinosNativos {
   // Textures, samplers, descriptors. Image descriptors: 0-2 the empty 2D, 3D and cube textures, then on demand.
   // A freed slot waits for the fence of the slot it was freed in.
   std::unordered_map<uint64_t, TexturaDk> texturas_;
+  CacheDirecta<uint64_t, TexturaDk> cache_texturas_;  // forgets a key on erase
   uint64_t bytes_texturas_ = 0;
   // Texture checks (the Vulkan path's C3): the sampled recheck of stable textures (fh1_nativo_huellas_muestreo,
   // its guard: the first kMuestrasAComprobar stable rechecks compute both hashes) and the per-frame budget
@@ -512,6 +515,7 @@ class RenderDk final : public DestinosNativos {
   uint64_t informe_bytes_huella_ = 0, informe_bytes_ahorrados_muestra_ = 0, informe_muestras_aciertos_ = 0;
   uint64_t informe_huellas_aplazadas_ = 0;
   std::unordered_map<uint64_t, uint32_t> vistas_;                  // (serie, swizzles) -> descriptor
+  CacheDirecta<uint64_t, uint32_t> cache_vistas_;                 // forgets a key on erase
   std::unordered_map<uint64_t, std::vector<uint64_t>> vistas_por_serie_;
   std::vector<uint32_t> descriptores_libres_;
   std::vector<std::vector<uint32_t>> descriptores_por_liberar_;  // per work slot
@@ -534,6 +538,7 @@ class RenderDk final : public DestinosNativos {
 
   // Shaders
   std::unordered_map<const EntradaShader*, InfoShader> info_shaders_;
+  CacheDirecta<const EntradaShader*, InfoShader> cache_info_;  // fh1_hash_corto.h: never erased
   // FH1-nx: by the shader and a hash of its variant's inputs (the declared constants' values and the vertex inputs).
   struct ClaveCargado {
     const EntradaShader* entrada;
@@ -546,6 +551,7 @@ class RenderDk final : public DestinosNativos {
     }
   };
   std::unordered_map<ClaveCargado, std::unique_ptr<DkShader>, HashCargado> cargados_;  // nullptr: failed
+  CacheDirecta<ClaveCargado, std::unique_ptr<DkShader>> cache_cargados_;  // never erased
   // FH1-nx: shaders compiling in the background, by the key of their DKSH (ShaderDe).
   std::unordered_map<ClaveCargado, uint64_t, HashCargado> esperando_compilacion_;
   deko::CacheDksh cache_;
@@ -600,6 +606,7 @@ class RenderDk final : public DestinosNativos {
 
   // Vertex input (the same VS with the same patched fetches gives the same input)
   std::unordered_map<uint64_t, std::unique_ptr<EntradaVerticesDk>> entradas_;
+  CacheDirecta<uint64_t, std::unique_ptr<EntradaVerticesDk>> cache_entradas_;  // never erased
   const EntradaShader* entrada_vs_ = nullptr;
   uint64_t entrada_generacion_ = UINT64_MAX;
   const EntradaVerticesDk* entrada_actual_ = nullptr;
@@ -793,7 +800,8 @@ class RenderDk final : public DestinosNativos {
   uint64_t bloque_vs_generacion_ = UINT64_MAX, bloque_ps_generacion_ = UINT64_MAX;
   uint32_t bloque_vs_cubierto_ = 0, bloque_ps_cubierto_ = 0;  // bytes compared at that generation
   uint64_t registros_empujados_ = 0, empujes_ = 0, informe_registros_empujados_ = 0, informe_empujes_ = 0;
-  static constexpr uint32_t kPalabrasCompartidas = 372;  // FH1-nx: SharedConstants, 1488 bytes (shader_common.h)
+  // FH1-nx: SharedConstants, 1488 bytes (shader_common.h), and the vertex inputs' table after it.
+  static constexpr uint32_t kPalabrasCompartidas = fh1::deko::kPalabraTablaEntradas + fh1::deko::kPalabrasTablaEntradas;
   uint32_t compartidas_previas_[kPalabrasCompartidas] = {};
   DkGpuAddr compartidas_gpu_ = 0;
   uint64_t compartidas_trabajo_ = UINT64_MAX;

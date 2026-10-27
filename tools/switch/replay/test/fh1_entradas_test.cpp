@@ -1,6 +1,6 @@
 // FH1-nx: host test of the vertex input rebuild (src/renderer/fh1_dk_entrada.cpp, fh1_dk_shaders.cpp RemapearEntradas):
-// for every vertex program a frame dump loads that the library identifies, the variant with its inputs rebuilt
-// compiles with uam.
+// for every vertex program a frame dump loads that the library identifies, its inputs have elements in the patched
+// program, and its text with the inputs rebuilt from the table compiles with uam.
 //
 //   fh1_entradas_test <fh1_shaders.nfsspv> <deko3d_glsl.bin> <loads.bin> <uam> <work directory>
 
@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 
 #include "fh1_dk_entrada.h"
 #include "fh1_dk_shaders.h"
@@ -42,7 +43,8 @@ int main(int argc, char** argv) {
     return v;
   };
   const uint32_t n = u32();
-  uint32_t compilan_empaquetadas = 0, con_atados = 0, atados = 0;
+  uint32_t con_atados = 0, atados = 0;
+  std::set<uint64_t> compilados;
   uint32_t programas = 0, con_cambios = 0, compilan = 0, sin_entrada = 0, entradas = 0, empaquetadas = 0;
   std::map<std::string, uint32_t> fallos;
   for (uint32_t i = 0; i < n; ++i) {
@@ -95,45 +97,25 @@ int main(int argc, char** argv) {
     }
     // Every GLSL input has an element.
     uint32_t dadas = 0;
-    std::array<fh1::deko::EntradaVs, 16> remapeos{};
     for (const auto& el : elementos) {
       dadas |= 1u << el.ubicacion;
-      remapeos[el.ubicacion] = el.entrada;
       ++entradas;
       empaquetadas += el.entrada.empaquetado != fh1::deko::Empaquetado::kNinguno;
+      con_cambios += !el.entrada.Identidad();
     }
     if (dadas != (1u << ubicaciones.size()) - 1) {
       ++sin_entrada;
       std::printf("%016llX: inputs without an element (%X given of %zu)\n", (unsigned long long)e->shader->huella, dadas,
                   ubicaciones.size());
     }
+    // One text whatever the declaration (the table rebuilds the inputs), compiled once per shader.
     std::string error;
-    const std::string variante = fh1::deko::RemapearEntradas(glsl, remapeos, &error);
+    const std::string variante = fh1::deko::RemapearEntradas(glsl, &error);
     if (!error.empty()) {
       ++fallos[error];
       continue;
     }
-    // The packed decoders, which no input of this frame needs: forced on input 0 of the first program, both
-    // formats, signed and not, fraction and integer, with a remap on top.
-    static bool sintetico = false;
-    if (!sintetico && !ubicaciones.empty()) {
-      sintetico = true;
-      for (int k = 0; k < 8; ++k) {
-        std::array<fh1::deko::EntradaVs, 16> forzadas = remapeos;
-        forzadas[0].empaquetado = k & 1 ? fh1::deko::Empaquetado::k11_11_10 : fh1::deko::Empaquetado::k10_11_11;
-        forzadas[0].con_signo = k & 2;
-        forzadas[0].normalizado = k & 4;
-        forzadas[0].remapeo = 05210;  // x from x... as octal digits w z y x: x 0, y 1, z 2, w 1.0
-        const std::string v = fh1::deko::RemapearEntradas(glsl, forzadas, &error);
-        const std::string ruta = std::string(argv[5]) + "/empaquetada_" + std::to_string(k) + ".glsl";
-        std::ofstream(ruta, std::ios::binary) << v;
-        const std::string orden = std::string(argv[4]) + " -s vert -o " + ruta + ".dksh " + ruta + " > " + ruta + ".log 2>&1";
-        if (!error.empty() || std::system(orden.c_str()) != 0) ++fallos["empaquetada: " + ruta];
-        else ++compilan_empaquetadas;
-      }
-    }
-    if (variante == glsl) continue;
-    ++con_cambios;
+    if (variante == glsl || !compilados.insert(e->shader->huella).second) continue;
     const std::string ruta = std::string(argv[5]) + "/vs_" + std::to_string(i) + ".glsl";
     std::ofstream(ruta, std::ios::binary) << variante;
     const std::string orden = std::string(argv[4]) + " -s vert -o " + ruta + ".dksh " + ruta + " > " + ruta + ".log 2>&1";
@@ -143,10 +125,12 @@ int main(int argc, char** argv) {
       ++fallos["uam: " + ruta + ".log"];
     }
   }
+  std::printf("%u VS identified: %u inputs (%u packed, %u not the identity), %zu shaders with inputs, %u of them "
+              "compile; %u with inputs without an element\n",
+              programas, entradas, empaquetadas, con_cambios, compilados.size(), compilan, sin_entrada);
   std::printf("%u VS identified: %u inputs (%u packed), %u with inputs that change, %u of them compile; "
               "%u with inputs without an element\n",
               programas, entradas, empaquetadas, con_cambios, compilan, sin_entrada);
-  std::printf("forced packed decoders: %u of 8 compile\n", compilan_empaquetadas);
   std::printf("%u VS with bound inputs, %u inputs described from the patched program\n", con_atados, atados);
   for (const auto& [m, c] : fallos) std::printf("  %u x %s\n", c, m.c_str());
   return fallos.empty() && !sin_entrada ? 0 : 1;

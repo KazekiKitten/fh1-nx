@@ -34,9 +34,10 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../
 if(_fh1_pch_result)
     message(FATAL_ERROR "fix_generated_pch.py failed")
 endif()
-# The guest functions src/fh1_guest_fixes.cpp overrides are called through their weak names (idempotent).
+# The guest functions src/fh1_guest_fixes.cpp and the hand-written natives (src/fh1_*_nativo.cpp) override are called
+# through their weak names (idempotent).
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
-                        "${FH1_GENERATED_ROOT}/default" 83133430 831335F0
+                        "${FH1_GENERATED_ROOT}/default" 83133430 831335F0 8300D580 82F496F8 83000278 83000350 82FCD580
                 RESULT_VARIABLE _fh1_route_result)
 if(_fh1_route_result)
     message(FATAL_ERROR "route_host_overrides.py failed")
@@ -175,8 +176,15 @@ add_executable(fh1nx
     src/fh1_dk_graphics.cpp
     src/fh1_dk_apoyo.cpp
     src/fh1_guest_fixes.cpp
+    src/fh1_reverb_nativo.cpp
+    src/fh1_mezcla_nativo.cpp
+    src/fh1_pgo.cpp
     ${FH1_RENDERER_SOURCES}
     ${FH1_PINYON_SOURCES})
+# The hand-written natives match the generated code's rounding instruction by instruction: no fused a*b+c beyond the
+# ones they write (the generated code is built the same way).
+set_source_files_properties(src/fh1_reverb_nativo.cpp src/fh1_mezcla_nativo.cpp PROPERTIES COMPILE_OPTIONS
+                            "-ffp-contract=off")
 target_include_directories(fh1nx PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
                            "${FH1_GENERATED_ROOT}/default" "${REXSDK_DIR}/thirdparty/imgui")
 target_compile_definitions(fh1nx PRIVATE PINYON_SHIFT_CPU_BASELINE="armv8-a" PINYON_SHIFT_VERSION="fh1-nx")
@@ -225,6 +233,57 @@ option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" ON)
 if(FH1_HOT_ORDER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
     target_link_options(fh1nx PRIVATE "-Wl,--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
     set_property(TARGET fh1nx APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+endif()
+
+# nfsmw-nx's performance history, step 6 (porting guide 9.2): LTO over the game code and ours (not the SDK libraries),
+# so small game functions inline across files through the direct calls. -flto=2 and balanced partitions keep the
+# whole-program phase within 16 GB (nfsmw-nx's 144 MB of generated code; FH1's is 335 MB). The FP and aliasing options
+# are repeated at the link, where LTRANS compiles again.
+option(FH1_LTO "LTO over the generated code and the app" OFF)
+if(FH1_LTO)
+    target_compile_options(fh1nx_recomp PRIVATE -flto -fno-fat-lto-objects)
+    target_compile_options(fh1nx PRIVATE -flto -fno-fat-lto-objects)
+    # nfsmw-nx's pitfall: xxHash's default unaligned-read method broke under LTO (garbage keys once inlined).
+    target_compile_definitions(fh1nx PRIVATE XXH_FORCE_MEMORY_ACCESS=0)
+    target_link_options(fh1nx PRIVATE -flto=2 -flto-partition=balanced -fno-strict-aliasing -ffp-contract=off)
+endif()
+
+# nfsmw-nx's performance history, step 6 / porting guide 9.2: profile-guided optimisation, sa2-nx's scheme.
+#   FH1_PGO=generate  an instrumented NRO (no LTO) that streams its branch counts to pgo/fh1_pgo_<N>.stream next to the
+#                     NRO (src/fh1_pgo.cpp: registered in a section, saved every 2 minutes, on HOME and at exit). Value
+#                     profiling is off: libgcov reads the TLS register for it, and its lists are not thread safe.
+#   FH1_PGO=use       the counts merged on the PC (tools/pgo_merge.sh) into FH1_PGO_DIR. Code the sessions did not run
+#                     is compiled as without a profile (-fprofile-partial-training); functions changed since the
+#                     instrumented build keep none (-Wno-coverage-mismatch).
+# The .gcda files are named by each object's path inside the build folder (-fprofile-prefix-path), so the profile of
+# out/nx-pgo-gen serves out/nx-lto. Change no game or app code between the two builds.
+set(FH1_PGO "" CACHE STRING "Profile-guided optimisation: empty, generate or use")
+set_property(CACHE FH1_PGO PROPERTY STRINGS "" generate use)
+set(FH1_PGO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../pgo" CACHE PATH "Folder of the PGO profile (.gcda files)")
+get_filename_component(_fh1_pgo_dir "${FH1_PGO_DIR}" ABSOLUTE)
+if(FH1_PGO STREQUAL "generate")
+    if(FH1_LTO)
+        message(FATAL_ERROR "FH1_PGO=generate is built without LTO (FH1_LTO=OFF)")
+    endif()
+    set(_fh1_pgo "-fprofile-generate=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"
+                 -fno-profile-values -fprofile-update=single -fprofile-info-section=gcov_info)
+    target_compile_definitions(fh1nx PRIVATE FH1_PGO_GENERATE=1)
+elseif(FH1_PGO STREQUAL "use")
+    if(NOT EXISTS "${_fh1_pgo_dir}")
+        message(FATAL_ERROR "FH1_PGO=use: no profile in ${_fh1_pgo_dir} (tools/pgo_merge.sh)")
+    endif()
+    # -fprofile-correction: counts taken without atomic updates while several threads ran the same code.
+    set(_fh1_pgo "-fprofile-use=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}" -fprofile-correction
+                 -fno-profile-values -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch)
+elseif(FH1_PGO)
+    message(FATAL_ERROR "FH1_PGO must be empty, generate or use (got ${FH1_PGO})")
+endif()
+if(FH1_PGO)
+    foreach(_target fh1nx_recomp fh1nx)
+        target_compile_options(${_target} PRIVATE ${_fh1_pgo})
+    endforeach()
+    target_link_options(fh1nx PRIVATE ${_fh1_pgo})
+    message(STATUS "fh1nx: PGO ${FH1_PGO} (${_fh1_pgo_dir})")
 endif()
 
 rexglue_switch_add_nro(fh1nx

@@ -262,13 +262,25 @@ void Poner(const char* nombre, const std::string& valor) {
 #if REX_PLATFORM_SWITCH
 // Provided by the SaltyNX module so that the console overlays can show the resolution.
 extern "C" void RexSwitchPerfResolution(unsigned ancho, unsigned alto);
-extern "C" void RexSwitchPerfIntervaloSwap(unsigned vblanks);
-extern "C" void RexSwitchSaltyNxHabilitar(int habilitado);
-extern "C" void RexSwitchRelojesReverseHabilitar(int habilitado);
-extern "C" void RexSwitchApmPedirGpuMhz(int mhz);
-extern "C" void RexSwitchApmPermitirRam1600(int permitir);
-extern "C" void RexSwitchApmAplicar(void);
+extern "C" void RexSwitchPerfIntervalSwap(unsigned vblanks);
+extern "C" void RexSwitchSaltyNxEnable(int habilitado);
+extern "C" void RexSwitchClocksReverseEnable(int habilitado);
+extern "C" void RexSwitchApmRequestGpuMhz(int mhz);
+extern "C" void RexSwitchApmAllowRam1600(int permitir);
+extern "C" void RexSwitchApmApply(void);
 #endif
+
+void PedirPerfilGpu() {
+#if REX_PLATFORM_SWITCH
+  const int mhz = REXCVAR_GET(fh1_switch_gpu_mhz);
+  RexSwitchApmRequestGpuMhz(mhz);
+  RexSwitchApmAllowRam1600(REXCVAR_GET(fh1_switch_ram_1600) ? 1 : 0);
+  RexSwitchApmApply();  // handheld only; checks the memory clock for 1.5 s (switch_apm.cpp)
+  REXLOG_INFO("[ajustes] GPU profile: {} MHz requested in handheld mode (the profiler's clocks line shows what "
+              "the console runs at)",
+              mhz);
+#endif
+}
 
 void AplicarAjustesGraficos() {
   const std::string resolucion = REXCVAR_GET(fh1_resolucion_interna);
@@ -290,13 +302,11 @@ void AplicarAjustesGraficos() {
   }
 #if REX_PLATFORM_SWITCH
   // FPS and resolution for the console overlays, and honoring Reverse-NX. Can be turned off if it gets in the way.
-  RexSwitchSaltyNxHabilitar(REXCVAR_GET(fh1_switch_saltynx) ? 1 : 0);
-  RexSwitchRelojesReverseHabilitar(REXCVAR_GET(fh1_switch_relojes_reverse) ? 1 : 0);
+  RexSwitchSaltyNxEnable(REXCVAR_GET(fh1_switch_saltynx) ? 1 : 0);
+  RexSwitchClocksReverseEnable(REXCVAR_GET(fh1_switch_relojes_reverse) ? 1 : 0);
   // GPU profile in handheld mode. See fh1_switch_gpu_mhz.
-  RexSwitchApmPedirGpuMhz(REXCVAR_GET(fh1_switch_gpu_mhz));
-  RexSwitchApmPermitirRam1600(REXCVAR_GET(fh1_switch_ram_1600) ? 1 : 0);
-  RexSwitchApmAplicar();
-  RexSwitchPerfIntervaloSwap(unsigned(REXCVAR_GET(fh1_intervalo_swap)));
+  PedirPerfilGpu();
+  RexSwitchPerfIntervalSwap(unsigned(REXCVAR_GET(fh1_intervalo_swap)));
 #endif
   Poner("resolution", "");  // empty preset: the width and height above apply
   const std::string limite = REXCVAR_GET(fh1_limite_fps);

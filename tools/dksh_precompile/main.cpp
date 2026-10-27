@@ -10,18 +10,19 @@
 // WebAssembly) and merges them, which gives the same file as --jobs N here.
 //
 // --list adds the variants a console run compiled (cache/fh1_variants.txt next to the NRO, one recipe a line, written
-// by RenderDk::GuardarCacheSiHaceFalta): the vertex shaders whose inputs the draw rebuilds, which cannot be enumerated
-// here, and any other. Kept across package rebuilds, it lets the PC make them again.
+// by RenderDk::GuardarCacheSiHaceFalta): constants this does not enumerate, if any. Kept across package rebuilds, it
+// lets the PC make them again. A vertex shader gets its table text (the renderer's default) and, for
+// fh1_dk_tabla_entradas = false, the per-layout text the line names after its constants (each input's rebuild).
 //
 // Every shader in the package, in the variants the renderer asks for (RenderDk::ShaderDe, fh1_dk_dibujos.cpp):
-//   vertex shaders: constant 908 = 0 (kValores), with the inputs as the shader declares them;
+//   vertex shaders: constant 908 = 0 (kValores), with the inputs rebuilt from the draw's table (RemapearEntradas),
+//                   one text whatever vertex declaration the game draws it with;
 //   pixel shaders:  908 = 0, 903 = the alpha function + 1 (fh1_dk_alfa_constante), 909 = early Z (0, 1).
 // The alpha functions are --alpha's (default 8, 7, 5 and 0: no test, GEQUAL, which alpha to mask also becomes,
 // GREATER, and the function read at run time, fh1_dk_alfa_constante = false: sa2-nx's guide, Traps, has the alpha
 // pass flattening SA2's textures). All eight would make a cache too large to load on the console.
 // The key is the variant text's FNV-1a 64, as on the console; duplicate texts (constants a shader does not declare)
-// are compiled once. A vertex shader whose inputs the draw rebuilds (RemapearEntradas: the game's vertex
-// declaration) is not here: the console compiles those in the background.
+// are compiled once.
 //
 // uam is not reentrant, so the work is split across --jobs child processes (fork), each with its own uam; each
 // writes a partial cache and the parent merges them. --check compares every entry of a cache the console made with
@@ -190,7 +191,15 @@ int main(int argc, char** argv) {
     if (e.vertices()) {
       ++vs;
       const ConstanteEspecializacion valores[] = {{908, 0}};
-      anadir(true, fh1::deko::Variante(glsl, declaradas, valores));
+      const std::string base = fh1::deko::Variante(glsl, declaradas, valores);
+      std::string error;
+      std::string texto = fh1::deko::RemapearEntradas(base, &error);
+      if (!error.empty()) {
+        std::fprintf(stderr, "package: %016llX: %s\n", (unsigned long long)e.hash, error.c_str());
+        continue;
+      }
+      anadir(true, std::move(texto));
+      anadir(true, base);  // fh1_dk_tabla_entradas = false: the shader as declared, for the identity layouts
       continue;
     }
     ++ps;
@@ -221,7 +230,6 @@ int main(int argc, char** argv) {
         continue;
       }
       std::vector<ConstanteEspecializacion> valores;
-      std::vector<fh1::deko::EntradaVs> entradas;
       const char* c = linea.c_str() + n;
       while (*c && *c != ' ') {
         ConstanteEspecializacion v;
@@ -235,6 +243,8 @@ int main(int argc, char** argv) {
           ++c;
         }
       }
+      // A per-layout list's inputs (fh1_dk_tabla_entradas = false), if any.
+      std::vector<fh1::deko::EntradaVs> entradas;
       while (*c == ' ' || *c == ',') {
         ++c;
         unsigned remapeo = 0, empaquetado = 0, signo = 0, normalizado = 0;
@@ -250,9 +260,16 @@ int main(int argc, char** argv) {
         c += 6;
       }
       std::string texto = fh1::deko::Variante(glsl, fh1::deko::ConstantesDeclaradas(glsl), valores);
-      if (!entradas.empty()) {
+      if (etapa == 'V') {
         std::string error;
-        texto = fh1::deko::RemapearEntradas(texto, entradas, &error);
+        std::string tabla = fh1::deko::RemapearEntradas(texto, &error);
+        if (error.empty()) {
+          anadir(true, std::move(tabla));
+        }
+        error.clear();
+        if (!entradas.empty()) {
+          texto = fh1::deko::RemapearEntradasFijas(texto, entradas, &error);
+        }
         if (!error.empty()) {
           std::fprintf(stderr, "list: %016llX: %s\n", hash, error.c_str());
           continue;

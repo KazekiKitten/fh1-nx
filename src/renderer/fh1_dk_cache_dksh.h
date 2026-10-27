@@ -4,7 +4,8 @@
 // its color-write pruning or early depth variant), constant_id 0 masked to the bits the shader reads
 // (MascaraEspecializacion), and for a vertex shader the interpolators it keeps (SpirvAGlsl's `salidas`; 0 for
 // pixel shaders). The file is made by shaders/dksh/fh1_dksh on the PC, or by the console's compile worker, and
-// kept on the SD card. It is made from the game's shaders, so it is never distributed.
+// kept on the SD card. The PC's (shadercache_dksh.bin) is published with the NRO by the installer page
+// (docs/installer.md).
 //
 // The DKSH depends on more than the key: uam and its patches, SPIRV-Cross, and fh1_dk_glsl.cpp. Their identity
 // (IdCompilador) is in the header, and a cache made by another one is not loaded: the lesson of NVK's shader

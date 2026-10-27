@@ -16,3 +16,8 @@
 /tools/switch/*/*.map
 # Python bytecode.
 __pycache__/
+
+# PGO profile data (made from play sessions of the game).
+/pgo/
+# Editor helpers with machine paths.
+src/renderer/compile_flags.txt

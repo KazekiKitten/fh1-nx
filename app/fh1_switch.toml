@@ -9,6 +9,11 @@
 #   "30" (default), "60", "unlimited"
 #fh1_limite_fps = "30"
 
+# GPU speed in handheld mode, in MHz: 460 (default) asks the console for its official 460.8 MHz profile, the same one
+# commercial games use (not an overclock; memory stays at 1331.2 MHz). Faster, but it uses more battery. 0 leaves the
+# console's default 307.2 MHz. Docked mode is never touched.
+#fh1_switch_gpu_mhz = 460
+
 # ---- Image quality -----------------------------------------------------------------------------------------------
 
 # Anti-aliasing. The Xbox 360 draws the game with 4x MSAA, which this port does not (too expensive on the Switch).
@@ -52,3 +57,17 @@
 # them off. Each one pauses the game for a few seconds.
 #fh1_capture_every = 0
 #fh1_capture_max = 10
+
+# Speed-up: a repeated part of the frame that draws nothing visible is applied in one step instead of being read
+# packet by packet. If objects look wrong (stale shadows, wrong materials) only with this on, set it to false and
+# report it.
+#fh1_saltar_buffers_mosaico = true
+
+# Speed-up: the game's audio reverb runs as hand-written code instead of the translated Xbox 360 code (same sound, bit
+# for bit). 2 runs both on every call and logs any difference ("[reverb]" lines), for checking; slower. 0 turns it
+# off.
+#fh1_nativo_reverb = 1
+
+# Speed-up: FMOD's mixing loops (two filters and the mono/stereo mixes) as hand-written code, same sound bit for bit.
+# 2 checks them against the translated code on every call ("[mezcla]" lines); 0 turns them off.
+#fh1_nativo_mezcla = 1

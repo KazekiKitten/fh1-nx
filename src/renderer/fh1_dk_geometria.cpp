@@ -5,6 +5,11 @@
 #include <xxhash.h>
 
 #include <algorithm>
+#include <cstring>
+
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
 
 #include "fh1_dk_nucleo.h"
 
@@ -39,9 +44,30 @@ uint64_t Plegar(uint64_t h, uint64_t v) {
   return h ^ (h >> 29);
 }
 
+// On arm64 a line is CRC32 and CRC32C of its words side by side: 16 instructions for 64 bytes, where XXH3 spends much
+// of a short input on its call and length dispatch (XXH3 was 11.7 % of the ring thread, about 50,000 lines a frame).
+// The two polynomials are coprime, so a change the pair misses is a multiple of their degree-64 product.
 uint64_t HuellaLinea(const uint8_t* datos, uint32_t bytes, uint32_t i) {
   const uint32_t inicio = i * kLinea;
-  return XXH3_64bits(datos + inicio, std::min(kLinea, bytes - inicio));
+  const uint32_t n = std::min(kLinea, bytes - inicio);
+#if defined(__ARM_FEATURE_CRC32)
+  const uint8_t* p = datos + inicio;
+  uint32_t a = ~0u, b = 0x6A09E667u ^ n;
+  uint32_t k = 0;
+  for (; k + 8 <= n; k += 8) {
+    uint64_t v;
+    std::memcpy(&v, p + k, 8);
+    a = __crc32cd(a, v);
+    b = __crc32d(b, v);
+  }
+  for (; k < n; ++k) {
+    a = __crc32cb(a, p[k]);
+    b = __crc32b(b, p[k]);
+  }
+  return (uint64_t(a) << 32) | b;
+#else
+  return XXH3_64bits(datos + inicio, n);
+#endif
 }
 
 }  // namespace

@@ -89,10 +89,16 @@ uint64_t Fnv1a64(std::string_view texto);
 // A translated vertex shader reads each input with its container's fetch swizzle, as if Renut's input layout had
 // decoded the element from the vertex declaration. On the ring the game's Direct3D has patched every fetch for the
 // bound declaration instead (format, and a swizzle that undoes the memory order: 16-bit pairs swapped, D3DCOLOR's
-// BGRA, 0 or 1 for a missing component). The draw binds the data as the patched fetch reads it, and the variant
-// rebuilds the input the shader expects: input[c] = data[remap[c]] (nfsmw-nx did it in the shader with a uniform
-// table, g_InputRemap; FH1's GLSL has none, and a swizzle in the text costs nothing on the GPU). Packed formats with
-// no deko3d attribute arrive as one uint and are decoded here.
+// BGRA, 0 or 1 for a missing component). The draw binds the data as the patched fetch reads it, and the shader
+// rebuilds the input it expects, input[c] = data[remap[c]], from a table the draw writes after SharedConstants
+// (nfsmw-nx's g_InputRemap): one text per vertex shader whatever declaration it is drawn with, so the PC compiles
+// them all (a swizzle in the text made one variant per shader and declaration, which only the console met). Packed
+// formats with no deko3d attribute arrive as one 32-bit float whose bits the shader decodes.
+
+// SharedConstants grows by the table: 16 inputs, one 16-bit code each (PalabraEntrada), two to a word, after the
+// 372 words of shader_common.h's layout. 0 is the identity, so a draw that writes no table changes nothing.
+inline constexpr uint32_t kPalabraTablaEntradas = 372;
+inline constexpr uint32_t kPalabrasTablaEntradas = 8;
 
 inline constexpr uint16_t kRemapeoIdentidad = 0xFFF;  // fh1_nativo_xenos.h's
 
@@ -113,10 +119,21 @@ struct EntradaVs {
   bool operator==(const EntradaVs&) const = default;
 };
 
-// `glsl` with each input at location n (its "layout(location = n) in vec4 NAME;") rebuilt as `entradas[n]` says.
-// Inputs whose entry is the identity, and entries past the shader's inputs, change nothing. `error` is set (and the
-// text returned unchanged) if an input to rebuild is not declared that way.
-std::string RemapearEntradas(std::string_view glsl, std::span<const EntradaVs> entradas, std::string* error = nullptr);
+// An input's code in the table: bits 0-11 the remap XOR the identity, 12-13 the packed format, 14 signed, 15 a
+// fraction (the last two for packed formats only).
+uint32_t PalabraEntrada(const EntradaVs& e);
+
+// `glsl` (a vertex shader) with each input at locations 0-15 (its "layout(location = n) in vec4 NAME;") rebuilt
+// from the table, and g_UboShared lengthened to cover it. The same text for any declaration: the variant a vertex
+// shader is drawn with is decided by its constants alone. A shader without such inputs is returned unchanged;
+// `error` is set (and the text returned unchanged) if one has inputs but no g_UboShared of 93 registers.
+std::string RemapearEntradas(std::string_view glsl, std::string* error = nullptr);
+
+// The earlier form, kept behind fh1_dk_tabla_entradas = false: each input at location n rebuilt in the text as
+// `entradas[n]` says, so one variant per shader and declaration (the console compiles those the PC has not). Packed
+// inputs are declared uint (bound as one Uint). `error` is set if an input to rebuild is not declared as a vec4.
+std::string RemapearEntradasFijas(std::string_view glsl, std::span<const EntradaVs> entradas,
+                                  std::string* error = nullptr);
 
 // The `vin=` list of the GLSL's banjo-dk line: the Renut location (shader_common.h, RENUT_VERTEX_INPUT_LOCATIONS) of
 // the input at each location, in order.

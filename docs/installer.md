@@ -4,10 +4,14 @@ Published at https://kazekikitten.github.io/fh1-nx-installer/ (GitHub Pages from
 github.com/KazekiKitten/fh1-nx-installer).
 
 The installer page (`../fh1-nx-installer`, like nfsmw-nx's) takes the player's own disc (ISO or extracted folder) and
-gives back a zip for `sdmc:/switch/`: the NRO, `game_root/`, and the renderer's two shader files made from that disc
-in the browser. Nothing game-made is hosted; the NRO only reads the shader files from the SD.
+gives back a zip for `sdmc:/switch/`: the NRO, the renderer's three shader files (`deko3d_glsl.bin`,
+`fh1_shaders.nfsspv`, `shadercache_dksh.bin`) and `game_root/`. Since 2026-10-27 the NRO and the shader files are
+published with the page (`release/*.gz`, checked against `release/manifest.json`) and only the game files come from
+the disc: compiling the shaders in the player's browser took minutes and left the Switch compiling the vertex
+shaders the PC could not list. The page no longer has the shader chain below; its modules and scripts remain in
+`tools/installer_wasm/` and the installer repository's history.
 
-## The shader chain in the browser
+## The shader chain in the browser (until 2026-10-27)
 
 The same steps as the PC build (docs/shaders.md), each checked byte for byte against it on 2026-10-26:
 
@@ -47,11 +51,9 @@ DXC_SRC=... DXC_BUILD=... tools/installer_wasm/link_dxc_wasm.sh   # dxc (the DXC
 
 ## A new release
 
-A new NRO, or a change to the shader chain (translator, passes, package), needs the installer's
-`release/manifest.json` updated: the NRO's SHA-256 and size, and the SHA-256 and size of both shader files as the PC
-build makes them. The page refuses shader files that do not match, so a chain change must be made in both places.
-
-To publish a new NRO: copy it to the installer's `release/`, `gzip -9 -n -k -f release/fh1nx.nro` (the page fetches
-`fh1nx.nro.gz`, under GitHub's 100 MB file limit, and decompresses it in the browser; a release asset cannot be fetched
-by a page, its redirect has no CORS header), set `nro_sha256` and `nro_size` to the uncompressed NRO's, commit and push.
-The raw `.nro` is not committed.
+An NRO goes out with the shader files it was tested with: the package and library from `out/switch/shaders` and the
+DKSH cache from `out/switch/dksh` (`dksh_precompile` over that package and `.local/shaders/fh1_variants.txt`, docs
+above). `tools/installer_release.py <fh1nx.nro>` copies all four into the installer's `release/`, gzips them (`-9`,
+no name or time: the page decompresses them in the browser; GitHub Pages serves files under 100 MB, and a release
+asset cannot be fetched by a page, its redirect has no CORS header) and writes their SHA-256 and sizes (uncompressed)
+into `manifest.json`. Then commit and push the installer repository; the raw `.nro` is not committed.

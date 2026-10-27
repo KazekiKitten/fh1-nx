@@ -257,6 +257,7 @@ void RenderDk::LiberarDescriptoresDe(uint64_t serie) {
   for (uint64_t clave : it->second) {
     if (const auto v = vistas_.find(clave); v != vistas_.end()) {
       por_liberar.push_back(v->second);
+      cache_vistas_.Olvidar(clave, decltype(cache_vistas_)::HashDe(clave));
       vistas_.erase(v);
     }
   }
@@ -275,7 +276,12 @@ void RenderDk::EscribirDescriptorImagen(uint32_t ranura, const DkImageView& vist
 
 uint32_t RenderDk::VistaDe(const ImagenDk& imagen, uint32_t swizzle_guest, uint16_t swizzle_host) {
   const uint64_t clave = (imagen.serie << 24) ^ (uint64_t(swizzle_guest & 0xFFF) << 12) ^ swizzle_host;
+  const uint64_t hash_vista = decltype(cache_vistas_)::HashDe(clave);
+  if (const uint32_t* v = cache_vistas_.Buscar(clave, hash_vista)) {
+    return *v;
+  }
   if (const auto it = vistas_.find(clave); it != vistas_.end()) {
+    cache_vistas_.Poner(clave, hash_vista, &it->second);
     return it->second;
   }
   const uint32_t ranura = ReservarDescriptorImagen();
@@ -611,7 +617,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       (uint64_t((pitch_bloques + 31) & ~uint32_t(31)) * tf.bytes * ((bloques_y + 31) & ~uint32_t(31)) + 4095) &
       ~uint64_t(4095);
   const uint32_t claves[5] = {f[0] & 0xFFC003FC, f[1], f[2], (f[4] >> 2) & 0xFF, f[5] >> 9};
-  const uint64_t clave = XXH3_64bits(claves, sizeof(claves));
+  const uint64_t clave = HuellaCorta(claves, sizeof(claves));
 
   // Mip levels with the rules of GetSubresourcesFromFetchConstant: no mip address, no mips; the maximum clamped to the
   // size; without the base or with a minimum above 0, the base is not read. 3D textures: base only.
@@ -736,6 +742,8 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       if (!cubo_resuelto.imagen.viva) {
         if (!CrearImagen(cubo_resuelto.imagen, DkImageType_Cubemap, caras[0]->formato, ancho, alto, 1, niveles, 0,
                          "cube of resolved faces")) {
+          cache_texturas_.Olvidar(clave ^ 0x9E3779B97F4A7C15ull,
+                                  decltype(cache_texturas_)::HashDe(clave ^ 0x9E3779B97F4A7C15ull));
           texturas_.erase(clave ^ 0x9E3779B97F4A7C15ull);
           Avisar(32, "could not create a texture");
           return VaciaDe(tipo_shader);
@@ -791,7 +799,13 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
     }
   }
 
-  TexturaDk& textura = texturas_[clave];
+  const uint64_t hash_textura = decltype(cache_texturas_)::HashDe(clave);
+  TexturaDk* encontrada = cache_texturas_.Buscar(clave, hash_textura);
+  if (!encontrada) {
+    encontrada = &texturas_[clave];
+    cache_texturas_.Poner(clave, hash_textura, encontrada);
+  }
+  TexturaDk& textura = *encontrada;
   if (!textura.imagen.viva) {
     // BC: the size in whole blocks, as the Vulkan backend (the shaders' 1/size is the host size).
     const uint32_t ancho_host = tf.bloque > 1 ? (ancho + 3) & ~uint32_t(3) : ancho;
@@ -799,6 +813,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
     const uint32_t niveles = std::min(nivel_max + 1, Log2Suelo(std::max(ancho_host, alto_host)) + 1);
     if (!CrearImagen(textura.imagen, cubo ? DkImageType_Cubemap : volumen ? DkImageType_3D : DkImageType_2D,
                      tf.formato, ancho_host, alto_host, volumen ? fondo : 1, niveles, 0, "texture")) {
+      cache_texturas_.Olvidar(clave, hash_textura);
       texturas_.erase(clave);
       Avisar(32, "could not create a texture");
       return VaciaDe(tipo_shader);
@@ -1085,6 +1100,7 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
       ++soltadas;
       DestruirImagen(t.imagen);
       it = texturas_.erase(it);
+      cache_texturas_.Vaciar();
     } else {
       ++it;
     }

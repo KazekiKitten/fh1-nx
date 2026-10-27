@@ -106,6 +106,11 @@ REXCVAR_DEFINE_BOOL(fh1_dk_compilar_en_fondo, true, "FH1",
                     "deko3d: un shader que no esta en la cache se compila en segundo plano y sus dibujos no se "
                     "emiten hasta que esta (FH1-nx: el juego no se para). false = se compila en el acto")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_tabla_entradas, true, "FH1",
+                    "deko3d: vertex shaders rebuild their inputs from a per-draw table (one shader for any vertex "
+                    "layout, all precompiled on the PC). false = the earlier per-layout variants, which the console "
+                    "compiles when it first meets them")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 namespace fh1::nativo {
 namespace {
@@ -142,7 +147,7 @@ constexpr uint32_t kMaxVerticesPorDibujo = uint32_t(1) << 20;
 constexpr uint32_t kUboBytesVs = 256 * 16;
 constexpr uint32_t kUboBytesPs = 256 * 16;  // FH1-nx: Renut's g_UboPixel, 256 registers
 // FH1-nx: Renut's SharedConstants (FH1-nx's shader_common.h), in words.
-constexpr uint32_t kUboBytesCompartidas = 1488;
+constexpr uint32_t kUboBytesCompartidas = 1488 + fh1::deko::kPalabrasTablaEntradas * 4;  // and the inputs' table
 constexpr uint32_t kPalabraBooleanos = 512 / 4;
 constexpr uint32_t kPalabraDesplazamientoPantalla = 544 / 4;
 constexpr uint32_t kPalabraUmbralAlfa = 552 / 4;
@@ -529,7 +534,7 @@ uint64_t RenderDk::ClaveEntrada(const PeticionDibujo& p) const {
     palabras[n++] = parcheado[i + 1];
     palabras[n++] = parcheado[i + 2];
   }
-  const uint64_t clave = XXH3_64bits_withSeed(palabras.data(), n * sizeof(uint32_t), uint64_t(uintptr_t(p.vs)));
+  const uint64_t clave = HuellaCorta(palabras.data(), n * sizeof(uint32_t), uint64_t(uintptr_t(p.vs)));
   return clave ? clave : 1;
 }
 
@@ -541,7 +546,12 @@ const EntradaVerticesDk* RenderDk::EntradaDe(const PeticionDibujo& p) {
   entrada_vs_ = p.vs;
   const uint64_t clave = ClaveEntrada(p);
   if (clave) {
+    if (const std::unique_ptr<EntradaVerticesDk>* e = cache_entradas_.Buscar(clave, clave)) {
+      entrada_actual_ = e->get();
+      return entrada_actual_;
+    }
     if (const auto it = entradas_.find(clave); it != entradas_.end()) {
+      cache_entradas_.Poner(clave, clave, &it->second);
       entrada_actual_ = it->second.get();
       return entrada_actual_;
     }
@@ -583,8 +593,10 @@ bool RenderDk::CalcularEntrada(const PeticionDibujo& p, EntradaVerticesDk& entra
     DkVtxAttribSize tamano;
     DkVtxAttribType tipo;
     if (el.entrada.empaquetado != fh1::deko::Empaquetado::kNinguno) {
-      tamano = DkVtxAttribSize_1x32;  // the variant decodes it (RemapearEntradas)
-      tipo = DkVtxAttribType_Uint;
+      // Its bits, which the shader decodes: as a float through the table, as a uint in a per-layout variant.
+      static const bool por_tabla = REXCVAR_GET(fh1_dk_tabla_entradas);
+      tamano = DkVtxAttribSize_1x32;
+      tipo = por_tabla ? DkVtxAttribType_Float : DkVtxAttribType_Uint;
     } else {
       bool r11g11b10 = false;
       if (!AtributoDe(el.formato, false, el.con_signo, el.entero, tamano, tipo, r11g11b10)) {
@@ -626,18 +638,21 @@ bool RenderDk::CalcularEntrada(const PeticionDibujo& p, EntradaVerticesDk& entra
       return Rechazar(63, motivo);
     }
   }
-  // The inputs that are not the identity, in the variant key (ShaderDe).
+  // The inputs' table, which the shader reads after SharedConstants (fh1_dk_shaders.h, RemapearEntradas), and for
+  // the per-layout variants (fh1_dk_tabla_entradas = false) a hash of the inputs that are not the identity.
+  entrada.tabla_entradas = {};
   std::array<uint32_t, 16> claves{};
   bool alguna = false;
   for (uint32_t u = 0; u < 16; ++u) {
     const fh1::deko::EntradaVs& e = entrada.entradas_vs[u];
+    entrada.tabla_entradas[u / 2] |= fh1::deko::PalabraEntrada(e) << (u % 2 * 16);
     if (!e.Identidad()) {
       claves[u] = 0x80000000u | e.remapeo | (uint32_t(e.empaquetado) << 12) | (uint32_t(e.con_signo) << 16) |
                   (uint32_t(e.normalizado) << 17);
       alguna = true;
     }
   }
-  entrada.clave_entradas = alguna ? (XXH3_64bits(claves.data(), sizeof(claves)) | 1) : 0;
+  entrada.clave_entradas = alguna ? (HuellaCorta(claves.data(), sizeof(claves)) | 1) : 0;
   for (size_t b = 0; b < entrada.enlaces.size(); ++b) {
     if (!entrada.enlaces[b].zancada) {
       return Rechazar(25, "vertex stream without a stride");
@@ -976,7 +991,13 @@ void RenderDk::CerrarFotogramaDeLaGuardiaDelCielo() {
 // ---- Shaders
 
 RenderDk::InfoShader& RenderDk::InfoDe(const EntradaShader& entrada) {
-  InfoShader& info = info_shaders_[&entrada];
+  const uint64_t hash_info = CacheDirecta<const EntradaShader*, InfoShader>::HashDe(uint64_t(uintptr_t(&entrada)));
+  InfoShader* encontrada = cache_info_.Buscar(&entrada, hash_info);
+  if (!encontrada) {
+    encontrada = &info_shaders_[&entrada];
+    cache_info_.Poner(&entrada, hash_info, encontrada);
+  }
+  InfoShader& info = *encontrada;
   if (!info.listo) {
     info.listo = true;
     // FH1-nx: the container's hash is the package's key (tools/fh1_shader_library.py).
@@ -1001,11 +1022,14 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   if (info.glsl.empty()) {
     return nullptr;
   }
-  // The variant is decided by the declared constants whose value differs from the default (what Variante writes)
-  // and, for a vertex shader, by the inputs it rebuilds.
+  // The variant is decided by the declared constants whose value differs from the default (what Variante writes);
+  // a vertex shader's inputs are rebuilt from a table, the same text for any declaration, or with
+  // fh1_dk_tabla_entradas = false by the inputs it rebuilds in its text.
+  static const bool por_tabla = REXCVAR_GET(fh1_dk_tabla_entradas);
+  const bool fijas = !por_tabla && entrada.vertices && entrada_vs && entrada_vs->clave_entradas;
   std::array<uint32_t, 2 * 64 + 2> datos_variante;
   size_t n_datos = 0;
-  if (entrada.vertices && entrada_vs && entrada_vs->clave_entradas) {
+  if (fijas) {
     std::memcpy(&datos_variante[0], &entrada_vs->clave_entradas, sizeof(uint64_t));
     n_datos = 2;
   }
@@ -1020,9 +1044,14 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
       }
     }
   }
-  const uint64_t variante = n_datos ? XXH3_64bits(datos_variante.data(), n_datos * sizeof(uint32_t)) : 0;
+  const uint64_t variante = n_datos ? HuellaCorta(datos_variante.data(), n_datos * sizeof(uint32_t)) : 0;
   const ClaveCargado clave{&entrada, variante};
+  const uint64_t hash_cargado = Mezclar64(uint64_t(uintptr_t(&entrada)) ^ variante);
+  if (const std::unique_ptr<DkShader>* c = cache_cargados_.Buscar(clave, hash_cargado)) {
+    return c->get();
+  }
   if (const auto it = cargados_.find(clave); it != cargados_.end()) {
+    cache_cargados_.Poner(clave, hash_cargado, &it->second);
     return it->second.get();
   }
   // Compiling in the background: nothing to do until the swap brings it into the cache (the text is not made again
@@ -1038,9 +1067,10 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   std::snprintf(nombre, sizeof(nombre), "%s %016llX %016llX", entrada.vertices ? "VS" : "PS",
                 (unsigned long long)entrada.shader->huella, (unsigned long long)variante);
   std::string texto = fh1::deko::Variante(info.glsl, info.declaradas, valores);
-  if (entrada.vertices && entrada_vs && entrada_vs->clave_entradas) {
+  if (entrada.vertices && (por_tabla || fijas)) {
     std::string error;
-    texto = fh1::deko::RemapearEntradas(texto, entrada_vs->entradas_vs, &error);
+    texto = por_tabla ? fh1::deko::RemapearEntradas(texto, &error)
+                      : fh1::deko::RemapearEntradasFijas(texto, entrada_vs->entradas_vs, &error);
     if (!error.empty()) {
       REXLOG_ERROR("[deko3d] {}: inputs not rebuilt: {}", nombre, error);
       cargados_.emplace(clave, nullptr);
@@ -1092,7 +1122,7 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
       variantes_nuevas_ += linea;
       separador = ',';
     }
-    if (entrada.vertices && entrada_vs && entrada_vs->clave_entradas) {
+    if (fijas) {
       separador = ' ';
       for (const fh1::deko::EntradaVs& e : entrada_vs->entradas_vs) {
         std::snprintf(linea, sizeof(linea), "%c%03X%u%u%u", separador, unsigned(e.remapeo),
@@ -2020,6 +2050,8 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
     dkCmdBufBindVtxBuffers(cmd, uint32_t(b), &bufers[b], 1);
   }
+  std::memcpy(&compartidas[fh1::deko::kPalabraTablaEntradas], entrada->tabla_entradas.data(),
+              sizeof(entrada->tabla_entradas));
   MarcarPasoBarrera(25);
   if (ventana) {
     const DkGpuAddr base = nucleo_.subida_gpu();
@@ -2091,7 +2123,8 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     }
   }
   if (por_diferencias && !es_cielo) {
-    // FH1-nx: Renut's SharedConstants (1488 bytes), rounded up to the 256-byte steps dkCmdBufPushConstants wants.
+    // FH1-nx: Renut's SharedConstants (1488 bytes) and the inputs' table, rounded up to the 256-byte steps
+    // dkCmdBufPushConstants wants.
     // nfsmw-nx's layout fit in 512; with 512 here the block was overrun by the copy, bound short (the shaders read zeros
     // past byte 512) and the first push past it (a draw with bound fetches, words 239-371) hung the GPU.
     constexpr uint32_t kBloqueCompartidas = (kUboBytesCompartidas + 255) & ~255u;

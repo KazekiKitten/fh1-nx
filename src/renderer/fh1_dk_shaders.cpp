@@ -197,9 +197,75 @@ constexpr char kDesempaquetar[] = R"(vec4 fh1_desempaquetar(uint v, uvec3 bits, 
 }
 )";
 
+// The input rebuild: c the input's code in the table, 0 (the identity) leaves the input as the attribute gave it.
+// The packed formats arrive as one 32-bit float (deko3d has no attribute for them) whose bits are the element. Each
+// input is rebuilt once, at the top of main(); the components are picked with selects, no run-time vector indexing.
+constexpr char kTablaEntradas[] = R"(float fh1_componente(vec4 v, uint d, float propio)
+{
+    return d == 0u ? v.x : d == 1u ? v.y : d == 2u ? v.z : d == 3u ? v.w : d == 4u ? 0.0 : d == 5u ? 1.0 : propio;
+}
+
+vec4 fh1_entrada(vec4 v, uint n)
+{
+    uint c = (g_UboShared.v[93u + (n >> 3u)][(n >> 1u) & 3u] >> ((n & 1u) * 16u)) & 0xFFFFu;
+    if (c == 0u) return v;
+    uint p = (c >> 12u) & 3u;
+    if (p != 0u) {
+        bool a = p == 1u;
+        v = fh1_desempaquetar(floatBitsToUint(v.x), a ? uvec3(11u, 11u, 10u) : uvec3(10u, 11u, 11u),
+                              a ? uvec3(0u, 11u, 22u) : uvec3(0u, 10u, 21u), (c & 0x4000u) != 0u, (c & 0x8000u) != 0u);
+    }
+    uint r = (c & 0xFFFu) ^ 0xFFFu;
+    return vec4(fh1_componente(v, r & 7u, v.x), fh1_componente(v, (r >> 3u) & 7u, v.y),
+                fh1_componente(v, (r >> 6u) & 7u, v.z), fh1_componente(v, (r >> 9u) & 7u, v.w));
+}
+)";
+
+constexpr std::string_view kBloqueCompartido = "    uvec4 v[93];\n} g_UboShared;\n";
+
 }  // namespace
 
-std::string RemapearEntradas(std::string_view glsl, std::span<const EntradaVs> entradas, std::string* error) {
+uint32_t PalabraEntrada(const EntradaVs& e) {
+  return uint32_t(e.remapeo ^ kRemapeoIdentidad) | (uint32_t(e.empaquetado) << 12) | (uint32_t(e.con_signo) << 14) |
+         (uint32_t(e.normalizado && e.empaquetado != Empaquetado::kNinguno) << 15);
+}
+
+std::string RemapearEntradas(std::string_view glsl, std::string* error) {
+  std::string r(glsl);
+  std::string lecturas;  // the rebuilds, at the top of main()
+  for (uint32_t n = 0; n < 16; ++n) {
+    const std::string clave = "layout(location = " + std::to_string(n) + ") in vec4 ";
+    // Inputs only: an output at the same location reads "out".
+    const size_t inicio = r.find(clave);
+    const size_t fin_nombre = inicio == std::string::npos ? std::string::npos : r.find(';', inicio + clave.size());
+    if (fin_nombre == std::string::npos) {
+      continue;
+    }
+    const std::string nombre = r.substr(inicio + clave.size(), fin_nombre - inicio - clave.size());
+    r.replace(inicio, fin_nombre + 1 - inicio, clave + nombre + "_fh1;\nvec4 " + nombre + ";");
+    lecturas += "    " + nombre + " = fh1_entrada(" + nombre + "_fh1, " + std::to_string(n) + "u);\n";
+  }
+  if (lecturas.empty()) {
+    return r;
+  }
+  // The table after the block's 93 registers, and its reader after the block it reads.
+  const size_t bloque = r.find(kBloqueCompartido);
+  constexpr std::string_view kMain = "void main()\n{\n";
+  const size_t main = r.find(kMain);
+  if (bloque == std::string::npos || main == std::string::npos || main < bloque) {
+    if (error) {
+      *error = "inputs but no g_UboShared of 93 registers or no main() after it";
+    }
+    return std::string(glsl);
+  }
+  r.insert(main + kMain.size(), lecturas);
+  r.replace(bloque, kBloqueCompartido.size(),
+            std::string("    uvec4 v[") + std::to_string(93 + kPalabrasTablaEntradas / 4) + "];\n} g_UboShared;\n\n" +
+                kDesempaquetar + "\n" + kTablaEntradas);
+  return r;
+}
+
+std::string RemapearEntradasFijas(std::string_view glsl, std::span<const EntradaVs> entradas, std::string* error) {
   std::string r(glsl);
   bool con_desempaquetar = false;
   for (size_t n = 0; n < entradas.size(); ++n) {
@@ -208,7 +274,6 @@ std::string RemapearEntradas(std::string_view glsl, std::span<const EntradaVs> e
       continue;
     }
     const std::string clave = "layout(location = " + std::to_string(n) + ") in vec4 ";
-    // Inputs only: an output at the same location reads "out".
     const size_t inicio = r.find(clave);
     const size_t fin_nombre = inicio == std::string::npos ? std::string::npos : r.find(';', inicio + clave.size());
     if (fin_nombre == std::string::npos) {

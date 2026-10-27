@@ -26,6 +26,8 @@
 #include <rex/graphics/graphics_system.h>
 #include <rex/graphics/pipeline/shader/shader.h>
 
+#include "fh1_hash_corto.h"
+
 namespace fh1::deko {
 class PaqueteGlsl;
 }
@@ -75,6 +77,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   bool IssueDraw(rex::graphics::xenos::PrimitiveType prim_type, uint32_t index_count,
                  IndexBufferInfo* index_buffer_info, bool major_mode_explicit) override;
   bool IssueCopy() override;
+  void ExecuteIndirectBuffer(uint32_t ptr, uint32_t length) override;
 
   // The game's gamma ramp (the base class keeps the 256-entry table from the DC_LUT registers): handed to the
   // renderer, which applies it in its output pass as the Xbox 360's display does, at the next swap.
@@ -106,6 +109,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     ShaderDk* shader = nullptr;
   };
   std::unordered_map<uint64_t, UltimoCargado> ultimos_cargados_;
+  fh1::nativo::CacheDirecta<uint64_t, UltimoCargado> cache_cargados_;  // in front of it (fh1_hash_corto.h)
 
   uint64_t generacion_vs_ = 1, generacion_constantes_vs_ = 1, generacion_constantes_ps_ = 1;
   uint64_t generacion_fetch_ = 1, generacion_encuadre_ = 1;
@@ -115,7 +119,54 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   struct Cuentas {
     uint64_t dibujos = 0, copias = 0, mosaicos_saltados = 0, sin_vs = 0, sin_ps = 0, sin_destinos = 0;
     uint64_t shaders = 0, shaders_sin_identificar = 0, swaps = 0;
+    // fh1_saltar_buffers_mosaico: later-tile buffers replaced by their effect, captured, and refused.
+    uint64_t buffers_saltados = 0, palabras_saltadas = 0, buffers_capturados = 0, buffers_rechazados = 0;
+    uint64_t rechazos_paquete = 0, rechazos_registro = 0, rechazos_dibujo = 0, rechazos_cambiado = 0, rechazos_bins = 0;
   } cuentas_;
+
+  // A later tile's indirect buffer replaced by its effect (fh1_saltar_buffers_mosaico). Untiled, a later tile draws
+  // nothing (IssueDraw drops its draws), yet its buffers were decoded in full: about half the ring thread's packets,
+  // register writes and shader loads (console frame dumps). A buffer that only sets registers, constants and shaders
+  // and draws is captured once in a later tile: the registers it writes with their values at its end, the shaders it
+  // left bound, its nested buffers and the guest memory its constant and shader loads read. Run again in a later tile
+  // with the same entry predication state and the same bytes everywhere (one hash), it writes those values and binds
+  // those shaders instead: the state after it is the one decoding it gives, since its writes are absolute and its draws
+  // are dropped. A buffer with a resolve, a kept draw, an event, a wait, a memory write or a register below 0x2000
+  // (scratch, coherency, gamma) is never replaced.
+  struct BufferMosaico {
+    bool valido = false;
+    bool predicado = false;  // has predicated packets: valid only with the bins of its capture
+    bool cambia_bins = false;  // sets the bins itself: its end bins are restored
+    uint32_t rechazos = 0;  // captures refused: from 4 on it is only decoded
+    uint64_t huella = 0;
+    uint64_t bin_select = 0, bin_mask = 0;
+    std::vector<std::pair<uint32_t, uint32_t>> anidados;  // (address, dwords), in call order
+    std::vector<std::pair<uint32_t, uint32_t>> fuentes;   // (physical address, bytes) of LOAD_ALU_CONSTANT and IM_LOAD
+    std::vector<uint32_t> tramos;  // runs: first register, count, then the values in guest byte order
+    rex::graphics::Shader* vs = nullptr;
+    rex::graphics::Shader* ps = nullptr;
+    bool carga_vs = false, carga_ps = false;
+    uint64_t salida_bin_select = 0, salida_bin_mask = 0;
+  };
+  struct CapturaMosaico {
+    bool limpia = true;
+    bool predicado = false, cambia_bins = false;
+    uint32_t generacion = 0;
+    std::vector<uint32_t> generaciones;  // per register: the capture that wrote it last
+    std::vector<uint32_t> escritos;
+    std::vector<std::pair<uint32_t, uint32_t>> anidados, fuentes;
+    bool carga_vs = false, carga_ps = false;
+  };
+  // Whether the buffer's packets are all of the kinds a replacement covers; notes its loads' sources.
+  bool EscanearBufferMosaico(uint32_t ptr, uint32_t length);
+  uint64_t HuellaBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b) const;
+  void MarcarEscritos(uint32_t primero, uint32_t cuantos) {
+    if (capturando_) MarcarEscritosCaptura(primero, cuantos);
+  }
+  void MarcarEscritosCaptura(uint32_t primero, uint32_t cuantos);
+  std::unordered_map<uint64_t, BufferMosaico> buffers_mosaico_;
+  CapturaMosaico captura_;
+  bool capturando_ = false;
   uint64_t informe_swaps_ = 0;
   // Builds the renderer's 256-entry ramp from the PWL ramp or the table and sends it.
   void EnviarRampa(bool pwl);
@@ -146,7 +197,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   bool palabra_iniciada_ = false;
   uint32_t cambios_palabra_ = 0;
   std::atomic<const char*> fase_{"setup"};
-  std::atomic<uint64_t> fase_desde_ns_{0};
+  std::atomic<uint64_t> fase_desde_ticks_{0};
   bool trazando_ = false;
   uint32_t copias_trazadas_ = 0;
   std::map<uint64_t, uint32_t> dibujos_trazados_;

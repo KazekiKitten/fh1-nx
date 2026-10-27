@@ -3,6 +3,7 @@
 #include "fh1_dk_graphics.h"
 
 #include <algorithm>
+#include <bit>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -48,6 +49,11 @@ REXCVAR_DEFINE_BOOL(fh1_registros_rapidos, true, "FH1",
 REXCVAR_DEFINE_BOOL(fh1_cargas_por_bytes, true, "FH1",
                     "Reuse a shader reloaded from the same address when its bytes are the same, instead of hashing it "
                     "again (LoadShader). false: hash every load, as before (for an A/B)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_saltar_buffers_mosaico, true, "FH1",
+                    "Untiled predicated tiling: a later tile's indirect buffer that only sets state and draws, and "
+                    "whose bytes and loaded memory repeat a capture, is replaced by the registers and shaders it "
+                    "leaves instead of decoded (its draws are dropped anyway)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_capture_trace, true, "FH1",
                     "With fh1_capture_every: log every resolve and the draws per tile pass of the frame before each "
@@ -180,7 +186,8 @@ void Deko3dCommandProcessor::VigilarPalabra(const char* tras, uint32_t detalle) 
 
 void Deko3dCommandProcessor::Fase(const char* fase) {
   fase_.store(fase, std::memory_order_relaxed);
-  fase_desde_ns_.store(AhoraNs(), std::memory_order_relaxed);
+  // The system tick (a register read): steady_clock::now was 1.1 % of the ring thread at a few calls a draw.
+  fase_desde_ticks_.store(armGetSystemTick(), std::memory_order_relaxed);
 }
 
 void Deko3dCommandProcessor::Vigilar() {
@@ -201,12 +208,12 @@ void Deko3dCommandProcessor::Vigilar() {
                    double(ahora - ultimo) / 1e9, (unsigned long long)swaps_atomicos_.load(),
                    (unsigned long long)dibujos_atomicos_.load(), (unsigned long long)copias_atomicas_.load());
       std::fprintf(f, "command processor: in %s for %.1f s; ring read %u, write %u\n", fase_.load(),
-                   double(ahora - fase_desde_ns_.load()) / 1e9, read_ptr_index_, write_ptr_index_.load());
+                   double(armTicksToNs(armGetSystemTick() - fase_desde_ticks_.load())) / 1e9, read_ptr_index_, write_ptr_index_.load());
       std::fclose(f);
     }
     REXLOG_ERROR("[fh1-dk] watchdog: no swap for {:.1f} s; command processor in {} for {:.1f} s, ring read {} write {}; "
                  "renderer hang report follows",
-                 double(ahora - ultimo) / 1e9, fase_.load(), double(ahora - fase_desde_ns_.load()) / 1e9,
+                 double(ahora - ultimo) / 1e9, fase_.load(), double(armTicksToNs(armGetSystemTick() - fase_desde_ticks_.load())) / 1e9,
                  read_ptr_index_, write_ptr_index_.load());
     if (destinos_) {
       destinos_->InformeDeCuelgue();
@@ -257,6 +264,7 @@ void Deko3dCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
   if (index < gr::RegisterFile::kRegisterCount && register_file_->values[index] != value) {
     Tocar(index, index);
   }
+  MarcarEscritos(index, 1);
   CommandProcessor::WriteRegister(index, value);
 }
 
@@ -265,6 +273,7 @@ void Deko3dCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
     return;
   }
   Tocar(start_index, start_index + num_registers - 1);
+  MarcarEscritos(start_index, num_registers);
   // A run of shader constants (ALU, fetch, boolean and loop: SET_CONSTANT and LOAD_ALU_CONSTANT, thousands a frame)
   // is stored in one swap-copy. The base class writes such runs one register at a time through the virtual
   // WriteRegister (for backends that track constants by register; Tocar above covers the run here), and for a
@@ -307,11 +316,26 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   if (vertices) {
     ++generacion_vs_;  // every VS load: D3D patches the microcode (fh1_nativo_peticion.h)
   }
+  if (capturando_) {
+    (vertices ? captura_.carga_vs : captura_.carga_ps) = true;
+  }
   // The same program reloaded from the same address (most of the ~3,900 loads a frame): its bytes compared with the
   // ones that address held last time instead of hashed (XXH3 over ~0.7 KB a load was a few ms a frame at 1 GHz).
   // Any byte that differs (D3D's patches of a vertex shader's fetches) takes the hash below.
   const uint64_t direccion = (uint64_t(guest_address) << 32) | (uint64_t(dword_count) << 1) | (vertices ? 1 : 0);
-  UltimoCargado& ultimo = ultimos_cargados_[direccion];
+  // Inline loads (IM_LOAD_IMMEDIATE) are keyed by where they sit in the ring, which moves: the map is emptied when it
+  // grows past 4,096 addresses (each holds a copy of its microcode).
+  if (ultimos_cargados_.size() > 4096) {
+    ultimos_cargados_.clear();
+    cache_cargados_.Vaciar();
+  }
+  const uint64_t hash_direccion = decltype(cache_cargados_)::HashDe(direccion);
+  UltimoCargado* encontrado = cache_cargados_.Buscar(direccion, hash_direccion);
+  if (!encontrado) {
+    encontrado = &ultimos_cargados_[direccion];
+    cache_cargados_.Poner(direccion, hash_direccion, encontrado);
+  }
+  UltimoCargado& ultimo = *encontrado;
   static const bool por_bytes = REXCVAR_GET(fh1_cargas_por_bytes);
   if (por_bytes && ultimo.shader && ultimo.crudo.size() == dword_count &&
       std::memcmp(ultimo.crudo.data(), host_address, size_t(dword_count) * 4) == 0) {
@@ -337,6 +361,214 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   return it->second.get();
 }
 
+// ---- Later-tile buffers replaced by their effect (fh1_saltar_buffers_mosaico, fh1_dk_graphics.h)
+
+void Deko3dCommandProcessor::MarcarEscritosCaptura(uint32_t primero, uint32_t cuantos) {
+  if (primero < 0x2000 || uint64_t(primero) + cuantos > gr::RegisterFile::kRegisterCount) {
+    if (captura_.limpia) ++cuentas_.rechazos_registro;
+    captura_.limpia = false;  // side-effect registers, or past the register file
+    return;
+  }
+  uint32_t* generaciones = captura_.generaciones.data();
+  for (uint32_t i = primero; i < primero + cuantos; ++i) {
+    if (generaciones[i] != captura_.generacion) {
+      generaciones[i] = captura_.generacion;
+      captura_.escritos.push_back(i);
+    }
+  }
+}
+
+bool Deko3dCommandProcessor::EscanearBufferMosaico(uint32_t ptr, uint32_t length) {
+  const uint32_t* p = memory_->TranslatePhysical<const uint32_t*>(ptr);
+  uint32_t i = 0;
+  while (i < length) {
+    const uint32_t paquete = rex::byte_swap(p[i]);
+    const uint32_t tipo = paquete >> 30;
+    if (paquete == 0 || tipo == 2) {
+      ++i;
+      continue;
+    }
+    if (tipo == 1) {
+      i += 3;
+      continue;
+    }
+    const uint32_t n = ((paquete >> 16) & 0x3FFF) + 1;
+    if (tipo == 3) {
+      if (paquete & 1) {
+        captura_.predicado = true;  // its effect depends on the bins it is entered with
+      }
+      const uint32_t* cuerpo = p + i + 1;
+      switch ((paquete >> 8) & 0x7F) {
+        case gr::xenos::PM4_NOP:
+        case gr::xenos::PM4_INDIRECT_BUFFER:      // decoded through this override: noted and scanned there
+        case gr::xenos::PM4_INDIRECT_BUFFER_PFD:
+        case gr::xenos::PM4_DRAW_INDX:            // dropped in a later tile, or the capture is refused
+        case gr::xenos::PM4_DRAW_INDX_2:
+        case gr::xenos::PM4_SET_CONSTANT:
+        case gr::xenos::PM4_SET_CONSTANT2:
+        case gr::xenos::PM4_SET_SHADER_CONSTANTS:
+          break;
+        case gr::xenos::PM4_SET_BIN_MASK:
+        case gr::xenos::PM4_SET_BIN_MASK_LO:
+        case gr::xenos::PM4_SET_BIN_MASK_HI:
+        case gr::xenos::PM4_SET_BIN_SELECT:
+        case gr::xenos::PM4_SET_BIN_SELECT_LO:
+        case gr::xenos::PM4_SET_BIN_SELECT_HI:
+          captura_.cambia_bins = true;  // its end bins are its own: restored with the rest
+          break;
+        case gr::xenos::PM4_LOAD_ALU_CONSTANT:
+          if (n < 3 || i + 3 >= length) return false;
+          captura_.fuentes.emplace_back(rex::byte_swap(cuerpo[0]) & 0x3FFFFFFF,
+                                        (rex::byte_swap(cuerpo[2]) & 0xFFF) * 4);
+          break;
+        case gr::xenos::PM4_IM_LOAD: {
+          if (n < 2 || i + 2 >= length) return false;
+          const uint32_t tipo_direccion = rex::byte_swap(cuerpo[0]);
+          (tipo_direccion & 3) == 0 ? captura_.carga_vs = true : captura_.carga_ps = true;
+          captura_.fuentes.emplace_back(tipo_direccion & ~3u, (rex::byte_swap(cuerpo[1]) & 0xFFFF) * 4);
+          break;
+        }
+        case gr::xenos::PM4_IM_LOAD_IMMEDIATE:  // the microcode is in the buffer's own bytes
+          if (n < 1 || i + 1 >= length) return false;
+          (rex::byte_swap(cuerpo[0]) & 3) == 0 ? captura_.carga_vs = true : captura_.carga_ps = true;
+          break;
+        default:
+          ++cuentas_.rechazos_paquete;
+          return false;  // events, waits, memory writes, interrupts, swaps, queries
+      }
+    }
+    i += 1 + n;
+  }
+  return true;
+}
+
+uint64_t Deko3dCommandProcessor::HuellaBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b) const {
+  uint64_t h = XXH3_64bits(memory_->TranslatePhysical(ptr), size_t(length) * 4);
+  for (const auto& [direccion, palabras] : b.anidados) {
+    h = XXH3_64bits_withSeed(memory_->TranslatePhysical(direccion), size_t(palabras) * 4, h);
+  }
+  for (const auto& [direccion, bytes] : b.fuentes) {
+    h = XXH3_64bits_withSeed(memory_->TranslatePhysical(direccion), bytes, h);
+  }
+  return h;
+}
+
+void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length) {
+  if (capturando_) {  // a nested buffer of the one being captured
+    captura_.anidados.emplace_back(ptr, length);
+    if (!EscanearBufferMosaico(ptr, length)) {
+      captura_.limpia = false;
+    }
+    CommandProcessor::ExecuteIndirectBuffer(ptr, length);
+    return;
+  }
+  static const bool activo = REXCVAR_GET(fh1_saltar_buffers_mosaico);
+  if (!activo || !untile_tiling_ || REXCVAR_GET(fh1_untile_height) <= 0 || volcado_ || PaseDeMosaico() <= 0) {
+    CommandProcessor::ExecuteIndirectBuffer(ptr, length);
+    return;
+  }
+  // By address and size: the later tiles of a pass run the same buffers. One with predicated packets runs by the bins
+  // it is entered with (PredicatedOut), so its capture serves only the same bins (checked below).
+  const uint64_t clave = ((uint64_t(ptr) << 32) | length) ^ (uint64_t(untile_select_all_) << 63);
+  if (buffers_mosaico_.size() > 8192) {
+    buffers_mosaico_.clear();
+  }
+  BufferMosaico& b = buffers_mosaico_[clave];
+  if (b.rechazos >= 4) {  // never replaceable so far: decoded without the capture's cost
+    CommandProcessor::ExecuteIndirectBuffer(ptr, length);
+    return;
+  }
+  bool repetido = false;
+  if (b.valido && (!b.predicado || (b.bin_select == bin_select_ && b.bin_mask == bin_mask_))) {
+    repetido = HuellaBufferMosaico(ptr, length, b) == b.huella;
+    if (!repetido) ++cuentas_.rechazos_cambiado;
+  } else if (b.valido) {
+    ++cuentas_.rechazos_bins;
+  }
+  if (repetido) {
+    const uint32_t* t = b.tramos.data();
+    const uint32_t* fin = t + b.tramos.size();
+    while (t < fin) {
+      const uint32_t primero = t[0], cuantos = t[1];
+      WriteRegistersFromMem(primero, const_cast<uint32_t*>(t + 2), cuantos);
+      t += 2 + cuantos;
+    }
+    if (b.carga_vs) {
+      ++generacion_vs_;
+      active_vertex_shader_ = b.vs;
+    }
+    if (b.carga_ps) {
+      active_pixel_shader_ = b.ps;
+    }
+    if (b.cambia_bins) {
+      bin_select_ = b.salida_bin_select;
+      bin_mask_ = b.salida_bin_mask;
+    }
+    ++cuentas_.buffers_saltados;
+    cuentas_.palabras_saltadas += length;
+    for (const auto& [direccion, palabras] : b.anidados) {
+      cuentas_.palabras_saltadas += palabras;
+    }
+    return;
+  }
+  // Decode it, capturing its effect.
+  const uint64_t entrada_select = bin_select_, entrada_mask = bin_mask_;
+  CapturaMosaico& c = captura_;
+  if (c.generaciones.empty()) {
+    c.generaciones.resize(gr::RegisterFile::kRegisterCount);
+  }
+  if (!++c.generacion) {
+    std::fill(c.generaciones.begin(), c.generaciones.end(), 0);
+    c.generacion = 1;
+  }
+  c.escritos.clear();
+  c.anidados.clear();
+  c.fuentes.clear();
+  c.carga_vs = c.carga_ps = false;
+  c.predicado = c.cambia_bins = false;
+  c.limpia = true;
+  c.limpia = EscanearBufferMosaico(ptr, length);
+  capturando_ = true;
+  CommandProcessor::ExecuteIndirectBuffer(ptr, length);
+  capturando_ = false;
+  b.valido = false;
+  if (!c.limpia) {
+    ++cuentas_.buffers_rechazados;
+    ++b.rechazos;
+    return;
+  }
+  b.predicado = c.predicado;
+  b.cambia_bins = c.cambia_bins;
+  b.bin_select = entrada_select;
+  b.bin_mask = entrada_mask;
+  b.anidados = c.anidados;
+  b.fuentes = c.fuentes;
+  b.carga_vs = c.carga_vs;
+  b.carga_ps = c.carga_ps;
+  b.vs = active_vertex_shader_;
+  b.ps = active_pixel_shader_;
+  b.salida_bin_select = bin_select_;
+  b.salida_bin_mask = bin_mask_;
+  // The written registers as runs of their end values, in guest byte order (WriteRegistersFromMem's input).
+  std::sort(c.escritos.begin(), c.escritos.end());
+  b.tramos.clear();
+  for (size_t k = 0; k < c.escritos.size();) {
+    size_t f = k + 1;
+    while (f < c.escritos.size() && c.escritos[f] == c.escritos[f - 1] + 1) {
+      ++f;
+    }
+    b.tramos.push_back(c.escritos[k]);
+    b.tramos.push_back(uint32_t(f - k));
+    for (size_t j = k; j < f; ++j) {
+      b.tramos.push_back(rex::byte_swap(register_file_->values[c.escritos[j]]));
+    }
+    k = f;
+  }
+  b.huella = HuellaBufferMosaico(ptr, length, b);
+  b.valido = true;
+  ++cuentas_.buffers_capturados;
+}
+
 // ---- Draws, resolves, swaps
 
 int32_t Deko3dCommandProcessor::PaseDeMosaico() const {
@@ -357,6 +589,8 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   (void)major_mode_explicit;
   const uint32_t* r = register_file_->values;
   if ((r[kRegModeControl] & 0x7) == 6) {  // copy mode: a resolve and/or a clear
+    if (capturando_ && captura_.limpia) ++cuentas_.rechazos_dibujo;
+    captura_.limpia = false;
     return IssueCopy();
   }
   VolcadoDeDibujo(index_buffer_info);
@@ -374,6 +608,8 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
       return true;
     }
   }
+  if (capturando_ && captura_.limpia) ++cuentas_.rechazos_dibujo;
+  captura_.limpia = false;  // a draw that is kept: its buffer is never replaced
   auto* vs = static_cast<ShaderDk*>(active_vertex_shader_);
   auto* ps = static_cast<ShaderDk*>(active_pixel_shader_);
   const bool solo_profundidad = (r[kRegModeControl] & 0x7) == 5;  // the Xenos runs no pixel shader
@@ -752,6 +988,13 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
                 "PS, {} without renderer; {} shaders loaded, {} not in the library",
                 cuentas_.swaps, cuentas_.dibujos, cuentas_.copias, cuentas_.mosaicos_saltados, cuentas_.sin_vs,
                 cuentas_.sin_ps, cuentas_.sin_destinos, cuentas_.shaders, cuentas_.shaders_sin_identificar);
+    REXLOG_INFO("[fh1-dk] later-tile buffers: {} replaced by their effect ({} dwords not decoded), {} captured, {} "
+                "captures refused (packets {}, registers {}, draws or resolves kept {}), {} changed since their "
+                "capture, {} entered with other bins; {} known",
+                cuentas_.buffers_saltados, cuentas_.palabras_saltadas, cuentas_.buffers_capturados,
+                cuentas_.buffers_rechazados, cuentas_.rechazos_paquete, cuentas_.rechazos_registro,
+                cuentas_.rechazos_dibujo, cuentas_.rechazos_cambiado, cuentas_.rechazos_bins,
+                buffers_mosaico_.size());
     if (destinos_) {
       // The renderer's rejections by cause (RenderDk::Rechazar numbers), most frequent first.
       std::string causas;

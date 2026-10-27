@@ -1141,3 +1141,167 @@ and guard code and its codegen's shape; FH1's codegen already has the per-functi
 (Pinyon Shift's NN-5.1, -28 % instructions on its 19 functions). Plan: function ordering (staged), LTO, PGO, then
 `register_locals_functions` batches from the console profiles, judged profile by profile; a localized-copy port later
 if that runs out.
+
+**Hot functions specialised, round 1 (2026-10-27).** The hotorder build's console profile at stock clocks (free roam,
+12-14 FPS, the three cores at 310 %): FMOD's mixer thread (sub_82FB4AF8) takes about 42 ms of CPU a frame, half a
+core: the SFX reverb sub_8300D580 alone 19 % of it (a per-sample scalar loop over delay lines, about 600 PPC
+instructions a sample; mapped with a `-g1` rebuild of its unit, byte-identical to the ELF), the DSP graph mix, the
+matrix mix and the MPEG codec (radio and voice) most of the rest. The generated code keeps every PPC register in
+`ctx` and stores it back around each guest access. `config/rexglue/analysis/fh1-nx-hot.toml` lists the 55 hottest
+functions not yet specialised (pc self time over all game threads, 10 samples or more) for `register_locals_functions`,
+`fixed_fp_mode_functions` and `single_precision_functions` (Pinyon Shift's NN-5.1). `tools/compare_functions.py`
+compares them between two ELFs: FPCR writes fall to one per call everywhere, memory accesses fall in most, but many
+bodies grow (GCC unrolls more once values live in registers), so static size does not decide; the next console
+profile does, function by function (samples per frame against the hotorder profile). Same build: the geometry
+cache's 64-byte line hash is CRC32 + CRC32C side by side instead of XXH3 (XXH3 was 11.7 % of the ring thread; about
+50,000 lines a frame). ELF: `.local/elf/fh1nx-hotlocals1.elf`. Self-loops unchanged. Next: `FH1_LTO` (out/nx-lto).
+**LTO build (2026-10-27).** `FH1_LTO=ON` in `out/nx-lto` (the same sources as hotlocals1, plus `-flto
+-fno-fat-lto-objects` on fh1nx_recomp and the app, `-flto=2 -flto-partition=balanced` at the link,
+`XXH_FORCE_MEMORY_ACCESS=0`): about 45 minutes from clean on 6 jobs, fits in 16 GB. NRO 132.3 MB (121.3 without);
+hot ordering kept (sub_8300D580 at 0xa460). Self-loops: 24 against 23, the extra one the guest's own `b .` after a
+call that does not return (sub_82C04248's), inlined into sub_82C3F7D8. ELF: `.local/elf/fh1nx-hotlocals1-lto.elf`.
+
+**Console: the LTO build (2026-10-27).** The player ran B (hotlocals1 + LTO): no audio or picture problems, frame rate
+felt the same; no profile came back. The last profile (hotorder): GPU 36.5-38 ms a frame with 30-42 ms of it idle
+between works, so the CPU sets the pace; GPU copies 17-26 ms of it (about 92 copies a frame) for later. FMOD already
+mixes in stereo (Pinyon Shift's fmod.init_stereo ran, result 0) with its native ParamEQ; the mix rate is 48 kHz at
+SystemI+1188 (the constructor sub_82F90A00 stores it; no setter in the image), and the native output refuses other
+rates, so a lower mix rate would need a resampler there: not done.
+
+**Later-tile buffers replaced by their effect (2026-10-27, `fh1_saltar_buffers_mosaico`, on).** Pinyon Shift's
+`gpu_replay_floor_probe` measured the idea on the Odin (decoder 9.26 -> 7.50 ms) but replays buffers whose draws are
+kept, so its image is wrong, and it does not hash the memory LOAD_ALU_CONSTANT and IM_LOAD read. FH1-nx's version
+(`Deko3dCommandProcessor::ExecuteIndirectBuffer`) acts only where the untiled path drops every draw anyway, a later
+tile: a buffer whose packets are all state, constants, shader loads, bins, nested buffers and dropped draws is
+captured once (registers written, as end values; shaders bound; bins; nested buffers; the memory its loads read) and,
+met again with the same entry bins and the same bytes everywhere (XXH3), applied in one step. A resolve, a kept draw,
+any other packet or a register below 0x2000 refuses the capture (4 refusals: that buffer is only decoded). The log's
+`[fh1-dk] later-tile buffers:` line every 600 swaps counts replaced buffers and the dwords not decoded. Same build:
+the watchdog's phase stamp reads the system tick instead of steady_clock::now (1.1 % of the ring thread).
+ELF: `.local/elf/fh1nx-tileskip-lto.elf` (out/nx-lto/fh1nx-lto.nro).
+
+**Ring thread round 3, and PGO set up (2026-10-27).** `src/renderer/fh1_hash_corto.h`: `HuellaCorta` (CRC32C + CRC32
+side by side, splitmix-finalised) replaces XXH3 for the short in-memory keys (a draw's vertex-input key, the inputs'
+remap key, a shader variant, a texture's fetch words; none is saved: the variant recipes in fh1_variants.txt carry the
+constants, not the key), and `CacheDirecta`, a 512-slot direct-mapped pointer cache, sits in front of the hottest
+`std::unordered_map` lookups (prime modulo and node chase, about 7 % of the ring thread): info_shaders_, cargados_,
+the vertex-input entries, texturas_ and vistas_ (both forget a key on erase, texturas_ empties on eviction) and the
+command processor's ultimos_cargados_, which is now emptied past 4,096 addresses (inline loads are keyed by their
+ring position and grew without bound). PGO is sa2-nx's scheme (docs/building.md, section 4): `FH1_PGO=generate`
+(out/nx-pgo-gen, no LTO: 332 objects in gcov_info, .bss +14.6 MB, NRO 157.4 MB) streams the counts through
+`app/src/fh1_pgo.cpp` to pgo/fh1_pgo_<N>.stream next to the NRO; `tools/pgo_merge.sh` (gcov-tool merge-stream and
+`tools/pgo_summary.py`) makes pgo/*.gcda; `FH1_PGO=use` in out/nx-lto. ELF: `.local/elf/fh1nx-pgo-gen.elf`.
+
+**The PGO session's log, and every vertex shader on the PC (2026-10-27).** The instrumented session
+(logs/fh1nx_001.log, pgo/fh1_pgo_1.stream, merged into pgo/: 332 .gcda) confirms the CPU sets the pace: the GPU idle
+30-50 ms a frame between works, the ring never waiting for it. Points for later: clears measured at 26-37 ms of GPU a
+frame (maybe timed across the idle gaps), the later-tile buffers 0 replaced all session (675 captured; the build
+after it logs why: refusals by cause, changed, other bins), AMB_Red_Rock.fsb not found (0xc000000f), 177 XMA
+"cannot resolve logical packet", the step gate's 9-14 timeouts an interval. fh1_variants.txt of that run: 191
+variants, all vertex shaders, 11 not in the PC's cache; each one is a shader with the declaration the game drew it
+with (the patched fetches' swizzle, 4 a packed 10_11_11 normal or tangent), which the PC cannot enumerate.
+So the inputs are now rebuilt from a table (nfsmw-nx's g_InputRemap): `RemapearEntradas(glsl)` rewrites every vec4
+input at locations 0-15 as `fh1_entrada(NAME_fh1, n)`, reading a 16-bit code per input (`PalabraEntrada`: remap XOR
+identity, packed format, sign, fraction; 0 the identity) from words 372-379, after SharedConstants (g_UboShared
+lengthened from 93 to 95 registers; kUboBytesCompartidas 1520, still one 1536-byte block). The draw's
+EntradaVerticesDk carries the table (tabla_entradas, replacing clave_entradas) and copies it into the shared words;
+packed elements are bound as one 32-bit float whose bits the shader decodes. One text per vertex shader for any
+declaration: dksh_precompile applies it to all of them (and ignores the remap part of older lists), 9,728 variants
+compile (1,828 VS, 2,039 PS; 440 s on 4 jobs, 39.5 MB), and the console's list adds none. Installed as
+out/switch/dksh/shadercache_dksh.bin (the old one .prev); the console's own cache/fh1_dksh.bin VS entries no longer
+match any text (dead weight). fh1_entradas_test updated, not run. The installer's wasm build of dksh_precompile
+needs rebuilding to match. To check on the console: the picture (normals and tangents of packed meshes above all),
+and that fh1_variants.txt gets no new V lines.
+
+**PGO session and the first LTO+PGO build (2026-10-27).** One instrumented session (fh1_pgo_1.stream, 9.4 MB) merged
+into 332 .gcda files (`pgo/`); `out/nx-lto` with `FH1_PGO=use` built (NRO 143.7 MB, 22 self-loops, ELF
+`.local/elf/fh1nx-pgo-lto.elf`, staged as out/nx-lto/fh1nx-lto-pgo.nro). The instrumented run's log showed two
+problems, fixed in this build (their functions keep no profile):
+- **The GPU was never raised.** FH1-nx never called nfsmw-nx's `AplicarAjustesGraficos`, and its SDK calls had the
+  old Spanish names (RexSwitchApmPedirGpuMhz ...; the SDK has RexSwitchApmRequestGpuMhz, RexSwitchApmApply,
+  RexSwitchSaltyNxEnable, RexSwitchClocksReverseEnable, RexSwitchPerfIntervalSwap), so they were not even linked.
+  Every profile so far ran at GPU 307.2 MHz except the hotorder one (460.8 with memory 1600: set by something
+  outside the game). `fh1::ajustes::PedirPerfilGpu()` (from OnPostInitLogging) now asks for fh1_switch_gpu_mhz
+  (460 by default; documented in fh1_switch.toml); the [apm] details still go to stderr only.
+- **The later-tile skip never fired** (0 replaced, 675 captured, 128,816 refused or changed): its key held the entry
+  bins, which differ in every tile, so tile 2 never met tile 1's capture. The key is now the buffer's address and
+  size; a buffer with predicated packets still needs the same bins, and the end bins are restored only when the
+  buffer sets them itself. The log line now gives the refusals by reason (packets, registers, kept draws or
+  resolves), changed buffers and bins mismatches.
+The instrumented run itself (an instrumented NRO at 307.2 MHz): 5-9 FPS, 2,000-2,900 draws a frame, GPU 54-65 ms with
+30-57 ms idle; empty copy rectangles (cause 6) about 60 a second.
+
+**First hand-written native: FMOD's SFX reverb, sub_8300D580 (2026-10-27).** The top function of the hotorder
+profile (19 % of FMOD's mixer thread, about 8 ms of CPU a frame). Decoded from its listing: an 8-line FDN reverb
+(input offset against denormals, the mono downmix sub_8300C100, latched delay lengths and parameters ramped over the
+block, two one-pole low passes and a biquad, the pre-delay line, two allpasses, an 8-tap line, 8 filtered delay
+lines, a VMX 4x4 rotation pair, per-channel output with a dry mix). `app/src/fh1_reverb_nativo.h` (the kernel, header
+only) keeps S's per-frame fields and the [S+500]/[S+504] arrays in locals for the block; the buffers stay in guest
+memory in the copy's order. Bit-exact by construction: each fmadds/fnmsubs uses the generated code's own form (float
+fma or double fma rounded to float, which differ about once in 2^29), the vmaddfp go through simde as there, the
+constant at 0x8227EBA8 is the generated code's folded value, FPCR.FZ off (fixed FP mode, required), the file built
+with -ffp-contract=off. It declines (the copy runs) on an overlap of the cached ranges with any buffer, a misaligned
+vector array or 6/8-channel input, more than 8 lines, or a range across 0xE0000000.
+`app/src/fh1_reverb_nativo.cpp`: the strong sub_8300D580 (route_host_overrides.py routes its caller sub_82FBE8xx),
+`fh1_nativo_reverb` (0 copy, 1 native by default, 2 check: copy then native on the same memory, every region compared,
+the copy's result kept, "[reverb]" lines; a summary every 2000 calls).
+`tools/reverb_test/run.sh`: a host test that extracts the two generated functions from generated/default, builds them
+with the pch next to the kernel (g++ on the PC, stubs for the runtime's logger and census) and compares both on random
+states (lengths, changed latches, 0-8 lines, 0-12 channels, masks, dry on/off, in-place output, biquad on/off; half
+with decaying coefficients): 20,000 cases, 4.1 M frames, 97 % of output samples finite, 0 differences (two NaNs
+count as equal: their sign follows operand order). Mutations (an unfused low pass, an off-by-one in the channel loop,
+a dropped allpass write-back) fail within the first cases. Host time a frame: copy 443 ns, native 136 ns (x3.3).
+Built into out/nx-lto (LTO + the existing PGO profile: the routed caller in recomp.40 and the new file have none).
+To check on the console: one session with fh1_nativo_reverb = 2 (no "[reverb] check" lines; the summary's counts),
+then the profile of a normal run (sub_8300D580's samples on the mixer thread).
+
+**Hand-written natives, round 2: FMOD's mixing kernels (2026-10-27).** The rest of the hotorder profile's candidates,
+judged by optimising-functions.md's rule (a cost a rewrite removes). Written (`app/src/fh1_mezcla_nativo.h`, hooks
+in `fh1_mezcla_nativo.cpp`, setting `fh1_nativo_mezcla` 0/1/2 like the reverb's; shared helpers and the check mode in
+`fh1_nativo_comun.h`):
+- sub_82F496F8 (8.8 % of the mixer thread): a two-path IIR in blocks of 4 samples. The copy splats 8 scalars a block
+  through its stack (32 volatile stores, 8 vector loads) and reloads 12 coefficient vectors; the native splats in
+  registers and keeps the coefficients in NEON registers (declines if out/out2 could overwrite them).
+- sub_83000278 / sub_83000350 (2.7 % each): mono-to-stereo and stereo-to-stereo gain mixes (VMX by 8 frames, then
+  a double-fma tail with the caller's double gains).
+- sub_82FCD580 (4.4 %): FMOD's biquad, mono / stereo / channel-by-channel loops, each with its own term order (five
+  orders, the stereo rest differing between its channels), a shared anti-denormal offset at 0x832C1008. The 6- and
+  8-channel loops with every channel on (unused by the stereo mixer) run the copy.
+Guest accesses resolve the 0xE0000000 view's offset once a call when every range is on one side (`ConMemoria`);
+lvx/stvx are one ld1/st1 and rev32 on arm64 (the first version's memcpy+bswap became scalar code with a stack round
+trip: checked in the arm64 disassembly). Host tests (`tools/reverb_test/run.sh`, now two programs): 20,000 rounds,
+0 differences in all five functions; host time a unit, copy -> native: IIR 10.2 -> 3.0 ns a sample, mixes 1.7 ->
+1.2 ns a frame, biquad 26.8 -> 11.7 ns a frame. The test found one real decline gap (the biquad's output over S+36,
+the channel mask the copy re-reads per channel), fixed. arm64 size of the IIR: 183 instructions against 844.
+Left, with reasons: sub_82FB76C0 (10 %, FMOD's DSP graph walk: control flow and indirect calls, no compute loop);
+sub_8302A1B8 (6.3 %, MPEG synthesis: already one VMX loop, the copy's vector loads cost what NEON's do); sub_8301CC08
+(6.2 %, 2,900 instructions of bitstream decoding); the physics thread's sub_82D2F348 / sub_82D36DF8 / sub_82D2EC70 /
+sub_82D21DB0 / sub_82D2D730 (5-7 % each: straight-line wheel maths with virtual calls, no loops, already specialised);
+sub_82D2B168 (3 %, four 5-sample moving averages a call); the game thread's sub_82D123D0 (4 %, straight-line VMX
+geometry): not worth an exact rewrite; the next profile says whether any stands out more.
+Built into out/nx-lto with the reverb (LTO + the existing PGO profile): NRO 143.8 MB, staged as
+out/nx-lto/fh1nx-nativos.nro, ELF `.local/elf/fh1nx-nativos-lto.elf`, 22 self-loops as before. LTO keeps the five
+overrides as local symbols (sub_83000278 at 0x1ca4c0 against its copy __imp__sub_83000278 at 0xa107a0, and so on);
+route_host_overrides rewrote the callers in recomp.106, .153 and .170.
+
+**Vertex explosions on the console (2026-10-27, open).** Seen with fh1nx-nativos, with the reworked table build
+(fh1nx-tabla2: `fh1_dk_tabla_entradas`, true = the table, now read once at the top of main() with selects; false = the
+earlier per-layout variants, RemapearEntradasFijas, kept for this) in both settings, and with fh1nx-pgo-notable (no
+table). Not the cause: the table, the tile skip, the FMOD natives, the GPU request (each off), the PC shader cache
+(the new one holds the old one's 9,837 entries byte for byte). Logs: no shader or input errors, 0 geometry
+disagreements. Next: the console's own cache/ (renamed away), then fh1nx-0954-tileskip (09:54, before the ring
+thread round 3) against fh1nx-1102-pgogen (11:02, after it) to place the change.
+Placed: fh1nx-0954-tileskip and fh1nx-1102-pgogen draw right; every build from 12:45 on explodes (the LTO+PGO-use
+builds). Between them only the GPU request (ruled out at 0), the tile-skip key (ruled out off) and the PGO hooks, so
+the suspect is the PGO-use compile itself. Check: the same sources with LTO and no profile, out/nx-lto-nopgo.
+The player confirmed the LTO+PGO build in out/nx-lto as the cause. `out/nx-lto-nopgo` (the same sources, LTO, no
+profile, configured with -DFH1_PGO=): NRO 132.4 MB, ELF `.local/elf/fh1nx-nopgo-lto.elf`, staged as the SD folder's
+fh1nx.nro. PGO is shelved until it is narrowed to the part of the program it breaks (the profile on the recompiled
+game, the renderer or the app alone).
+
+**The installer ships the shader files (2026-10-27).** At the player's request the page now only reads the disc
+for game_root: the NRO and the three shader files (deko3d_glsl.bin, fh1_shaders.nfsspv, shadercache_dksh.bin) are
+published gzipped in its release/ and checked against the manifest; the in-browser chain (DXC, SPIRV-Cross, uam,
+zstd, Pyodide) is removed from the page. `tools/installer_release.py <nro>` stages an NRO with its shader files
+(docs/installer.md). Tested in Node with the page's package code (update mode, the four files byte-identical);
+the nopgo build is staged in the installer's release/, not committed or pushed.

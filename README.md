@@ -7,32 +7,116 @@ the GPU work is drawn straight through deko3d (no Vulkan or OpenGL in between).
 
 ## Status
 
-Work in progress. The game boots and you can drive, but there are still graphics bugs: lighting looks flat, bloom is
-off, shadows only show near the car, and the minimap/GPS line is white instead of green. Performance isn't at the
-target yet either. See docs/progress.md for the details.
-
-## Goals
-
-- deko3d rendering with no graphical glitches
-- Stable 30 FPS at 720p on stock clocks (CPU 1020 MHz, GPU 460 MHz, RAM 1331 MHz)
+Work in progress. The game boots, you can drive in free roam and race, with sound. Known problems: some graphics bugs
+(lighting can look flat, bloom is off, shadows only show near the car, the minimap/GPS line is white instead of green),
+and it doesn't reach 30 FPS yet: expect roughly 12-25 FPS at stock clocks depending on the area. See
+[docs/performance-history.md](docs/performance-history.md) for where the time goes and what's been done about it.
 
 ## What you need
 
-- Your own dump of the USA retail disc (serial MS-2505, title ID 4D5309C9)
-- A Switch that runs homebrew, launched through a title override or a forwarder (applet mode doesn't have enough
-  memory)
+- **Your own copy of the game:** the USA retail disc (serial MS-2505, title ID 4D5309C9), as an ISO or as its extracted
+  files. Other editions aren't supported.
+- **A Switch that runs homebrew** (Atmosphère).
+- **Launching through a title override or a forwarder.** Hold R while starting any game (title override), or use a
+  forwarder set to a 39-bit address space. Album/applet mode doesn't have enough memory.
+- About 7.5 GB free on the SD card.
 
-No game files, translated code or shaders are included here. You build it from your own disc.
+## Installing
+
+### The easy way: the installer page
+
+1. Open **https://kazekikitten.github.io/fh1-nx-installer/** on a computer (Chrome or Edge work best).
+2. Pick your ISO or your extracted game folder. It's read in your browser and never uploaded anywhere.
+3. It downloads the program and its shader files, checks them, and gives you `fh1-nx.zip` with your game files in it.
+4. Extract the zip into `sdmc:/switch/`.
+
+### By hand, from the release
+
+1. Download `fh1-nx-<version>.zip` from the [Releases](https://github.com/KazekiKitten/fh1-nx/releases) page and
+   extract it into `sdmc:/switch/`.
+2. Copy your game's files into `sdmc:/switch/fh1-nx/game_root/`: `default.xex`, `SpeechFacade_default.xex`,
+   `XMediaFacade_default.xex` and the `media` folder, as they are on the disc. From an ISO, any Xbox 360 ISO extractor
+   (for example extract-xiso) gives you those.
+
+Either way you should end up with:
+
+```text
+sdmc:/switch/fh1-nx/
+  fh1nx.nro
+  deko3d_glsl.bin         the game's shaders, translated for the Switch
+  fh1_shaders.nfsspv      how the renderer recognises them
+  shadercache_dksh.bin    the same shaders, already compiled for the Switch's GPU
+  game_root/              your game files
+```
+
+`fh1nx.toml` (the settings) gets written next to the NRO on the first start.
+
+### Updating
+
+Replace `fh1nx.nro` and the three shader files with the new release's (or tick "Update only" on the installer page,
+which skips the game files). They go together: an NRO only works right with the shader files of its own release.
+Your `fh1nx.toml` and `game_root` stay as they are.
+
+## Settings
+
+`fh1nx.toml` next to the NRO lists every setting with what it does. Remove the `#` in front of one to change it. The
+ones you're most likely to want:
+
+| Setting | What it does |
+|---|---|
+| `fh1_limite_fps` | the FPS cap: `"30"` (default), `"60"` or `"unlimited"` |
+| `fh1_switch_gpu_mhz` | the GPU in handheld mode: 460 (default, the console's official profile, not an overclock) or 0 for 307 MHz |
+| `fh1_antialiasing` | `"fxaa"` smooths jagged edges for a little GPU time |
+| `fh1_posproceso` | colour filters (film, sepia, noir, warm, cold, vivid, CRT, custom) |
+| `input_xbox_layout` | `true` maps the buttons by position like an Xbox pad instead of by letter |
+
+## Reporting a problem
+
+Turn on `log_to_file = true` in `fh1nx.toml` (it's on by default), reproduce the problem, and attach
+`sdmc:/switch/fh1-nx/logs/fh1nx_NNN.log` (the newest one) to the issue. For a picture problem, a screenshot helps. Say
+where in the game it happened and whether you changed any setting. [docs/console-testing.md](docs/console-testing.md)
+has more.
+
+## Performance
+
+The target is a stable 30 FPS at 720p at the Switch's stock clocks (CPU 1020 MHz, GPU 460.8 MHz, memory 1331.2 MHz),
+without overclocking. What's been done so far, in short (the details and numbers are in
+[docs/performance-history.md](docs/performance-history.md)):
+
+- **A native deko3d renderer** instead of GPU emulation: it reads the game's GPU command list and draws it directly.
+  One replayed race frame went from 53 to 29-31 ms of GPU work once FH1's shaders got variants without the alpha test
+  where it's off, and early depth testing.
+- **All shaders compiled ahead of time on the PC**, with the same compiler the console has, and shipped with the
+  release: nothing gets compiled while you drive. Vertex shaders read their input layout from a table, so one
+  compiled shader covers every mesh.
+- **The renderer's CPU cost cut**: its thread went from 57.9 to 41.5 ms a frame (shader constants pushed by change
+  marks, reloaded shaders compared instead of hashed, cheaper hashes, faster lookups) and lower since.
+- **The game's own code made faster:** the hottest functions laid out together, the 55 hottest translated with their
+  registers in locals, link-time optimisation, and hand-written native versions of FMOD's mixer (its reverb, filters
+  and mixes, 2.3-3.4x faster per call), exact to the bit.
+- **The GPU at the console's official 460.8 MHz profile** in handheld mode.
+
+Right now the CPU is the limit: the GPU waits 30-50 ms a frame for work while all three cores are busy. The next steps
+are in the history's last section.
+
+## Building from source
+
+[docs/building.md](docs/building.md) has the full steps. In short: Linux with clang, CMake, Ninja and Python;
+devkitPro with devkitA64, libnx, deko3d and uam; your own extracted disc in `../game_root`; the ShiftGlue code
+generator translates the game into C++ (it stays on your machine); then the Switch build. The translated code, the
+shaders and anything else made from the game is never committed here.
 
 ## Docs
 
-- docs/building.md - how to generate the code and build
-- docs/console-testing.md - what to copy to the console and what logs to send back
-- docs/progress.md - what's been done so far
-- docs/plan.md - the overall plan
-- docs/architecture.md - how the renderer works
-- docs/shaders.md - how the shaders get translated
-- docs/feasibility.md - whether the performance target is doable
+- [docs/building.md](docs/building.md) - how to generate the code and build
+- [docs/console-testing.md](docs/console-testing.md) - what to copy to the console and what logs to send back
+- [docs/performance-history.md](docs/performance-history.md) - what's been done for speed, with the numbers
+- [docs/progress.md](docs/progress.md) - the full work log
+- [docs/plan.md](docs/plan.md) - the overall plan
+- [docs/architecture.md](docs/architecture.md) - how the renderer works
+- [docs/shaders.md](docs/shaders.md) - how the shaders get translated
+- [docs/installer.md](docs/installer.md) - the installer page and how a release is made
+- [docs/feasibility.md](docs/feasibility.md) - whether the performance target is doable
 
 ## Credits
 
@@ -52,8 +136,9 @@ No game files, translated code or shaders are included here. You build it from y
 
 ## Legal
 
-Forza Horizon is a trademark of Microsoft. This project isn't affiliated with Microsoft, Playground Games, Turn 10 or
-Nintendo, and doesn't include any part of the game.
+Forza Horizon is a trademark of Microsoft. This project isn't affiliated with Microsoft, Playground Games, Turn 10,
+Firelight Technologies or Nintendo. You need your own copy of the game: the game files come from your disc. The
+releases include the program and the game's shaders translated and compiled for the Switch.
 
 Code is GPL-3.0 (see LICENSE). Vendored code in thirdparty/ keeps its own license: XenosRecomp is MIT, uam uses
 fincs's license, and its mesa-imported/ folder uses Mesa's.

@@ -73,3 +73,27 @@ cmake -S .local/tools/spirv-cross-src -B .local/tools/spirv-cross-build -G Ninja
 ninja -C .local/tools/spirv-cross-build spirv-cross
 # DXC: the Linux release v1.9.2607, unpacked into .local/tools/dxc
 ```
+
+## 4. Optimised Switch builds: LTO and PGO
+
+Each build in its own folder, configured like `out/nx-title` (`-DCMAKE_TOOLCHAIN_FILE=tools/switch/cmake/switch-devkitA64.cmake
+-DCMAKE_BUILD_TYPE=Release -DPINYON_SHIFT_DIR=... -DREXSDK_DIR=...`) plus:
+
+| Folder | Options | What it is |
+|---|---|---|
+| `out/nx-title` | (none) | the plain build |
+| `out/nx-lto` | `-DFH1_LTO=ON` | LTO over the game and the app (about 45 minutes from clean, fits in 16 GB with `-j 6`) |
+| `out/nx-pgo-gen` | `-DFH1_PGO=generate` | the instrumented NRO: slower, it counts every branch |
+| `out/nx-lto` | `-DFH1_LTO=ON -DFH1_PGO=use` | the release build with the profile |
+
+Profile-guided optimisation (porting guide 9.2, sa2-nx's scheme):
+
+1. Build `out/nx-pgo-gen` and play its NRO on the console at stock clocks: free roam, races, menus, the places that
+   matter. It writes `pgo/fh1_pgo_<N>.stream` next to the NRO every 2 minutes, on the HOME button and at exit (one
+   file per session; several sessions add up).
+2. Copy that `pgo` folder to the PC and merge it: `tools/pgo_merge.sh <that folder>` writes the `.gcda` files into
+   `pgo/` at the root of this repository.
+3. Reconfigure `out/nx-lto` with `-DFH1_PGO=use` and build.
+
+Change no game or app code between steps 1 and 3: a changed function loses its profile (a new codegen loses all of
+it). `pgo/` is the profile of the build it was made for.

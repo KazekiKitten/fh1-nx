@@ -18,6 +18,8 @@
 #include "pinyon_shift_init.h"
 
 #include "fh1_dk_graphics.h"
+#include "fh1_ajustes_graficos.h"
+#include "fh1_pgo.h"
 
 #include "fh1_builtin_config.h"  // generated from app/fh1_switch_defaults.toml and app/fh1_switch.toml (CMake)
 
@@ -63,7 +65,16 @@ class Fh1NxApp : public rex::ReXApp {
     }
   }
 
+  // The PGO-instrumented build (FH1_PGO=generate) saves its counts to pgo/ every 2 minutes, when the game loses focus
+  // (HOME menu: it may be closed from there) and at exit. Nothing in other builds.
+  void OnPostSetup() override { fh1nx::pgo::Start(); }
+  void OnWindowFocusChanged(bool focused) override {
+    if (!focused) fh1nx::pgo::DumpNow();
+  }
+  void OnShutdown() override { fh1nx::pgo::Stop(); }
+
   void OnPostInitLogging() override {
+    fh1::ajustes::PedirPerfilGpu();
     if (claves_migradas_) {
       REXLOG_INFO("config: {} setting(s) renamed from nfsmw_ to fh1_ in {}", claves_migradas_,
                   rex::path_to_utf8(migrado_.filename()));
