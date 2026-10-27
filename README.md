@@ -1,5 +1,5 @@
 # FH1-nx
-
+# THIS IS NOT FINISHED FOR FUCK SAKE DONT DOWNLOAD AND EXPECT ANYTHING BETTER THAN 10FPS
 > [!CAUTION]
 > **FH1-nx is in alpha.** Expect bugs, graphics glitches and crashes. **Performance is not final**: it doesn't hold
 > 30 FPS yet, and frame rates change from build to build while the optimisation work goes on. Don't judge the
