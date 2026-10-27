@@ -1,6 +1,6 @@
 # Building
 
-Only the code generation exists so far. This page grows with each step.
+How to build FH1-nx from source: the code generator, the translated game, the shader tools and the Switch NRO.
 
 ## What you need
 
@@ -74,7 +74,42 @@ ninja -C .local/tools/spirv-cross-build spirv-cross
 # DXC: the Linux release v1.9.2607, unpacked into .local/tools/dxc
 ```
 
-## 4. Optimised Switch builds: LTO and PGO
+## 4. The Switch build
+
+**The SDK.** The console build uses FH1-nx's SDK branch: ShiftGlue merged with sa2-nx 1.0.3.1's Horizon (Switch)
+layer, plus FH1-nx's fixes ([sdk-merge.md](sdk-merge.md)). It is published as the `fh1-nx-switch` branch of
+https://github.com/KazekiKitten/shiftglue-sdk. Clone it next to this repository as `sdk-fh1nx` (the default
+`REXSDK_DIR` is `~/Port/sdk-fh1nx`; pass `-DREXSDK_DIR=<path>` for another place):
+
+```sh
+git clone --branch fh1-nx-switch https://github.com/KazekiKitten/shiftglue-sdk ../sdk-fh1nx
+git -C ../sdk-fh1nx submodule update --init --depth 1 --jobs 8
+```
+
+**uam for the Switch** (the renderer compiles the shaders a precompiled cache lacks with it):
+
+```sh
+cmake -S thirdparty/uam -B out/switch/uam -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Switch.cmake
+ninja -C out/switch/uam uamlib
+```
+
+**The shader files** (all made from your disc, kept out of the repository): the GLSL package
+`out/switch/shaders/deko3d_glsl.bin` and the library `out/switch/shaders/fh1_shaders.nfsspv` ([shaders.md](shaders.md)),
+then the DKSH cache with the host tools of section 3:
+
+```sh
+cmake -S tools/dksh_precompile -B out/host/dksh_precompile -G Ninja -DCMAKE_BUILD_TYPE=Release
+ninja -C out/host/dksh_precompile
+out/host/dksh_precompile/dksh_precompile out/switch/shaders/deko3d_glsl.bin out/switch/dksh/shadercache_dksh.bin \
+    --jobs 8 --list .local/shaders/fh1_variants.txt
+```
+
+**The NRO:** `tools/switch/build_title.sh` (`out/nx-title/fh1nx.nro`). Copy it to `sdmc:/switch/fh1-nx/` with the
+three shader files and your `game_root/` ([console-testing.md](console-testing.md)). A release goes out with the
+shader files it was tested with ([installer.md](installer.md), `tools/installer_release.py`).
+
+## 5. Optimised Switch builds: LTO and PGO
 
 Each build in its own folder, configured like `out/nx-title` (`-DCMAKE_TOOLCHAIN_FILE=tools/switch/cmake/switch-devkitA64.cmake
 -DCMAKE_BUILD_TYPE=Release -DPINYON_SHIFT_DIR=... -DREXSDK_DIR=...`) plus:
@@ -84,7 +119,8 @@ Each build in its own folder, configured like `out/nx-title` (`-DCMAKE_TOOLCHAIN
 | `out/nx-title` | (none) | the plain build |
 | `out/nx-lto` | `-DFH1_LTO=ON` | LTO over the game and the app (about 45 minutes from clean, fits in 16 GB with `-j 6`) |
 | `out/nx-pgo-gen` | `-DFH1_PGO=generate` | the instrumented NRO: slower, it counts every branch |
-| `out/nx-lto` | `-DFH1_LTO=ON -DFH1_PGO=use` | the release build with the profile |
+| `out/nx-lto` | `-DFH1_LTO=ON -DFH1_PGO=use` | LTO with the profile: shelved, it breaks the picture ([performance-history.md](performance-history.md), step 12) |
+| `out/nx-lto-nopgo` | `-DFH1_LTO=ON -DFH1_PGO=` | the release build (v0.1.0) |
 
 Profile-guided optimisation (porting guide 9.2, sa2-nx's scheme):
 
