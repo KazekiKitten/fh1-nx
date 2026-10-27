@@ -17,6 +17,11 @@ and black lines that sometimes appear on the screen, and it doesn't reach 30 FPS
 clocks depending on the area. See
 [docs/performance-history.md](docs/performance-history.md) for where the time goes and what's been done about it.
 
+> [!WARNING]
+> **Official sources only:** this repository's releases and the installer page. FH1-nx is free and never comes with the
+> game's files. If you paid for it, or got it as an NSP with the game inside, it's a pirated repack: it isn't official,
+> it may be modified, and it isn't supported.
+
 ## What you need
 
 - **Your own copy of the game:** the USA retail disc (serial MS-2505, title ID 4D5309C9), as an ISO or as its extracted
@@ -98,11 +103,15 @@ without overclocking. What's been done so far, in short (the details and numbers
   marks, reloaded shaders compared instead of hashed, cheaper hashes, faster lookups) and lower since.
 - **The game's own code made faster:** the hottest functions laid out together, the 55 hottest translated with their
   registers in locals, link-time optimisation, and hand-written native versions of FMOD's mixer (its reverb, filters
-  and mixes, 2.3-3.4x faster per call), exact to the bit.
+  and mixes), exact to the bit. On the console the reverb's cost halved.
+- **A broken copy routine found and replaced:** the translated code ran about 30 % faster without its `volatile`
+  memory accesses, but drew exploded vertices. A file-by-file, then function-by-function bisection on the console
+  found the cause, the game's own bulk memory copy, now replaced by a native copy.
 - **The GPU at the console's official 460.8 MHz profile** in handheld mode.
 
-Right now the CPU is the limit: the GPU waits 30-50 ms a frame for work while all three cores are busy. The next steps
-are in the history's last section.
+Right now the CPU is the limit: the GPU waits 30-50 ms a frame for work while all three cores are full. The renderer's
+command thread is the largest single consumer (about 61 ms a frame) and the next target. The next steps are in the
+history's last section.
 
 ## Building from source
 
@@ -145,5 +154,16 @@ Forza Horizon is a trademark of Microsoft. This project isn't affiliated with Mi
 Firelight Technologies or Nintendo. You need your own copy of the game: the game files come from your disc. The
 releases include the program and the game's shaders translated and compiled for the Switch.
 
-Code is GPL-3.0 (see LICENSE). Vendored code in thirdparty/ keeps its own license: XenosRecomp is MIT, uam uses
-fincs's license, and its mesa-imported/ folder uses Mesa's.
+FH1-nx is free software under the GNU GPL v3 ([LICENSE](LICENSE)) with the additional terms in
+[NOTICE.md](NOTICE.md): forks and modifications are welcome, as long as they keep the notices, ship the license and
+the source, are marked as modified, and don't use the FH1-nx name ([TRADEMARK.md](TRADEMARK.md)). Vendored code in
+thirdparty/ keeps its own license: XenosRecomp is MIT, uam uses fincs's license, and its mesa-imported/ folder uses
+Mesa's; Pinyon Shift's code in app/pinyon/ is BSD 3-Clause.
+
+**Repacks:** FH1-nx is never distributed with the game's files. NSPs or "ready to play" downloads that bundle it with
+the game are piracy, not official, not supported, and usually also break FH1-nx's license
+([docs/takedowns.md](docs/takedowns.md)). The only official sources are this repository's
+[releases](https://github.com/KazekiKitten/fh1-nx/releases) and the
+[installer page](https://kazekikitten.github.io/fh1-nx-installer/).
+
+Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md).

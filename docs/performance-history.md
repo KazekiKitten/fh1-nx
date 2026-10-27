@@ -20,16 +20,18 @@ rates depend a lot on where you drive, so each one says where it was taken.
 | 4. The first measurement at stock clocks | 19-28 FPS, about 10 in heavy areas, 4-9 while shaders compiled |
 | 5. Shaders compiled on the PC | no more compile stalls |
 | 6. The renderer's CPU cost (ring thread rounds 1-3) | ring thread 57.9 -> 41.5 ms a frame (rounds 1-2) |
-| 7. Guest memory without `volatile` | game threads about twice as fast, but a broken picture: shelved |
+| 7. Guest memory without `volatile` | game threads faster, but a broken picture: fixed in step 13 |
 | 8. Function ordering, specialised hot functions, LTO | no change you can see on its own |
 | 9. Every vertex shader on the PC | no shader is compiled on the console any more |
 | 10. The GPU at 460.8 MHz, for real | the request had never reached the console |
-| 11. Hand-written natives of FMOD's mixer | 2.3-3.4x faster per call on the PC; console not measured yet |
-| 12. PGO | broke the picture (exploded vertices): shelved |
+| 11. Hand-written natives of FMOD's mixer | the reverb from 3.9 % to 1.8 % of the console's CPU samples |
+| 12. PGO | broke the picture (exploded vertices): the same cause as step 7 |
+| 13. The game's bulk copy found and replaced | no-`volatile` works: the game threads about 30 % cheaper |
 
 Where it stands: the CPU sets the pace. The GPU sits idle 30-50 ms a frame waiting for work, and all three cores are
-busy. The last clean console profile (step 8) showed 12-14 FPS in free roam at stock clocks; the release build has
-steps 9-11 on top and has not been profiled yet.
+full (about 310 % of 300 %). Free roam runs at roughly 10-16 FPS at stock clocks. With step 13 the game's own code is
+about 30 % cheaper, but the renderer's command thread now needs about 61 ms of every frame by itself and the cores
+stay full, so the frame rate has not moved yet: that thread is the next target.
 
 ## 1. The GPU budget, before any renderer code
 
@@ -90,15 +92,15 @@ register at a time through two virtual calls), pushing changed constants 9 %, th
 - **Round 3:** a cheaper hash (CRC32C + CRC32, the CPU's own instructions) for short keys and the geometry cache (XXH3
   had been 11.7 % of the ring thread), and small direct-mapped caches in front of the hottest map lookups (about 7 %).
 
-## 7. Guest memory without `volatile`: shelved
+## 7. Guest memory without `volatile`
 
 The translated code reads and writes game memory through `volatile` pointers, which stops the compiler keeping values
 in registers. masseffect-nx measured +15-20 % FPS from removing it, with compiler barriers at loop headers so that a
 loop polling memory is not turned into an infinite loop. On FH1 the game threads took about half their earlier time,
 and the ring thread 14-17 ms a frame.
 But the picture broke: exploded vertices, broken textures and text. Bisected over four console builds: the loop
-barriers alone break FH1's picture, cause not understood. Without `volatile` they are required, so the change is
-shelved. It is still the biggest single CPU gain known for this game.
+barriers alone broke FH1's picture, even with every access still `volatile`. Without `volatile` they are required, so
+the change was shelved until step 13 found the cause.
 
 ## 8. Function ordering, specialised hot functions, LTO
 
@@ -145,20 +147,46 @@ PC:
 | gain mixes (`sub_83000278`, `sub_83000350`) | 1.7 ns a frame | 1.2 ns (1.4x) |
 
 Looked at and left translated: FMOD's DSP graph walk, its MPEG decoder (already one vector loop), the physics
-threads' wheel maths (straight-line code with virtual calls, already specialised). The console profile of the release
-build will tell how much of the mixer's half core came back.
+threads' wheel maths (straight-line code with virtual calls, already specialised).
 
-## 12. PGO: shelved
+On the console the reverb's native at first never ran: FMOD keeps two of the reverb's small arrays inside its own
+state block, which the native's overlap check treated as a conflict, and it fell back to the translated code on every
+call. With the check narrowed to the bytes the function really uses, the reverb went from 3.9 % to 1.8 % of all the
+console's CPU samples, about half its cost. The mixing natives ran from the start (millions of calls, none
+declined).
+
+## 12. PGO
 
 GCC profile-guided optimisation (sa2-nx gained about 15 % from it): an instrumented NRO played on the console wrote
 its branch counts, and the release build used them. That build drew exploded vertices. Bisected on the console: the
 builds before it (09:54 with LTO, 11:02 instrumented) drew right, and every build with the profile applied did not,
-with every other change of the day ruled out. The release build is LTO without PGO. PGO comes back once it is narrowed
-to the part of the program the profile breaks.
+with every other change of the day ruled out. A frame dumped from it, replayed on the PC with Pinyon Shift's own
+renderer, explodes the same way: the game's data in memory was already wrong, so the cause is in the translated game
+code, as for step 7. PGO is to be tried again with step 13's fix.
+
+## 13. The game's bulk copy: found by bisection, replaced
+
+Steps 7 and 12 broke the picture the same way, and frame dumps from both replayed wrong on the PC too: the vertices,
+text and textures the game's code wrote were already wrong in memory. Build C (every access `volatile`, the loop
+barriers on) narrowed it down: those barriers only change how GCC compiles the code, not what it means, so some
+translated function was compiled into something different.
+
+The barriers were then turned on in half of the 247 translated files at a time, starting from the working build,
+and the player said "fine" or "broken" after each launch: eight rounds to one file, five more to one function inside
+it. It was `sub_82A7B3C4`, the game's bulk copy from an unaligned source: its `memcpy` copies whole 128-byte blocks
+with it. Its translated form is about 22,000 arm64 instructions of 128-bit byte shuffles; compiled with the barriers,
+without `volatile` or with PGO's inlining, it copied wrong bytes, and everything copied through it (vertices, text,
+textures) came out wrong.
+
+Its only effect a caller can see is the copied bytes, so a native replaces it (`app/src/fh1_copia_nativa.cpp`, a plain
+copy, the translated version kept for any unusual input). With it, the no-`volatile` build draws right. Measured
+against the renderer's command thread, whose code did not change, the game's threads cost about 30 % less: the main
+game thread 0.85 -> 0.62 of that thread's time, the physics workers 0.76 -> 0.54, FMOD 0.80 -> 0.49. The frame rate
+did not move, because the three cores stay full and the renderer's command thread alone needs about 61 ms a frame.
 
 ## What's next
 
-By expected gain: finding why the loop barriers break the picture (step 7: guest memory without `volatile` would
-follow); more hand-written natives from the next console profile; PGO narrowed down (step 12); the ring thread's
-per-draw cost; then the GPU's copies and clears (26-37 ms of GPU work a frame), which will matter once the CPU stops
-being the limit.
+By expected gain: the renderer's command thread (about 61 ms a frame, the largest single consumer, and the serial part of
+every frame); the no-`volatile` build with LTO as the release build; PGO tried again with step 13's fix; more
+hand-written natives from the next console profile (physics and FMOD's DSP graph are the largest left); then the GPU's
+copies and clears (26-37 ms of GPU work a frame), which will matter once the CPU stops being the limit.
