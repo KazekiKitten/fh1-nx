@@ -1305,3 +1305,7 @@ published gzipped in its release/ and checked against the manifest; the in-brows
 zstd, Pyodide) is removed from the page. `tools/installer_release.py <nro>` stages an NRO with its shader files
 (docs/installer.md). Tested in Node with the page's package code (update mode, the four files byte-identical);
 the nopgo build is staged in the installer's release/, not committed or pushed.
+
+**Public (2026-10-27).** github.com/KazekiKitten/fh1-nx (main) with release v0.1.0 (pre-release: the LTO build
+without PGO, its three shader files, the zip for sdmc:/switch/, SHA256SUMS); the SDK branch on
+github.com/KazekiKitten/shiftglue-sdk (fh1-nx-switch); the installer page serves the same build and shader files.
