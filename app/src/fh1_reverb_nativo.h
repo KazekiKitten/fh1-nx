@@ -86,12 +86,20 @@ inline float Rampa(float viejo, float nuevo, float n, float resto, float inv) {
   return std::fma(viejo, resto, t) * inv;
 }
 
-// The guest ranges the function touches. [0..2] are cached (S, [S+500], [S+504]); the rest stay in guest memory.
+// The guest ranges the function touches. [0..3] are cached (S's two field blocks, [S+500], [S+504]); the rest stay
+// in guest memory. S is two blocks, not one: the function never touches S+244 .. S+499 but for the two pointers, and
+// FMOD places the [S+500] and [S+504] arrays there (S+0x198 and S+0xF8 on the console, 2026-10-27), so one block
+// from S+4 to S+1451 overlapped them and every call was declined.
+inline constexpr int kCacheados = 4;
+inline constexpr uint32_t kCampos1 = 4, kFinCampos1 = 244;    // S+4 .. S+243: up to the [S+212] array of 8
+inline constexpr uint32_t kCampos2 = 500, kFinCampos2 = 1452;  // S+500 .. S+1451
 struct Rangos {
-  static constexpr int kMax = 3 + 12 + 3;
+  static constexpr int kMax = kCacheados + 12 + 3;
   uint32_t dir[kMax];
   uint64_t bytes[kMax];
   int n = 0;
+  const char* motivo = nullptr;  // why Rangos_ declined, for the log
+  int a = -1, b = -1;            // the ranges it names
   void Poner(uint32_t a, uint64_t b) {
     dir[n] = a;
     bytes[n] = b;
@@ -104,12 +112,13 @@ inline bool Rangos_(PPCContext& ctx, uint8_t* base, Rangos& r) {
   const uint32_t s = ctx.r3.u32, in = ctx.r4.u32, out = ctx.r5.u32;
   const int32_t canales = ctx.r6.s32;
   const uint32_t marcos = ctx.r7.u32;
-  if (s == 0 || uint64_t(s) + kTamEstado > 0xE0000000ull) return false;
+  if (s == 0 || uint64_t(s) + kTamEstado > 0xE0000000ull) return r.motivo = "S null or past 0xE0000000", false;
   const uint32_t p500 = L32(base, s + 500), p504 = L32(base, s + 504);
-  if ((p500 | p504) & 0xF) return false;
-  if ((canales == 6 || canales == 8) && (in & 0xF)) return false;
-  if (int32_t(L32(base, s + 720)) > 8) return false;
-  r.Poner(s, kTamEstado);
+  if ((p500 | p504) & 0xF) return r.motivo = "[S+500] or [S+504] not 16-byte aligned", false;
+  if ((canales == 6 || canales == 8) && (in & 0xF)) return r.motivo = "6/8-channel input not 16-byte aligned", false;
+  if (int32_t(L32(base, s + 720)) > 8) return r.motivo = "more than 8 lines", false;
+  r.Poner(s + kCampos1, kFinCampos1 - kCampos1);
+  r.Poner(s + kCampos2, kFinCampos2 - kCampos2);
   r.Poner(p500, 32);
   r.Poner(p504, 96);
   auto linea = [&](uint32_t puntero, uint32_t mascara) {
@@ -127,13 +136,20 @@ inline bool Rangos_(PPCContext& ctx, uint8_t* base, Rangos& r) {
   for (int i = 0; i < r.n; ++i) {
     const uint64_t fin = uint64_t(r.dir[i]) + r.bytes[i];
     if (r.bytes[i] == 0) continue;
-    if (fin > 0x100000000ull || ((r.dir[i] >= 0xE0000000u) != (fin - 1 >= 0xE0000000u))) return false;
+    if (fin > 0x100000000ull || ((r.dir[i] >= 0xE0000000u) != (fin - 1 >= 0xE0000000u))) {
+      r.a = i;
+      return r.motivo = "a range past 4 GB or across 0xE0000000", false;
+    }
   }
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < kCacheados; ++i) {
     for (int k = 0; k < r.n; ++k) {
       if (k == i || r.bytes[i] == 0 || r.bytes[k] == 0) continue;
       const uint64_t a0 = r.dir[i], a1 = a0 + r.bytes[i], b0 = r.dir[k], b1 = b0 + r.bytes[k];
-      if (a0 < b1 && b0 < a1) return false;
+      if (a0 < b1 && b0 < a1) {
+        r.a = i;
+        r.b = k;
+        return r.motivo = "a cached range overlaps another", false;
+      }
     }
   }
   return true;

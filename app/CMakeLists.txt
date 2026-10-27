@@ -38,6 +38,7 @@ endif()
 # through their weak names (idempotent).
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
                         "${FH1_GENERATED_ROOT}/default" 83133430 831335F0 8300D580 82F496F8 83000278 83000350 82FCD580
+                        82A7B3C4
                 RESULT_VARIABLE _fh1_route_result)
 if(_fh1_route_result)
     message(FATAL_ERROR "route_host_overrides.py failed")
@@ -91,6 +92,39 @@ function(fh1_recomp_library target_name tree)
 endfunction()
 
 fh1_recomp_library(fh1nx_recomp default OBJECT)
+# Bisection of the no-volatile breakage (docs/progress.md): with FH1_GUEST_VOLATILE=OFF, the generated files named in
+# FH1_VOLATILE_LIST (one file name a line, e.g. pinyon_shift_recomp.10.cpp) keep their volatile guest accesses. They
+# skip the shared precompiled header (its macro would win) and include the header themselves.
+set(FH1_VOLATILE_LIST "" CACHE FILEPATH "Generated files that keep volatile guest accesses (bisection)")
+if(FH1_VOLATILE_LIST AND NOT FH1_GUEST_VOLATILE)
+    file(STRINGS "${FH1_VOLATILE_LIST}" _fh1_volatiles REGEX "\\.cpp$")
+    set(_fh1_pch "${FH1_GENERATED_ROOT}/default/pinyon_shift_pch.h")
+    foreach(_f ${_fh1_volatiles})
+        set_source_files_properties("${FH1_GENERATED_ROOT}/default/${_f}" TARGET_DIRECTORY fh1nx_recomp PROPERTIES
+                                    SKIP_PRECOMPILE_HEADERS ON
+                                    COMPILE_OPTIONS "-DREX_GUEST_VOLATILE=volatile;-include;${_fh1_pch}")
+    endforeach()
+    list(LENGTH _fh1_volatiles _fh1_n)
+    message(STATUS "fh1nx: ${_fh1_n} generated files keep volatile (${FH1_VOLATILE_LIST})")
+    # A new list reconfigures the build.
+    configure_file("${FH1_VOLATILE_LIST}" "${CMAKE_CURRENT_BINARY_DIR}/fh1_volatile_list.stamp" COPYONLY)
+endif()
+# Bisection of the loop barriers' breakage (build C: every access volatile, the barriers on, a broken picture): with
+# FH1_NO_LOOP_BARRIERS=ON, the generated files named in FH1_BARRIER_LIST get their loop barriers back (the target's
+# -DREX_LOOP_BARRIER()= undefined, so the header's asm memory clobber applies; no shared PCH, as above).
+set(FH1_BARRIER_LIST "" CACHE FILEPATH "Generated files that keep their loop barriers (bisection)")
+if(FH1_BARRIER_LIST AND FH1_NO_LOOP_BARRIERS)
+    file(STRINGS "${FH1_BARRIER_LIST}" _fh1_barreras REGEX "\\.cpp$")
+    set(_fh1_pch "${FH1_GENERATED_ROOT}/default/pinyon_shift_pch.h")
+    foreach(_f ${_fh1_barreras})
+        set_source_files_properties("${FH1_GENERATED_ROOT}/default/${_f}" TARGET_DIRECTORY fh1nx_recomp PROPERTIES
+                                    SKIP_PRECOMPILE_HEADERS ON
+                                    COMPILE_OPTIONS "-UREX_LOOP_BARRIER;-include;${_fh1_pch}")
+    endforeach()
+    list(LENGTH _fh1_barreras _fh1_n)
+    message(STATUS "fh1nx: ${_fh1_n} generated files keep their loop barriers (${FH1_BARRIER_LIST})")
+    configure_file("${FH1_BARRIER_LIST}" "${CMAKE_CURRENT_BINARY_DIR}/fh1_barrier_list.stamp" COPYONLY)
+endif()
 # The facades: static archives, hidden visibility (their generated globals share names with the executable's).
 fh1_recomp_library(fh1nx_speech speech STATIC)
 fh1_recomp_library(fh1nx_xmedia xmedia STATIC)
@@ -178,6 +212,7 @@ add_executable(fh1nx
     src/fh1_guest_fixes.cpp
     src/fh1_reverb_nativo.cpp
     src/fh1_mezcla_nativo.cpp
+    src/fh1_copia_nativa.cpp
     src/fh1_pgo.cpp
     ${FH1_RENDERER_SOURCES}
     ${FH1_PINYON_SOURCES})

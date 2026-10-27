@@ -30,10 +30,17 @@ namespace {
 
 using fh1::cpu::Tramo;
 
-std::atomic<uint32_t> comprobadas{0}, distintas{0}, declinadas{0};
+std::atomic<uint32_t> comprobadas{0}, distintas{0}, declinadas{0}, nativas{0}, llamadas{0};
 
+// Every call counts: a summary every 20,000 (what ran native, declined or was checked), in every mode.
 int32_t Modo() {
   static const int32_t modo = REXCVAR_GET(fh1_nativo_mezcla);
+  const uint32_t n = llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n % 20000 == 0) {
+    REXLOG_INFO("[mezcla] {} calls: {} native, {} declined, {} checked ({} with differences)", n,
+                nativas.load(std::memory_order_relaxed), declinadas.load(std::memory_order_relaxed),
+                comprobadas.load(std::memory_order_relaxed), distintas.load(std::memory_order_relaxed));
+  }
   return PPCFPSCRRegister::FixedMode() ? modo : 0;
 }
 
@@ -46,11 +53,7 @@ void Comprobar(const char* nombre, PPCContext& ctx, uint8_t* base, const Tramo* 
     REXLOG_WARN("[mezcla] check: {} range {} +{}: copy {:08X} native {:08X}", nombre, d.tramo, d.desplazamiento,
                 d.copia, d.nativo);
   }
-  const uint32_t c = comprobadas.fetch_add(1, std::memory_order_relaxed) + 1;
-  if (c % 20000 == 0) {
-    REXLOG_INFO("[mezcla] {} calls checked, {} with differences, {} declined", c,
-                distintas.load(std::memory_order_relaxed), declinadas.load(std::memory_order_relaxed));
-  }
+  comprobadas.fetch_add(1, std::memory_order_relaxed);
 }
 
 // What a mix can touch: src and dst over its blocks and tail (rounded out to 16 bytes).
@@ -80,6 +83,7 @@ extern "C" REX_FUNC(sub_82F496F8) {
     Comprobar("sub_82F496F8", ctx, base, t, 6, __imp__sub_82F496F8, fh1::mezcla::Iir);
     return;
   }
+  nativas.fetch_add(1, std::memory_order_relaxed);
   fh1::mezcla::Iir(ctx, base);
 }
 
@@ -92,6 +96,7 @@ extern "C" REX_FUNC(sub_83000278) {
     Comprobar("sub_83000278", ctx, base, t, TramosMezcla(ctx, false, t), __imp__sub_83000278,
               fh1::mezcla::Mezclar<false>);
   } else {
+    nativas.fetch_add(1, std::memory_order_relaxed);
     fh1::mezcla::Mezclar<false>(ctx, base);
   }
 }
@@ -105,6 +110,7 @@ extern "C" REX_FUNC(sub_83000350) {
     Comprobar("sub_83000350", ctx, base, t, TramosMezcla(ctx, true, t), __imp__sub_83000350,
               fh1::mezcla::Mezclar<true>);
   } else {
+    nativas.fetch_add(1, std::memory_order_relaxed);
     fh1::mezcla::Mezclar<true>(ctx, base);
   }
 }
@@ -123,5 +129,6 @@ extern "C" REX_FUNC(sub_82FCD580) {
     Comprobar("sub_82FCD580", ctx, base, t, 4, __imp__sub_82FCD580, fh1::mezcla::Biquad_);
     return;
   }
+  nativas.fetch_add(1, std::memory_order_relaxed);
   fh1::mezcla::Biquad_(ctx, base);
 }

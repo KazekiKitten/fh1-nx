@@ -12,7 +12,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
+
+#include <fmt/format.h>
 
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -99,8 +102,16 @@ extern "C" REX_FUNC(sub_8300D580) {
   fh1::reverb::Rangos r;
   if (!fh1::reverb::Rangos_(ctx, base, r)) {
     if (declinadas.fetch_add(1, std::memory_order_relaxed) < 4) {
-      REXLOG_WARN("[reverb] native declined (S {:08X}, in {:08X}, out {:08X}, {} channels): the copy runs",
-                  ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.s32);
+      // The ranges in Rangos_'s order: 0-1 S's two field blocks, 2 [S+500], 3 [S+504], 4-7 the pre-delay, 8-tap and
+      // two allpass lines, 8-15 the 8 delay lines, 16 the mono input [S+4], 17 in, 18 out.
+      std::string rangos;
+      for (int i = 0; i < r.n; ++i) {
+        rangos += fmt::format(" {}:{:08X}+{:X}", i, r.dir[i], r.bytes[i]);
+      }
+      REXLOG_WARN("[reverb] native declined (S {:08X}, in {:08X}, out {:08X}, {} channels, {} frames, {} lines): {} "
+                  "(ranges {} and {}); the copy runs. Ranges:{}",
+                  ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.s32, ctx.r7.u32,
+                  ctx.r3.u32 ? int32_t(fh1::reverb::L32(base, ctx.r3.u32 + 720)) : 0, r.motivo ? r.motivo : "?", r.a, r.b, rangos);
     }
     __imp__sub_8300D580(ctx, base);
   } else if (modo == 2) {

@@ -1309,3 +1309,74 @@ the nopgo build is staged in the installer's release/, not committed or pushed.
 **Public (2026-10-27).** github.com/KazekiKitten/fh1-nx (main) with release v0.1.0 (pre-release: the LTO build
 without PGO, its three shader files, the zip for sdmc:/switch/, SHA256SUMS); the SDK branch on
 github.com/KazekiKitten/shiftglue-sdk (fh1-nx-switch); the installer page serves the same build and shader files.
+
+**Diagnostic build, and the night picture narrowed (2026-10-27).** The decline log named the reverb's problem: FMOD
+places the [S+500] and [S+504] arrays inside S (S+0x198 and S+0xF8; S 4081AD38), in bytes the function never uses
+as fields (S+244 .. S+499 but for the two pointers), and S was one cached range S+4 .. S+1451, so every call was
+declined (44,000 of 44,000). S is now two ranges, S+4 .. S+243 and S+500 .. S+1451; the host test puts the arrays
+inside S in half its cases (S 8 bytes past a 16-byte boundary, as on the console): 20,000 cases, 0 differing, x2.9.
+The mixing natives ran (2.9 M calls native, 0 declined; they now log a summary every 20,000 calls in every mode).
+The later-tile skip replaced 15 buffers; its refusals by packet: WAIT_REG_MEM 0x3C 141,211, EVENT_WRITE_EXT 0x5A 6,948,
+EVENT_WRITE 0x46 5,183, INVALIDATE_STATE 0x3B 2,824, EVENT_WRITE_ZPD 0x5B 172. Now taken: INVALIDATE_STATE (no
+effect), EVENT_WRITE (a register write, captured as such), EVENT_WRITE_EXT (its 12 bytes of screen extents kept and
+written again), WAIT_REG_MEM as a condition checked once when the buffer is replaced (false: the buffer is decoded and
+waits; COHER_STATUS_HOST polls still refuse). L3 + R3 dumps a frame per press, up to 8 a session.
+The night picture: the console replay of the user's night dump (frame 2077) against the PC replay (Pinyon Shift's
+renderer, a normal sunset): the console's scene is flat and washed out before any post pass (no sun, no shadows,
+a green bridge underside, a red sign); the sun mask 1CE2D000 is all black on the console and mostly lit on the PC.
+The replay's log: `texture 1D6C5000 1024x1024 format 22: no resolved texture there` (the cascade atlas sampled before
+its resolve, k_24_8 not readable from memory: an empty texture, cause 422); the game's log has the same line (logged
+once per address). In-game captures at night show the same flat grey ground. Next: whether the game meets it every
+frame (a count), and the sun mask pass's inputs.
+
+**Why no-volatile and PGO break the picture: the leads (2026-10-28).** Not FP contraction: the translated code is
+built with -ffp-contract=off (the differing fmadd counts are the guest's own fused instructions). Not the guest's
+barriers: sync/lwsync/eieio are real fences on arm64 (REX_ARCH_ARM64; sub_829FC900's sync is a dmb in the ELF). Build
+C (every access volatile, plus the loop barriers' asm memory clobbers) broke while D (the same without them) did not;
+with every guest access volatile the clobbers change only timing and layout, as PGO and the no-volatile build mostly
+do: a timing-dependent bug is the main suspect. Its symptoms (vertices, text and textures) are all CPU-written data
+the renderer keeps across frames when a sampled hash says it is unchanged (the geometry cache, 1 line in 8; textures,
+a sample with 1 recheck in 8 whole). Tests staged: the broken PGO NRO (fh1nx-pgo-broken.nro, from out/nx-lto) with
+fh1nx-cachesoff.toml (fh1_dk_geometria_mb = 0, fh1_nativo_huellas_muestreo = 1, fh1_dk_geometria_muestreo = false);
+an L3 + R3 dump from it, replayed on the PC and the console, says whether the guest data itself is wrong (the game's
+code) or the renderer's use of it; out/nx-novol (guest accesses without volatile, loop barriers on, no LTO) for the
+same dump test of the no-volatile breakage.
+
+**The breakage is in the game's data (2026-10-28).** With the caches off (fh1_dk_geometria_mb = 0, full texture
+hashes) both broken builds still exploded. Their L3 + R3 dumps (frame_866 from the no-volatile build, frame_911 from
+the PGO build) replayed on the PC with Pinyon Shift's renderer explode the same way (shredded HUD text, giant
+triangles), while the good builds' dumps (1548, 2206) replay clean: the vertex data and constants in guest memory are
+already wrong, so the translated game code computes differently in those builds (deterministic: the HUD text box is
+broken from the start). Bisection by generated file: `FH1_VOLATILE_LIST` (app/CMakeLists.txt) keeps volatile in the
+listed files of a FH1_GUEST_VOLATILE=OFF build (they skip the shared PCH and include the header themselves);
+`.local/bisect/round.sh <list>` builds out/nx-novol with it and stages fh1nx-bisect.nro; lists in .local/bisect
+(all.txt: the 247 recomp files). Round 1: r1.txt, files 0-123 volatile.
+The first bisection (volatile per file, out/nx-novol) was invalid: its rounds kept the loop barriers on everywhere,
+and build C had already shown the barriers alone break the picture, so every round (6) came out broken. Redone on the
+barriers: out/nx-title (build D: volatile, barriers compiled out) with `FH1_BARRIER_LIST` (app/CMakeLists.txt: the
+listed files get -UREX_LOOP_BARRIER after the target's -DREX_LOOP_BARRIER()=, no shared PCH) and
+`.local/bisect/barrier_round.sh <list>`; a broken round can only come from a listed file. Round b1: files 0-123.
+Barrier bisection result (2026-10-28): b1 0-123 broken, b2 0-61 broken, b3 0-30 broken, b4 15-30 broken, b5 15-22
+broken, b6 15-18 fine, b7 19-20 broken, b8 19 fine: the loop barriers of generated/default/pinyon_shift_recomp.20.cpp
+alone break the picture (61 of its functions have barriers). Next: the same inside the file
+(.local/bisect/fn_barriers.py turns the barriers of listed functions into REX_LOOP_BARRIER_ON(); fn_round.sh).
+Function bisection (2026-10-28): f1 31 functions broken, f2 the first 16 fine, f3 17-24 broken, f4 four broken, f5
+sub_82A7B3C4 alone broken. **The culprit is sub_82A7B3C4**: the game's bulk copy from an unaligned source (its memcpy,
+sub_82A6DAD0, aligns the destination to 128 and copies whole 128-byte blocks with sub_82A7B0A0 for a 16-byte aligned
+source and with sub_82A7B3C4 otherwise; under 256 bytes and the rest with sub_82A7D730). Its generated form is
+22,000 arm64 instructions of 128-bit shuffles through ctx (lvx, vperm, stvlx as byte loops; v64/v65 and r30/r31
+saved below r1); with the barriers GCC allocated it differently (d8/d9 saved: callee-saved FP registers in use), and
+the copied data came out wrong. `app/src/fh1_copia_nativa.cpp`: a strong sub_82A7B3C4 that copies the same bytes
+(memcpy over the host view; declines for a size not a multiple of 128, a destination not 16-byte aligned, overlap,
+or a range across a host-offset boundary), routed (route_host_overrides 82A7B3C4), `fh1_nativo_copia` 0/1. Test: the
+full no-volatile build with it (out/nx-novol, no volatile list, barriers on), fh1nx-novol-fix.nro.
+
+**The no-volatile build with the native copy works (2026-10-28).** fh1nx-novol-fix.nro (out/nx-novol: guest memory
+without volatile, loop barriers on, no LTO, sub_82A7B3C4 native): the player reports the picture fine. Its profile,
+free roam at 10-14 FPS, CPU total ~310 % (three cores full), CPU per frame by thread: the ring thread 61 ms, 8255AE10
+38, the physics workers (82C0C8C8, 11 threads) 33, FMOD 82FB4AF8 30, 825A6320 29, NativeDecode 82E4B478 13, XMA 10:
+249 ms on three cores. Against the ring thread (unchanged code), the game threads cost about 30 % less than in the
+fix1 session (8255AE10 0.85 -> 0.62 of the ring thread, physics 0.76 -> 0.54, FMOD 0.80 -> 0.49), but the frame rate
+did not move: the cores stay full and the ring thread alone needs 61 ms a frame (flat: geometry hashing 1.7 %, the
+draw 1.4 %, register writes, packet decode). Next: the same with LTO (out/nx-lto-novol), then the ring thread.
+The night picture: frame_1979 (dusk on the PC replay) staged for the console replay.

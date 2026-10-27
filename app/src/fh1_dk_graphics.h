@@ -122,6 +122,9 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     // fh1_saltar_buffers_mosaico: later-tile buffers replaced by their effect, captured, and refused.
     uint64_t buffers_saltados = 0, palabras_saltadas = 0, buffers_capturados = 0, buffers_rechazados = 0;
     uint64_t rechazos_paquete = 0, rechazos_registro = 0, rechazos_dibujo = 0, rechazos_cambiado = 0, rechazos_bins = 0;
+    uint64_t rechazos_espera = 0;  // replacements not made: a captured wait's condition was false
+    std::array<uint64_t, 128> rechazos_por_opcode{};  // the type-3 opcodes that refused a capture (EscanearBufferMosaico)
+    std::map<uint32_t, uint64_t> rechazos_por_registro;  // registers below 0x2000 that refused a capture
   } cuentas_;
 
   // A later tile's indirect buffer replaced by its effect (fh1_saltar_buffers_mosaico). Untiled, a later tile draws
@@ -133,6 +136,12 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // those shaders instead: the state after it is the one decoding it gives, since its writes are absolute and its draws
   // are dropped. A buffer with a resolve, a kept draw, an event, a wait, a memory write or a register below 0x2000
   // (scratch, coherency, gamma) is never replaced.
+  // A WAIT_REG_MEM of a captured buffer: replacing the buffer by its effect needs the wait's condition true then.
+  struct EsperaMosaico {
+    bool memoria;        // a memory word (else a register)
+    uint32_t direccion;  // the physical address with the endianness in its low 2 bits, or the register
+    uint32_t referencia, mascara, funcion;
+  };
   struct BufferMosaico {
     bool valido = false;
     bool predicado = false;  // has predicated packets: valid only with the bins of its capture
@@ -147,6 +156,8 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     rex::graphics::Shader* ps = nullptr;
     bool carga_vs = false, carga_ps = false;
     uint64_t salida_bin_select = 0, salida_bin_mask = 0;
+    std::vector<EsperaMosaico> esperas;
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> escrituras;  // memory it writes (EVENT_WRITE_EXT): end bytes
   };
   struct CapturaMosaico {
     bool limpia = true;
@@ -156,7 +167,11 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     std::vector<uint32_t> escritos;
     std::vector<std::pair<uint32_t, uint32_t>> anidados, fuentes;
     bool carga_vs = false, carga_ps = false;
+    std::vector<EsperaMosaico> esperas;
+    std::vector<std::pair<uint32_t, uint32_t>> escrituras;  // (physical address, bytes)
   };
+  // Whether a captured wait's condition holds now (WAIT_REG_MEM's test, once, without waiting).
+  bool EsperaCumplida(const EsperaMosaico& e);
   // Whether the buffer's packets are all of the kinds a replacement covers; notes its loads' sources.
   bool EscanearBufferMosaico(uint32_t ptr, uint32_t length);
   uint64_t HuellaBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b) const;
@@ -212,7 +227,8 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   void VolcadoAlSwap(uint32_t frontbuffer_ptr);
   void VolcadoDeDibujo(IndexBufferInfo* index_buffer_info);
   std::unique_ptr<rex::graphics::Fh1FrameDump> volcado_;
-  bool volcado_hecho_ = false;
+  uint32_t volcados_hechos_ = 0;   // L3 + R3 frame dumps made this session
+  bool volcado_soltado_ = true;    // the sticks released since the last one
 };
 
 }  // namespace fh1nx

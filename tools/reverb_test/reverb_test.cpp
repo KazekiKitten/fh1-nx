@@ -27,7 +27,9 @@ namespace {
 using fh1::reverb::E32;
 using fh1::reverb::Ef;
 
-constexpr uint32_t kS = 0x40001000, k500 = 0x40100000, k504 = 0x40100100;
+// S sits 8 bytes past a 16-byte boundary, as on the console (S 4081AD38), where FMOD places the [S+500] and [S+504]
+// arrays inside S, at S+0x198 and S+0xF8 (16-byte aligned there): half the cases do that, half use arrays of their own.
+constexpr uint32_t kS = 0x40001008, k500 = 0x40100000, k504 = 0x40100100;
 constexpr uint32_t kPre = 0x41000000, kTaps = 0x42000000, kAp1 = 0x43000000, kAp2 = 0x44000000;
 constexpr uint32_t kLineas = 0x45000000, kMono = 0x50000000, kIn = 0x51000000, kOut = 0x52000000;
 constexpr uint32_t kBuffer = 0x10000;  // bytes compared per buffer (the largest mask is 4095 floats)
@@ -78,8 +80,9 @@ Caso Preparar() {
   const uint32_t s = kS;
   auto mascara = [&]() { return (1u << (6 + Ent(7))) - 1; };  // 63 .. 4095
   E32(g_base, s + 4, kMono);
-  E32(g_base, s + 500, k500);
-  E32(g_base, s + 504, k504);
+  const bool dentro = Moneda();
+  E32(g_base, s + 500, dentro ? s + 0x198 : k500);
+  E32(g_base, s + 504, dentro ? s + 0xF8 : k504);
   E32(g_base, s + 720, Ent(9));
   const uint32_t m = mascara();
   E32(g_base, s + 1084, kPre);
@@ -203,7 +206,7 @@ int main(int argc, char** argv) {
         if (x == y || (EsNaN(x) && EsNaN(y))) continue;
         std::printf("case %d: %s at guest %08X%s: copy %08X native %08X (%d channels, %u frames, mask %04X, "
                     "lines %u, dry %g, in place %d)\n",
-                    caso, regiones[i].nombre, regiones[i].dir + k, i == 0 ? " (S + that - 0x40001000)" : "",
+                    caso, regiones[i].nombre, regiones[i].dir + k, i == 0 ? " (S + that - 0x40001008)" : "",
                     __builtin_bswap32(x), __builtin_bswap32(y), c.canales, c.marcos, c.mascara & 0xFFFF,
                     fh1::reverb::L32(g_base, kS + 720), c.seco, c.out == kIn);
         bien = false;
