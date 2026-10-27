@@ -7,9 +7,9 @@ the GPU work is drawn straight through deko3d (no Vulkan or OpenGL in between).
 
 ## Status
 
-Work in progress. The game boots, you can drive in free roam and race, with sound. Known problems: some graphics bugs
-(lighting can look flat, bloom is off, shadows only show near the car, the minimap/GPS line is white instead of green),
-and it doesn't reach 30 FPS yet: expect roughly 12-25 FPS at stock clocks depending on the area. See
+Work in progress. The game boots, you can drive in free roam and race, with sound. Known problems: random blurry lines
+and black lines that sometimes appear on the screen, and it doesn't reach 30 FPS yet: expect roughly 12-25 FPS at stock
+clocks depending on the area. See
 [docs/performance-history.md](docs/performance-history.md) for where the time goes and what's been done about it.
 
 ## What you need
