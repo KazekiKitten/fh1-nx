@@ -1,5 +1,10 @@
 # FH1-nx
 
+> [!CAUTION]
+> **FH1-nx is in alpha.** Expect bugs, graphics glitches and crashes. **Performance is not final**: it doesn't hold
+> 30 FPS yet, and frame rates change from build to build while the optimisation work goes on. Don't judge the
+> finished port by this version.
+
 A native Nintendo Switch port of Forza Horizon (Xbox 360), using static recompilation and a deko3d renderer.
 
 It's not an emulator. The game's PowerPC code gets translated to C++ ahead of time and compiled for the Switch, and
