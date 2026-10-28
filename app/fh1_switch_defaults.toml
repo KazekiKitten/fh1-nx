@@ -24,8 +24,9 @@ fh1_dk_perfil_gpu_s = 0
 # without this each one was destroyed and created again every frame.
 fh1_dk_conservar_resueltas = true
 
-# DIAGNOSTIC (2026-10-26, the race's lighting): the front buffer to captures/ next to the NRO every 900 swaps (about
-# 30 s), up to 10. Remove after.
-fh1_capture_every = 900
+# Captures of the front buffer (and with fh1_capture_resolved its resolved textures) to captures/ next to the NRO, every
+# N swaps: off by default since 2026-10-28. On (900) they froze the game 4-5 s every 900 swaps in v0.1.0. Turn on in
+# fh1nx.toml for bug reports.
+fh1_capture_every = 0
 fh1_capture_trace = false
-fh1_capture_resolved = true
+fh1_capture_resolved = false

@@ -1380,3 +1380,55 @@ fix1 session (8255AE10 0.85 -> 0.62 of the ring thread, physics 0.76 -> 0.54, FM
 did not move: the cores stay full and the ring thread alone needs 61 ms a frame (flat: geometry hashing 1.7 %, the
 draw 1.4 %, register writes, packet decode). Next: the same with LTO (out/nx-lto-novol), then the ring thread.
 The night picture: frame_1979 (dusk on the PC replay) staged for the console replay.
+
+**CPU plan reordered; ring thread round 4 started (2026-10-28).** New working list: [cpu-optimization.md](cpu-optimization.md)
+(linked from plan.md). The FMOD natives changed nothing visible at stock clocks (FMOD is off the critical path; the
+cores stay full). Replacing Direct3D's command stream was put first, then demoted: Pinyon Shift's
+D3D_RENDERER_RESEARCH.md built it for FH1 (list compiler + replaced draw calls) and it failed its gates (decoder
+-0.3 to -0.8 ms of 8-10, process CPU flat), because 65-80 % of FH1's draws come from prebuilt display lists. The
+player chose the ring backend first. From the novol-fix profile and log: RenderDk 12.8-13 µs a draw (vertices
+3.7-4.1, state 2.7, constants and draw 2.3, textures 1.9-2.1, setup 1.9) for 2,500-2,960 draws; the later-tile skip
+replaced 8 buffers in 1,800 swaps while its captures cost about 5.6 % of the ring thread (MarcarEscritosCaptura,
+EscanearBufferMosaico): 8,190 refused, by register SCRATCH_REG6 (0x057E, 3,425) and WAIT_UNTIL (0x05C8, 1,946), by
+packet INTERRUPT (0x54) and EVENT_WRITE_ZPD (0x5B). Build ring1 (out/nx-novol, no LTO: 37 s for an app-only change;
+ELF `.local/elf/fh1nx-ring1.elf`, staged fh1nx-ring1.nro, 22 self-loops in recompiled code as before):
+- `fh1_mosaico_registros_sin_efecto` (on): captures accept WAIT_UNTIL (CommandProcessor::WriteRegister only stores
+  it) and the scratch registers while SCRATCH_UMSK keeps them from being written back; the replay checks the mask
+  again (`BufferMosaico::rasgunos`, new refusal count in the log line).
+- `fh1_dk_geometria_fases` (8 = as before, 2-16): the geometry store's sampled recheck reads one phase in N; phase
+  hashes kept as 32 bits so 16 fit in the entry's old 64 bytes. The log's geometry line names N.
+
+**Replacing Direct3D (porting guide section 10), first on the Switch (2026-10-28).** SA2's steps (state records from
+the Draw* hooks, then a native Direct3D layer) cover only immediate draws; in FH1, 64-77 % of the drawn draws come
+from prebuilt display lists (Pinyon Shift DL-0.1), and Pinyon's replacement of FH1's immediate calls was net negative.
+Its list compiler (DL-2.1/DL-3: decoder -0.3 to -0.8 ms of 8-10 on PC, Deck and Odin, process CPU flat) failed its
+gates there, but our ring thread needs ~61 ms a frame, so its fixed costs weigh far less here. The compiler is already
+in sdk-fh1nx (`d3d_list_compiler.cpp`, in the base CommandProcessor::ExecuteIndirectBuffer that
+Deko3dCommandProcessor calls), and the census in app/pinyon: first measured by settings alone, the same NRO each run
+(.local/sd/switch/fh1-nx): fh1nx-census.toml (`pinyon_shift_d3d_census`), fh1nx-lists-verify.toml
+(`gpu_d3d_list_compile = 1`: every run compiled, modeled and compared), fh1nx-lists-on.toml (`= 2`), against a normal
+profile run.
+**LTO + PGO on the no-volatile sources (2026-10-28).** out/nx-lto-novol reconfigured with `FH1_PGO=use` and the
+existing pgo/ profile (recorded on the volatile code: GCC keeps the counts of unchanged functions, mostly the app and
+renderer, and drops the rest), with ring1's changes: 35 min, NRO 142.1 MB, ELF `.local/elf/fh1nx-ltopgo-novol.elf`,
+staged fh1nx-ltopgo.nro. Self-loops 23 in recompiled code against the plain build's 22: sub_824F31F8's own guest
+`b .` now inlined into sub_82C74E78, and sub_82C3F7D8's known LTO one. Test: does the picture hold with PGO now that
+sub_82A7B3C4 is native. Next: the instrumented no-volatile NRO (out/nx-pgo-gen, `.local/build_pgo_gen.sh`) for a
+fresh profile.
+
+**LTO + PGO build measured, and the capture default (2026-10-28).** fh1nx-ltopgo.nro (no volatile, LTO, the 27 Oct
+profile, ring round 4), free roam, 30 windows at 14.7 FPS on average, CPU total 315 %: CPU a frame, against the
+no-LTO novol-fix build: the ring thread 61.2 -> 55.9 ms, 8255AE10 38.2 -> 34.6, physics 32.8 -> 27.7, FMOD 30.2 -> 29.7,
+825A6320 28.6 -> 27.5, all threads 249 -> 225 ms (-10 %). Its fh1nx_hang.txt entries were the automatic captures:
+app/fh1_switch_defaults.toml had fh1_capture_every = 900 and fh1_capture_resolved = true since the 26 Oct lighting
+diagnosis, so every build since, v0.1.0 included, froze 4-5 s every 900 swaps writing about 100 textures to the SD
+card. Both are off by default now (fh1nx.toml can turn them on).
+
+**Ring thread clean-up from the LTO + PGO profile (2026-10-28).** The ring thread (55.9 ms a frame): drawing 14.6 %,
+register writes ~14 %, PM4 decode ~17 %, geometry lookup 9.6 %, malloc/free 4.6 %, tile-skip scan 3.1 %, XXH3 +
+memcmp + memmove ~7.5 %. malloc/free came almost all from the SDK's LoadGuestShader: inline recording still built a
+std::function for each of ~3,900 shader loads a frame, whose captures do not fit its inline storage; it now calls the
+load directly when there is no record thread (sdk-fh1nx fh1-nx-switch). The later-tile skip is off by default
+(`fh1_saltar_buffers_mosaico`): 8-15 buffers replaced in thousands of swaps against ~4-5 % of the ring thread in its
+scans, captures and lists. Automatic captures off by default (above). Not yet built: the next build is the one with
+the fresh PGO profile (out/nx-pgo-gen, the other session's instrumented build, then FH1_PGO=use in out/nx-lto-novol).

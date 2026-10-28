@@ -61,7 +61,10 @@
 # Speed-up: a repeated part of the frame that draws nothing visible is applied in one step instead of being read
 # packet by packet. If objects look wrong (stale shadows, wrong materials) only with this on, set it to false and
 # report it.
-#fh1_saltar_buffers_mosaico = true
+#fh1_saltar_buffers_mosaico = false
+# With it, parts that only touch the GPU's scratch and wait registers are applied in one step too. false = refused
+# as before (for an A/B).
+#fh1_mosaico_registros_sin_efecto = true
 
 # Speed-up: the game's audio reverb runs as hand-written code instead of the translated Xbox 360 code (same sound, bit
 # for bit). 2 runs both on every call and logs any difference ("[reverb]" lines), for checking; slower. 0 turns it
@@ -71,3 +74,8 @@
 # Speed-up: FMOD's mixing loops (two filters and the mono/stereo mixes) as hand-written code, same sound bit for bit.
 # 2 checks them against the translated code on every call ("[mezcla]" lines); 0 turns them off.
 #fh1_nativo_mezcla = 1
+
+# Speed-up test: vertex data kept on the GPU is rechecked each frame by reading 1 line in this many (8 by default, up
+# to 16). Higher is cheaper. A whole rewrite is still seen the next frame; a small partial change can take up to this
+# many frames to show.
+#fh1_dk_geometria_fases = 8

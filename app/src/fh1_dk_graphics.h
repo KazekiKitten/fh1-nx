@@ -123,6 +123,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     uint64_t buffers_saltados = 0, palabras_saltadas = 0, buffers_capturados = 0, buffers_rechazados = 0;
     uint64_t rechazos_paquete = 0, rechazos_registro = 0, rechazos_dibujo = 0, rechazos_cambiado = 0, rechazos_bins = 0;
     uint64_t rechazos_espera = 0;  // replacements not made: a captured wait's condition was false
+    uint64_t rechazos_rasgunos = 0;  // replacements not made: one of its scratch registers is written back now
     std::array<uint64_t, 128> rechazos_por_opcode{};  // the type-3 opcodes that refused a capture (EscanearBufferMosaico)
     std::map<uint32_t, uint64_t> rechazos_por_registro;  // registers below 0x2000 that refused a capture
   } cuentas_;
@@ -146,6 +147,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     bool valido = false;
     bool predicado = false;  // has predicated packets: valid only with the bins of its capture
     bool cambia_bins = false;  // sets the bins itself: its end bins are restored
+    uint32_t rasgunos = 0;  // scratch registers it writes (bit k: SCRATCH_REG0 + k), none written back at its capture
     uint32_t rechazos = 0;  // captures refused: from 4 on it is only decoded
     uint64_t huella = 0;
     uint64_t bin_select = 0, bin_mask = 0;
@@ -162,6 +164,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   struct CapturaMosaico {
     bool limpia = true;
     bool predicado = false, cambia_bins = false;
+    uint32_t rasgunos = 0;
     uint32_t generacion = 0;
     std::vector<uint32_t> generaciones;  // per register: the capture that wrote it last
     std::vector<uint32_t> escritos;

@@ -50,10 +50,16 @@ REXCVAR_DEFINE_BOOL(fh1_cargas_por_bytes, true, "FH1",
                     "Reuse a shader reloaded from the same address when its bytes are the same, instead of hashing it "
                     "again (LoadShader). false: hash every load, as before (for an A/B)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(fh1_saltar_buffers_mosaico, true, "FH1",
+// Off by default since 2026-10-28: the console's sessions replaced 8-15 buffers in thousands of swaps while its scans,
+// captures and their lists cost the ring thread about 4-5 % (docs/progress.md).
+REXCVAR_DEFINE_BOOL(fh1_saltar_buffers_mosaico, false, "FH1",
                     "Untiled predicated tiling: a later tile's indirect buffer that only sets state and draws, and "
                     "whose bytes and loaded memory repeat a capture, is replaced by the registers and shaders it "
                     "leaves instead of decoded (its draws are dropped anyway)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_mosaico_registros_sin_efecto, true, "FH1",
+                    "fh1_saltar_buffers_mosaico: a buffer that writes WAIT_UNTIL or a scratch register not written "
+                    "back (SCRATCH_UMSK) can still be captured (false: refused, as before 2026-10-28)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_capture_trace, true, "FH1",
                     "With fh1_capture_every: log every resolve and the draws per tile pass of the frame before each "
@@ -371,14 +377,31 @@ bool RegistroDeCoherencia(uint32_t r) {
   return r == gr::XE_GPU_REG_COHER_BASE_HOST || r == gr::XE_GPU_REG_COHER_SIZE_HOST ||
          r == gr::XE_GPU_REG_COHER_STATUS_HOST;
 }
+bool RegistroDeRasguno(uint32_t r) { return r >= gr::XE_GPU_REG_SCRATCH_REG0 && r <= gr::XE_GPU_REG_SCRATCH_REG7; }
 }  // namespace
 
 void Deko3dCommandProcessor::MarcarEscritosCaptura(uint32_t primero, uint32_t cuantos) {
-  bool coherencia = primero < 0x2000;
-  for (uint32_t i = primero; coherencia && i < primero + cuantos; ++i) {
-    coherencia = RegistroDeCoherencia(i);
+  // Below 0x2000 only the registers whose store has no effect beyond their value: the coherency registers, WAIT_UNTIL
+  // (CommandProcessor::WriteRegister only stores it) and the scratch registers while SCRATCH_UMSK keeps them from
+  // being written back to memory (FH1 writes SCRATCH_REG6 2-4 times a draw, never written back: the replay checks
+  // the mask again, BufferMosaico::rasgunos).
+  bool sin_efecto = primero < 0x2000;
+  static const bool rasgunos = REXCVAR_GET(fh1_mosaico_registros_sin_efecto);
+  for (uint32_t i = primero; sin_efecto && i < primero + cuantos; ++i) {
+    if (RegistroDeCoherencia(i)) continue;
+    if (!rasgunos) {
+      sin_efecto = false;
+    } else if (i == gr::XE_GPU_REG_WAIT_UNTIL) {
+      continue;
+    } else if (RegistroDeRasguno(i)) {
+      const uint32_t bit = 1u << (i - gr::XE_GPU_REG_SCRATCH_REG0);
+      sin_efecto = !(register_file_->values[gr::XE_GPU_REG_SCRATCH_UMSK] & bit);
+      captura_.rasgunos |= bit;
+    } else {
+      sin_efecto = false;
+    }
   }
-  if ((primero < 0x2000 && !coherencia) || uint64_t(primero) + cuantos > gr::RegisterFile::kRegisterCount) {
+  if ((primero < 0x2000 && !sin_efecto) || uint64_t(primero) + cuantos > gr::RegisterFile::kRegisterCount) {
     if (captura_.limpia) {
       ++cuentas_.rechazos_registro;
       if (primero < 0x2000) ++cuentas_.rechazos_por_registro[primero];
@@ -539,6 +562,11 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
   if (b.valido && (!b.predicado || (b.bin_select == bin_select_ && b.bin_mask == bin_mask_))) {
     repetido = HuellaBufferMosaico(ptr, length, b) == b.huella;
     if (!repetido) ++cuentas_.rechazos_cambiado;
+    // Its scratch registers: replaced only while none of them is written back to memory.
+    if (repetido && (b.rasgunos & register_file_->values[gr::XE_GPU_REG_SCRATCH_UMSK])) {
+      repetido = false;
+      ++cuentas_.rechazos_rasgunos;
+    }
     // Its waits: each condition true now, or the buffer is decoded (and waits) as it is.
     for (const EsperaMosaico& e : b.esperas) {
       if (repetido && !EsperaCumplida(e)) {
@@ -595,6 +623,7 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
   c.escrituras.clear();
   c.carga_vs = c.carga_ps = false;
   c.predicado = c.cambia_bins = false;
+  c.rasgunos = 0;
   c.limpia = true;
   c.limpia = EscanearBufferMosaico(ptr, length);
   capturando_ = true;
@@ -608,6 +637,7 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
   }
   b.predicado = c.predicado;
   b.cambia_bins = c.cambia_bins;
+  b.rasgunos = c.rasgunos;
   b.bin_select = entrada_select;
   b.bin_mask = entrada_mask;
   b.anidados = c.anidados;
@@ -1076,11 +1106,12 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
                 cuentas_.sin_ps, cuentas_.sin_destinos, cuentas_.shaders, cuentas_.shaders_sin_identificar);
     REXLOG_INFO("[fh1-dk] later-tile buffers: {} replaced by their effect ({} dwords not decoded), {} captured, {} "
                 "captures refused (packets {}, registers {}, draws or resolves kept {}), {} changed since their "
-                "capture, {} entered with other bins, {} with a wait not yet met; {} known",
+                "capture, {} entered with other bins, {} with a wait not yet met, {} with a scratch register written "
+                "back; {} known",
                 cuentas_.buffers_saltados, cuentas_.palabras_saltadas, cuentas_.buffers_capturados,
                 cuentas_.buffers_rechazados, cuentas_.rechazos_paquete, cuentas_.rechazos_registro,
                 cuentas_.rechazos_dibujo, cuentas_.rechazos_cambiado, cuentas_.rechazos_bins,
-                cuentas_.rechazos_espera, buffers_mosaico_.size());
+                cuentas_.rechazos_espera, cuentas_.rechazos_rasgunos, buffers_mosaico_.size());
     if (cuentas_.rechazos_paquete) {
       // Which packets refused the captures (type-3 opcodes, most frequent first).
       std::vector<std::pair<uint64_t, uint32_t>> opcodes;

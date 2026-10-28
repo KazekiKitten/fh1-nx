@@ -80,6 +80,8 @@ movies, the map and photo mode. Each mode is compared with the PC build frame by
 
 Measure first ([porting guide](../../docs/porting-guide.md), sections 8-9): codegen options, direct calls, LTO, PGO,
 hot function ordering, then native versions of the hottest game functions, each with its guard.
+[cpu-optimization.md](cpu-optimization.md) is the working list: where the CPU time goes, what was done and what it
+gave, what comes next and the ideas from the other ports.
 
 ### Step 5: GPU and render thread
 
