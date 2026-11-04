@@ -2,8 +2,8 @@
 """Stages a release in the installer page's release/ folder (docs/installer.md): the NRO and the renderer's three
 shader files, gzipped as the page downloads them, and their SHA-256 and sizes (uncompressed) in manifest.json.
 
-The shader files must be the ones the NRO was tested with: the package and library from out/switch/shaders and the
-DKSH cache from out/switch/dksh (dksh_precompile over that package and .local/shaders/fh1_variants.txt). Staging is
+The shader files must be the ones the NRO was tested with (FILES). fh1nx.toml is app/fh1_switch.toml (what the game
+writes on its first start) plus app/fh1_release.toml (the settings the release was tested with). Staging is
 local; publishing is the commit and push of the installer repository.
 
   tools/installer_release.py <fh1nx.nro> [--installer ../fh1-nx-installer]
@@ -19,10 +19,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # manifest field prefix, file name in the zip, source in this repository
 FILES = [
-    ('glsl', 'deko3d_glsl.bin', 'out/switch/shaders/deko3d_glsl.bin'),
+    ('glsl', 'deko3d_glsl.bin', 'out/switch/shaders_p2/deko3d_glsl.bin'),  # banjo-nx's passes (2026-11-04)
     ('library', 'fh1_shaders.nfsspv', 'out/switch/shaders/fh1_shaders.nfsspv'),
-    ('dksh', 'shadercache_dksh.bin', 'out/switch/dksh/shadercache_dksh.bin'),
+    ('dksh', 'shadercache_dksh.bin', 'out/switch/dksh_p2/shadercache_dksh.bin'),
+    ('toml', 'fh1nx.toml', 'out/switch/fh1nx.toml'),  # written below; the page adds it to new installs only
 ]
+
+
+def write_toml():
+    """The first-start settings file plus the settings the release was tested with (app/fh1_release.toml)."""
+    with open(os.path.join(ROOT, 'out/switch/fh1nx.toml'), 'w') as out:
+        for part in ('app/fh1_switch.toml', 'app/fh1_release.toml'):
+            out.write(open(os.path.join(ROOT, part)).read())
 
 
 def stage(source, release, name):
@@ -43,6 +51,7 @@ def main():
     manifest_path = os.path.join(release, 'manifest.json')
     manifest = json.load(open(manifest_path))
     build = manifest['builds'][0]
+    write_toml()
 
     # The raw NRO stays next to it for serve.py and tests (gitignored); the .gz is what gets published.
     shutil.copyfile(args.nro, os.path.join(release, 'fh1nx.nro'))

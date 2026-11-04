@@ -1,0 +1,16 @@
+
+# ---- Tested settings (shipped with the release) ------------------------------------------------------------------
+# The settings the release's frame rates were measured with. Delete a line (or this file) for the game's own value.
+
+# Car physics in steps twice as long (half as many), for every moving car, yours included. Faster in traffic and
+# races; larger steps can make springs and contacts a little less stable. 1.0 is the game's.
+fh1_fisica_ia_factor = 2.0
+
+# Less detail on cars other than yours, and their detail levels switched nearer: fewer draws in traffic. Without
+# these lines the game's own values are used (best level 0; switches at 15, 25 and 50).
+fh1_coches_ia_lod_min = 2
+fh1_coches_lod_cerca = 8.0
+fh1_coches_lod_lejos = 13.0
+fh1_coches_lod_muy_lejos = 25.0
+
+fh1_antialiasing = "fxaa"

@@ -51,9 +51,11 @@ DXC_SRC=... DXC_BUILD=... tools/installer_wasm/link_dxc_wasm.sh   # dxc (the DXC
 
 ## A new release
 
-An NRO goes out with the shader files it was tested with: the package and library from `out/switch/shaders` and the
-DKSH cache from `out/switch/dksh` (`dksh_precompile` over that package and `.local/shaders/fh1_variants.txt`, docs
-above). `tools/installer_release.py <fh1nx.nro>` copies all four into the installer's `release/`, gzips them (`-9`,
+An NRO goes out with the shader files it was tested with (the list is `FILES` in `tools/installer_release.py`; since
+v0.2.0 the banjo-nx passes package in `out/switch/shaders_p2` and its cache in `out/switch/dksh_p2`) and `fh1nx.toml`:
+`app/fh1_switch.toml` (what the game writes on its first start) plus `app/fh1_release.toml` (the settings the release
+was tested with), which the page puts in new installs only. `tools/installer_release.py <fh1nx.nro>` copies them into
+the installer's `release/`, gzips them (`-9`,
 no name or time: the page decompresses them in the browser; GitHub Pages serves files under 100 MB, and a release
 asset cannot be fetched by a page, its redirect has no CORS header) and writes their SHA-256 and sizes (uncompressed)
 into `manifest.json`. Then commit and push the installer repository; the raw `.nro` is not committed.
