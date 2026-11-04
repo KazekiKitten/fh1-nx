@@ -12,9 +12,17 @@ the GPU work is drawn straight through deko3d (no Vulkan or OpenGL in between).
 
 ## Status
 
-Work in progress. The game boots, you can drive in free roam and race, with sound. Known problems: random blurry lines
-and black lines that sometimes appear on the screen, and it doesn't reach 30 FPS yet: expect roughly 12-25 FPS at stock
-clocks depending on the area. See
+Work in progress. The game boots, you can drive in free roam and race, with sound. Known problems:
+
+- random blurry lines and black lines that sometimes appear on the screen;
+- the lighting at night looks wrong: flat and washed out, with a cyan tint (much like the daytime lighting looked
+  before it was fixed);
+- in the first-person (cockpit) view, shadows still smear;
+- one part of the world draws completely black (found 2026-10-28, frame dumps kept for the fix);
+- it doesn't reach 30 FPS: about 16 FPS on average in free roam at stock clocks (7-28 depending on the area). The
+  CPU is the limit, so overclocking the CPU helps most.
+
+See
 [docs/performance-history.md](docs/performance-history.md) for where the time goes and what's been done about it.
 
 > [!WARNING]

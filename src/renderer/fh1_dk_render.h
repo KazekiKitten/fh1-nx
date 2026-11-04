@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <deko3d.h>
 
 #include <array>
@@ -232,7 +234,7 @@ class RenderDk final : public DestinosNativos {
   // instead of Full ones. rop_sin_barrera_: render target writes since the last barrier that made them visible to
   // sampling; copia3d_pendiente_: a copy since then, which the next draw or clear waits for.
   bool Copiar3D(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto, ImagenDk& destino,
-                uint32_t dx, uint32_t dy, float escala = 1.0f);
+                uint32_t dx, uint32_t dy, float escala = 1.0f, const DkShader* fs = nullptr, uint32_t ranura_estencil = 0);
   bool rop_sin_barrera_ = true;
   bool copia3d_pendiente_ = false;
   uint64_t copias_3d_ = 0, barreras_fragmentos_ = 0;
@@ -441,6 +443,7 @@ class RenderDk final : public DestinosNativos {
   void LiberarDescriptoresDe(uint64_t serie);
   void EscribirDescriptorImagen(uint32_t ranura, const DkImageView& vista);
   void SoltarTexturasSiHaceFalta();
+  uint64_t siguiente_intento_descriptores_ = 0;
 
   deko::BaseDeko3d& proveedor_;
   const fh1::deko::PaqueteGlsl& paquete_;
@@ -523,6 +526,8 @@ class RenderDk final : public DestinosNativos {
   std::unordered_map<uint32_t, uint32_t> samplers_;  // key -> descriptor
   uint32_t siguiente_sampler_ = 1;
   std::array<ImagenDk, 3> vacias_;
+  ImagenDk mascara_luz_;  // FH1-nx: the shadow mask with shadows off: every pixel lit (descriptor kRanuraMascaraLuz)
+  uint64_t mascara_resuelta_en_ = 0;  // the frame of the game's last resolve of the mask
   std::vector<uint8_t> temporal_;  // untiled texture levels before they go to the upload ring
   // Per fetch constant, within one frame: the slot, the size and whether it is a point sample.
   struct CacheFetch {
@@ -586,6 +591,12 @@ class RenderDk final : public DestinosNativos {
     uint64_t serie = UINT64_MAX, version = UINT64_MAX;
   };
   std::unordered_map<uint64_t, Escalada> escaladas_;
+  // FH1-nx: a depth resolve sampled as 8_8_8_8 (ResueltaBytesProfundidad).
+  std::unordered_map<uint32_t, Escalada> bytes_profundidad_;
+  DkShader fs_bytes_{};
+  bool fs_bytes_intentado_ = false, fs_bytes_valido_ = false;
+  const ImagenDk* ResueltaBytesProfundidad(uint32_t base, const ImagenDk& fuente);
+  uint32_t VistaEstencilDe(const ImagenDk& imagen);
   const ImagenDk* ResueltaEscalada(uint32_t base, const ImagenDk& fuente, int32_t ajuste);  // FH1-nx: the faces of a cube that is not made from them, logged once  // draws skipped while their shader compiles in the background
   // Background compiles (the exact vertex shader variant, while the one with every interpolator draws). The
   // worker's callback outlives this object if it has to, so its mailbox is shared.
@@ -803,6 +814,7 @@ class RenderDk final : public DestinosNativos {
   // FH1-nx: SharedConstants, 1488 bytes (shader_common.h), and the vertex inputs' table after it.
   static constexpr uint32_t kPalabrasCompartidas = fh1::deko::kPalabraTablaEntradas + fh1::deko::kPalabrasTablaEntradas;
   uint32_t compartidas_previas_[kPalabrasCompartidas] = {};
+  bool ventana_previa_ = true;  // the last draw wrote the shared block's fetch-window words (EmpujarCompartidas)
   DkGpuAddr compartidas_gpu_ = 0;
   uint64_t compartidas_trabajo_ = UINT64_MAX;
   float pase_escala_ = 1.0f;
@@ -835,6 +847,9 @@ class RenderDk final : public DestinosNativos {
   std::unordered_map<uint32_t, uint64_t> causas_;
   std::unordered_map<uint32_t, bool> avisados_;
   uint64_t informe_ns_ = 0;
+  // Frame times between the report's lines (what a 30 FPS player feels: a frame over 33.3 ms is shown for 50).
+  uint64_t cuadro_ns_ = 0, cuadro_max_ns_ = 0;
+  uint32_t cuadros_sobre_35_ = 0, cuadros_sobre_50_ = 0, cuadros_medidos_ = 0;
   uint64_t informe_dibujos_ = 0, informe_fotogramas_ = 0;
   // The counters at the previous report: the report gives what happened in its interval
   uint64_t informe_copias_ = 0, informe_borrados_ = 0, informe_barreras_ = 0, informe_creadas_ = 0;

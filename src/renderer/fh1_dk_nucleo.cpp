@@ -2,6 +2,8 @@
 
 #include "fh1_dk_nucleo.h"
 
+#include <rex/cvar.h>
+
 #include <switch.h>
 
 #include <algorithm>
@@ -9,6 +11,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+
+REXCVAR_DEFINE_BOOL(fh1_dk_subida_con_cache, true, "FH1",
+                    "The upload ring (vertices, indices, constants) in CPU-cached memory, flushed before each submit "
+                    "(sa2-nx measured 5,251 MB/s of writes there against 2,506 uncached). False: uncached, as before")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
 namespace fh1::deko {
 namespace {
@@ -237,7 +244,10 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
     memoria_previos_ =
         CrearBloque(n * (config_.kb_previos << 10), kSinCacheCpu, "pre-list memory (per slot)");
   }
-  subida_ = CrearBloque(n * (config_.mb_subida << 20), kSinCacheCpu, "upload ring (per slot)");
+  subida_con_cache_ = REXCVAR_GET(fh1_dk_subida_con_cache);
+  subida_ = CrearBloque(n * (config_.mb_subida << 20),
+                        subida_con_cache_ ? uint32_t(DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached) : kSinCacheCpu,
+                        "upload ring (per slot)");
   subida_cpu_ = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(subida_));
   subida_gpu_ = dkMemBlockGetGpuAddr(subida_);
   codigo_ = CrearBloque(config_.mb_codigo << 20, kSinCacheCpu | DkMemBlockFlags_Code, "shader code");
@@ -356,6 +366,7 @@ void Nucleo::EmpezarTrabajo(uint64_t trabajo) {
   }
   r.por_liberar.clear();
   r.subida_usada = 0;
+  r.subida_publicada = 0;
   // dkCmdBufClear rewinds to the start of the last piece of memory given (deko3d 0.5.0), which belongs to another
   // slot: the slot's first piece is given again explicitly, as deko_examples' CCmdMemRing does.
   dkCmdBufClear(comandos_);
@@ -424,8 +435,21 @@ DkCmdList Nucleo::CerrarPrevios() {
   return dkCmdBufFinishList(previos_);
 }
 
+// What this slot's commands read and the CPU cache still holds, before the GPU can see those commands. A line shared
+// with the next reservation is flushed again next time, since each range starts where the last one ended.
+void Nucleo::PublicarSubida() {
+  Ranura& r = ranuras_[ranura_];
+  if (!subida_con_cache_ || r.subida_usada == r.subida_publicada) {
+    return;
+  }
+  dkMemBlockFlushCpuCache(subida_, ranura_ * (config_.mb_subida << 20) + r.subida_publicada,
+                          r.subida_usada - r.subida_publicada);
+  r.subida_publicada = r.subida_usada;
+}
+
 void Nucleo::TerminarTrabajo() {
   Ranura& r = ranuras_[ranura_];
+  PublicarSubida();
   const DkCmdList previa = CerrarPrevios();
   dkCmdBufSignalFence(comandos_, &r.valla, true);
   r.vallada = true;
@@ -444,6 +468,7 @@ void Nucleo::TerminarTrabajo() {
 }
 
 void Nucleo::EnviarParcial() {
+  PublicarSubida();
   const DkCmdList previa = CerrarPrevios();
   if (previa) {
     disp_->Enviar(previa, dkCmdBufFinishList(comandos_), "a partial submit");

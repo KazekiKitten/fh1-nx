@@ -16,7 +16,8 @@
 //
 // Every shader in the package, in the variants the renderer asks for (RenderDk::ShaderDe, fh1_dk_dibujos.cpp):
 //   vertex shaders: constant 908 = 0 (kValores), with the inputs rebuilt from the draw's table (RemapearEntradas),
-//                   one text whatever vertex declaration the game draws it with;
+//                   one text whatever vertex declaration the game draws it with; and with 905 = 0 too (the
+//                   depth-only variant, fh1_dk_vs_solo_posicion);
 //   pixel shaders:  908 = 0, 903 = the alpha function + 1 (fh1_dk_alfa_constante), 909 = early Z (0, 1).
 // The alpha functions are --alpha's (default 8, 7, 5 and 0: no test, GEQUAL, which alpha to mask also becomes,
 // GREATER, and the function read at run time, fh1_dk_alfa_constante = false: sa2-nx's guide, Traps, has the alpha
@@ -200,6 +201,13 @@ int main(int argc, char** argv) {
       }
       anadir(true, std::move(texto));
       anadir(true, base);  // fh1_dk_tabla_entradas = false: the shader as declared, for the identity layouts
+      // fh1_dk_vs_solo_posicion: the depth-only variant (905 = 0); the same text as above when 905 is not declared.
+      {
+        const ConstanteEspecializacion solo[] = {{908, 0}, {905, 0}};
+        std::string error_solo;
+        std::string texto_solo = fh1::deko::RemapearEntradas(fh1::deko::Variante(glsl, declaradas, solo), &error_solo);
+        if (error_solo.empty()) anadir(true, std::move(texto_solo));
+      }
       continue;
     }
     ++ps;

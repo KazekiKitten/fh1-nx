@@ -29,6 +29,7 @@ REXCVAR_DEFINE_INT32(fh1_nativo_copia, 1, "FH1",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 extern "C" REX_FUNC(__imp__sub_82A7B3C4);
+extern "C" REX_FUNC(__imp__sub_823F3138);
 
 namespace {
 
@@ -63,4 +64,17 @@ extern "C" REX_FUNC(sub_82A7B3C4) {
   ctx.r3.u64 = uint64_t(destino) + bytes;
   ctx.r4.u64 = uint64_t(origen) + 16 + bytes;  // its first lvx reads from r4 + 16
   ctx.r5.u64 = 0;
+}
+
+// The game's other memcpy (sub_823F3138: r3 the destination, returned, r4 the source, r5 the bytes), used by FMOD and the
+// main thread. Without overlap the result is the same bytes (its dcbzl only touches lines it then fills).
+extern "C" REX_FUNC(sub_823F3138) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_copia);
+  const uint32_t destino = ctx.r3.u32, origen = ctx.r4.u32, bytes = ctx.r5.u32;
+  if (modo == 0 || bytes == 0 || (uint64_t(destino) < uint64_t(origen) + bytes && uint64_t(origen) < uint64_t(destino) + bytes) ||
+      !UnaRegion(destino, bytes) || !UnaRegion(origen, bytes)) {
+    __imp__sub_823F3138(ctx, base);
+    return;
+  }
+  std::memcpy(Host(base, destino), Host(base, origen), bytes);
 }

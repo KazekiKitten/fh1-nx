@@ -33,8 +33,8 @@ uint64_t Clave(uint64_t datos, uint32_t bytes, uint64_t modo) {
   return x;
 }
 
-// The content hashes of a range, in 64-byte lines: the whole range (every line, in order) and each phase p (the lines
-// i with i % kFases == p, then the first and the last). A line is hashed with XXH3 and folded in with a multiply-xor
+// The content hashes of a range, in 64-byte lines: the whole range (every line, in order) and each phase p of n (the
+// lines i with i % n == p, then the first and the last). A line is hashed with XXH3 and folded in with a multiply-xor
 // step; the phase hashes and the whole one come from the same line hashes, so one pass gives all of them.
 constexpr uint32_t kLinea = 64;
 
@@ -70,47 +70,74 @@ uint64_t HuellaLinea(const uint8_t* datos, uint32_t bytes, uint32_t i) {
 #endif
 }
 
+// The lines a check reads are asked for before the first is hashed: most are not in the cache (the geometry was
+// written frames ago), and one miss at a time left the ring thread waiting on the first load of each line (half of
+// Consultar's samples on the console, 2026-10-28); asked together, the misses overlap.
+constexpr uint32_t kAdelanto = 8;  // lines asked for ahead of the one being hashed
+
+void Pedir(const uint8_t* datos, uint32_t bytes, uint32_t i) {
+  if (i * kLinea < bytes) {
+    __builtin_prefetch(datos + i * kLinea);
+  }
+}
+
 }  // namespace
 
-uint64_t AlmacenGeometria::Huellas(const uint8_t* datos, uint32_t bytes, uint64_t* fases) {
+uint32_t Plegar32(uint64_t h) { return uint32_t(h ^ (h >> 32)); }
+
+uint64_t AlmacenGeometria::Huellas(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t* fases) {
   const uint32_t lineas = (bytes + kLinea - 1) / kLinea;
-  if (lineas <= kFases) {
+  if (lineas <= n) {
     return XXH3_64bits(datos, bytes);  // too small for a sample to save anything
   }
   uint64_t completa = 0x243F6A8885A308D3ull;
-  for (uint32_t p = 0; p < kFases; ++p) {
-    fases[p] = 0x13198A2E03707344ull + p;
+  uint64_t f[kFasesMax];
+  for (uint32_t p = 0; p < n; ++p) {
+    f[p] = 0x13198A2E03707344ull + p;
   }
   uint64_t primera = 0, ultima = 0;
-  for (uint32_t i = 0; i < lineas; ++i) {
+  for (uint32_t i = 0; i < kAdelanto; ++i) {
+    Pedir(datos, bytes, i);
+  }
+  for (uint32_t i = 0, p = 0; i < lineas; ++i, p = p + 1 == n ? 0 : p + 1) {
+    Pedir(datos, bytes, i + kAdelanto);
     const uint64_t h = HuellaLinea(datos, bytes, i);
     completa = Plegar(completa, h);
-    fases[i % kFases] = Plegar(fases[i % kFases], h);
+    f[p] = Plegar(f[p], h);
     if (i == 0) {
       primera = h;
     }
     ultima = h;
   }
-  for (uint32_t p = 0; p < kFases; ++p) {
-    fases[p] = Plegar(Plegar(fases[p], primera), ultima);
+  for (uint32_t p = 0; p < n; ++p) {
+    fases[p] = Plegar32(Plegar(Plegar(f[p], primera), ultima));
   }
   return completa;
 }
 
-uint64_t AlmacenGeometria::HuellaFase(const uint8_t* datos, uint32_t bytes, uint32_t fase, uint64_t& leidos) {
+uint32_t AlmacenGeometria::HuellaFase(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t fase,
+                                      uint64_t& leidos) {
   const uint32_t lineas = (bytes + kLinea - 1) / kLinea;
   uint64_t h = 0x13198A2E03707344ull + fase;
-  for (uint32_t i = fase; i < lineas; i += kFases) {
+  Pedir(datos, bytes, 0);
+  Pedir(datos, bytes, lineas - 1);
+  for (uint32_t k = 0, i = fase; k < kAdelanto && i < lineas; ++k, i += n) {
+    Pedir(datos, bytes, i);
+  }
+  for (uint32_t i = fase; i < lineas; i += n) {
+    Pedir(datos, bytes, i + kAdelanto * n);
     h = Plegar(h, HuellaLinea(datos, bytes, i));
     leidos += kLinea;
   }
   leidos += 2 * kLinea;
-  return Plegar(Plegar(h, HuellaLinea(datos, bytes, 0)), HuellaLinea(datos, bytes, lineas - 1));
+  return Plegar32(Plegar(Plegar(h, HuellaLinea(datos, bytes, 0)), HuellaLinea(datos, bytes, lineas - 1)));
 }
 
-void AlmacenGeometria::Crear(Nucleo& nucleo, uint32_t mb, bool muestreo) {
+void AlmacenGeometria::Crear(Nucleo& nucleo, uint32_t mb, bool muestreo, uint32_t fases, uint32_t intervalo_max) {
   nucleo_ = &nucleo;
   muestreo_ = muestreo;
+  intervalo_max_ = std::max<uint32_t>(intervalo_max, 1);
+  fases_ = std::clamp<uint32_t>(fases, 2, kFasesMax);
   if (!mb) {
     return;
   }
@@ -188,6 +215,24 @@ void AlmacenGeometria::NuevoFotograma(uint64_t fotograma) {
   }
 }
 
+void AlmacenGeometria::AnticiparSlot(const uint8_t* datos, uint32_t bytes, uint64_t modo) const {
+  if (activo() && bytes) {
+    __builtin_prefetch(&rapida_[Clave(uint64_t(reinterpret_cast<uintptr_t>(datos)), bytes, modo) & (kRapidas - 1)]);
+  }
+}
+
+void AlmacenGeometria::AnticiparEntrada(const uint8_t* datos, uint32_t bytes, uint64_t modo) const {
+  if (!activo() || !bytes) {
+    return;
+  }
+  const uint64_t clave = Clave(uint64_t(reinterpret_cast<uintptr_t>(datos)), bytes, modo);
+  const Rapida& rapida = rapida_[clave & (kRapidas - 1)];
+  if (rapida.entrada && rapida.clave == clave) {
+    __builtin_prefetch(rapida.entrada);
+    __builtin_prefetch(reinterpret_cast<const uint8_t*>(rapida.entrada) + 64);
+  }
+}
+
 AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, uint32_t bytes, uint64_t modo,
                                                         uint32_t bytes_host, uint8_t*& destino) {
   destino = nullptr;
@@ -234,29 +279,38 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   } else if (e.volatil_hasta > fotograma_) {
     ++estadisticas_.volatiles;
     return {};
+  } else if (e.tam && fotograma_ <= e.confiar_hasta) {
+    // Stable: unchanged at its last checks, and inside the interval they earned (fh1_dk_geometria_intervalo_max).
+    e.epoca = epoca_;
+    ++estadisticas_.confiadas;
+    ++estadisticas_.aciertos;
+    estadisticas_.bytes_aciertos += bytes;
+    return {&e, gpu_ + e.offset, e.vmin, e.vmax};
   }
   e.epoca = epoca_;
-  // A stored range with its phase hashes: one eighth of its lines (rotating, so every line is read at least once
-  // every kFases frames) plus the first and the last. The guard: the first kMuestrasGuardia sampled checks also hash
+  // A stored range with its phase hashes: one in fases_ of its lines (rotating, so every line is read at least once
+  // every fases_ frames) plus the first and the last. The guard: the first kMuestrasGuardia sampled checks also hash
   // everything, and one disagreement switches sampling off.
   if (e.tam && e.fases_validas && muestreo_) {
-    const uint32_t fase = uint32_t((fotograma_ + (e.datos >> 6)) % kFases);
+    const uint32_t fase = uint32_t((fotograma_ + (e.datos >> 6)) % fases_);
     uint64_t leidos = 0;
-    const bool muestra_igual = HuellaFase(datos, bytes, fase, leidos) == e.fases[fase];
+    const bool muestra_igual = HuellaFase(datos, bytes, fases_, fase, leidos) == e.fases[fase];
     estadisticas_.bytes_huella += leidos;
     ++estadisticas_.muestreos;
     if (muestra_igual && estadisticas_.muestreos > kMuestrasGuardia) {
       e.cambios = 0;
+      Estable(e);
       ++estadisticas_.aciertos;
       estadisticas_.bytes_aciertos += bytes;
       return {&e, gpu_ + e.offset, e.vmin, e.vmax};
     }
     if (muestra_igual) {
-      uint64_t fases[kFases];
-      const uint64_t completa = Huellas(datos, bytes, fases);
+      uint32_t fases[kFasesMax];
+      const uint64_t completa = Huellas(datos, bytes, fases_, fases);
       estadisticas_.bytes_huella += bytes;
       if (completa == e.huella) {
         e.cambios = 0;
+        Estable(e);
         ++estadisticas_.aciertos;
         estadisticas_.bytes_aciertos += bytes;
         return {&e, gpu_ + e.offset, e.vmin, e.vmax};
@@ -269,23 +323,24 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
     }
     // The sample changed (or disagreed): the whole path below decides.
   }
-  uint64_t fases[kFases];
-  const uint64_t huella = Huellas(datos, bytes, fases);
+  uint32_t fases[kFasesMax];
+  const uint64_t huella = Huellas(datos, bytes, fases_, fases);
   estadisticas_.bytes_huella += bytes;
-  const bool con_fases = (bytes + kLinea - 1) / kLinea > kFases;
+  const bool con_fases = (bytes + kLinea - 1) / kLinea > fases_;
   if (nueva) {
     e.huella = huella;  // first sighting: the ring this time
     e.fases_validas = con_fases;
-    std::copy(fases, fases + kFases, e.fases);
+    std::copy(fases, fases + fases_, e.fases);
     return {};
   }
   if (huella == e.huella) {
     if (con_fases && !e.fases_validas) {
       e.fases_validas = true;
-      std::copy(fases, fases + kFases, e.fases);
+      std::copy(fases, fases + fases_, e.fases);
     }
     e.cambios = 0;
     if (e.tam) {
+      Estable(e);
       ++estadisticas_.aciertos;
       estadisticas_.bytes_aciertos += bytes;
       return {&e, gpu_ + e.offset, e.vmin, e.vmax};
@@ -301,14 +356,23 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   }
   // Changed: a new block next time it is stable; changing again, to the ring for a while.
   ++estadisticas_.cambios;
+  e.intervalo = 1;
+  e.confiar_hasta = 0;
   e.huella = huella;
   e.fases_validas = con_fases;
-  std::copy(fases, fases + kFases, e.fases);
+  std::copy(fases, fases + fases_, e.fases);
   SoltarBloque(e);
   if (++e.cambios >= 2) {
     e.volatil_hasta = fotograma_ + kFotogramasVolatil;
   }
   return {};
+}
+
+void AlmacenGeometria::Estable(Entrada& e) {
+  // Checked and unchanged: its interval doubles up to intervalo_max_. An interval of 1 trusts nothing: a new epoch in
+  // the same frame (a new work, a guest wait for the GPU) checks it again, as before.
+  e.intervalo = std::min(e.intervalo * 2, intervalo_max_);
+  e.confiar_hasta = e.intervalo > 1 ? fotograma_ + e.intervalo - 1 : 0;
 }
 
 void AlmacenGeometria::Admitida(const Resultado& r) {

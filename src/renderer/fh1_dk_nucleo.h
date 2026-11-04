@@ -245,6 +245,7 @@ class Nucleo {
     DkFence valla{};
     bool vallada = false;
     uint32_t subida_usada = 0;
+    uint32_t subida_publicada = 0;  // of subida_usada, flushed (fh1_dk_subida_con_cache)
     MemoriaRanura comandos, previos;
     std::vector<BloqueImagen> por_liberar;
   };
@@ -273,6 +274,8 @@ class Nucleo {
              consultas_ = nullptr;
   std::vector<DkMemBlock> bloques_lectura_;
   uint8_t* subida_cpu_ = nullptr;
+  bool subida_con_cache_ = false;
+  void PublicarSubida();
   DkGpuAddr subida_gpu_ = 0;
   uint8_t* consultas_cpu_ = nullptr;
   DkGpuAddr consultas_gpu_ = 0;

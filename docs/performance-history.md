@@ -27,11 +27,16 @@ rates depend a lot on where you drive, so each one says where it was taken.
 | 11. Hand-written natives of FMOD's mixer | the reverb from 3.9 % to 1.8 % of the console's CPU samples |
 | 12. PGO | broke the picture (exploded vertices): the same cause as step 7 |
 | 13. The game's bulk copy found and replaced | no-`volatile` works: the game threads about 30 % cheaper |
+| 14. No-`volatile` + LTO + PGO as one build; the list compiler tried | 14.7 FPS; the list compiler saved ~1 ms |
+| 15. The command thread's leftovers (a settings file, memory waits, an allocation per shader load) | command thread 55.9 -> 37.3 ms a frame, 15.8 FPS |
+| 16. FMOD mixing at 24 kHz | FMOD's thread 26.0 -> 14.5 ms a frame, all threads 199 -> 178 ms, 17.6 FPS |
 
-Where it stands: the CPU sets the pace. The GPU sits idle 30-50 ms a frame waiting for work, and all three cores are
-full (about 310 % of 300 %). Free roam runs at roughly 10-16 FPS at stock clocks. With step 13 the game's own code is
-about 30 % cheaper, but the renderer's command thread now needs about 61 ms of every frame by itself and the cores
-stay full, so the frame rate has not moved yet: that thread is the next target.
+Where it stands: every thread is CPU-bound and the three cores are full (about 295 % of 300 %), so the frame rate
+follows the CPU clock: about 16 FPS at stock clocks in free roam (7-28 depending on the area), about 24 with the CPU
+overclocked to 2397 MHz. No single thread sets the pace any more: per frame at stock, the renderer's command thread
+37 ms, the game's main thread 29, its Direct3D layer 27, physics 26, and audio about 50 across four threads (FMOD's
+mixer 26, its streams and decoders the rest). The GPU is busy about 44 ms a frame (copies and clears are much of it),
+so it becomes the limit near 20 FPS.
 
 ## 1. The GPU budget, before any renderer code
 
@@ -184,9 +189,62 @@ against the renderer's command thread, whose code did not change, the game's thr
 game thread 0.85 -> 0.62 of that thread's time, the physics workers 0.76 -> 0.54, FMOD 0.80 -> 0.49. The frame rate
 did not move, because the three cores stay full and the renderer's command thread alone needs about 61 ms a frame.
 
+## 14. One release build, and the list compiler
+
+The no-`volatile` sources, LTO and PGO (the earlier profile) went into one build (`out/nx-lto-novol`): 14.7 FPS at
+stock clocks, the command thread 55.9 ms a frame, all threads 225 ms of CPU a frame (-10 % against step 13).
+
+The Pinyon Shift research's list compiler (FH1 draws 64-77 % of its geometry from Direct3D display lists, run every
+frame) turns a list into host operations once and replays them. In verify mode it matched the decoded lists over about
+2.2 million runs. With its page watch on (it notices when the game rewrites a list) the game crashed: the watch
+corrupted guest memory, an open bug. Without the watch it ran: 475,000 lists replayed in 600 frames, and the command
+thread went from 55.9 to 54.8 ms, within noise. The packets were never the expensive part: the renderer's work per
+draw and the register writes are.
+
+SA2's direct state records (the porting guide's section 10.1) were looked at for the same reason and not built: its
+own notes name two cases they do not handle, command buffers run several times and predicated tiling, and FH1 does
+both for most of its draws.
+
+## 15. The command thread's leftovers: 55.9 to 37.3 ms
+
+The profile's stack samples split the command thread's frame into the renderer's work for each draw (about 28 ms,
+10 us a draw) and the packets, register writes and shader loads around it. Three things in it were not work at all:
+
+- **A settings file kept a switched-off feature on.** The later-tile buffer skip had been made off by default after
+  it proved a net loss, but the player's `fh1nx.toml` still said `true`: in the last session it captured 22,599
+  buffers to replace 95. The same trap nfsmw-nx's history warns about.
+- **An allocation for every shader load,** about 6,300 loads a frame: the SDK wrapped each in a `std::function`
+  whose captures did not fit its inline storage. Called directly now (the fix existed but missed the previous build
+  by 20 minutes).
+- **Waiting for memory in the geometry check.** Each frame the renderer re-checks the vertex and index data it keeps
+  on the GPU (about 2 MB hashed a frame). Half of that function's samples sat on the first load of each 64-byte line:
+  the data was written frames ago and is not in the cache, and the lines were read one miss at a time. They are now
+  asked for ahead (prefetched), so the misses overlap.
+
+Result (82 windows at stock clocks): the command thread 55.9 -> 37.3 ms a frame (-33 %), all threads 225 -> 199 ms
+of CPU a frame (-11 %), 14.7 -> 15.8 FPS on average. The frame rate moved less than the thread, because the three
+cores stay full: the other threads take the time it freed. The same session's overclocked windows (CPU 2397 MHz,
+memory 1600 MHz) ran about 24 FPS, but the command thread only went from 37.3 to 31.3 ms a frame: much of its time is
+waiting for memory, which the CPU clock does not speed up.
+
+## 16. FMOD mixing at 24 kHz
+
+FMOD mixes the game's sound in software at 48 kHz: its DSP graph, reverb, filters and mixes run 48,000 times a
+second per channel, a fixed cost a second that takes a bigger share of each frame the higher the frame rate. Its
+constructor stores that rate in one field, read by about 38 of its functions (the output format, the DSP timing,
+every effect's coefficients): FMOD is built to run at other rates. `fh1_audio_mezcla_hz = 24000` sets that field
+after the constructor, and the native audio output plays the 24 kHz result by doubling each frame (halfway from the
+one before it, then itself). The sound loses what is above 12 kHz; the player heard no difference.
+
+Result (37 windows at stock clocks, another part of the map than step 15's): FMOD's thread 26.0 -> 14.5 ms a frame
+(-44 %), all threads 199 -> 178 ms of CPU a frame, 17.6 FPS on average. It is the default from then on.
+
 ## What's next
 
-By expected gain: the renderer's command thread (about 61 ms a frame, the largest single consumer, and the serial part of
-every frame); the no-`volatile` build with LTO as the release build; PGO tried again with step 13's fix; more
-hand-written natives from the next console profile (physics and FMOD's DSP graph are the largest left); then the GPU's
-copies and clears (26-37 ms of GPU work a frame), which will matter once the CPU stops being the limit.
+By expected gain, now that every thread is CPU-bound and the cores are full (docs/native-plan.md has the plan):
+the renderer's command thread (about 37-43 ms a frame: register writes, packet decoding and about 6,300 shader loads
+a frame, and 10 us of recording per draw); the page watch's memory corruption (it blocks the SDK's shader-load cache
+and the list compiler's replay); native versions of the vehicle physics (12 functions are half of its ~29 ms a frame)
+and of FMOD's remaining hot functions; the Direct3D layer replaced at its interface (about 21 ms of the game's render
+thread and much of the command thread); then the GPU's copies and clears (a replayed frame spends about 24 of its
+43 ms of GPU time on copies), which become the limit near 20 FPS.

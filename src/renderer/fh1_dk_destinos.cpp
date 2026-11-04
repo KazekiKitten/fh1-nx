@@ -1,3 +1,4 @@
+#include <atomic>
 // FH1-nx - deko3d renderer: frames and work slots, render targets, copies (resolve and clear), the output pass with
 // the game's gamma ramp, the DKSH cache file and the statistics. See fh1_dk_render.h.
 
@@ -174,15 +175,35 @@ REXCVAR_DEFINE_INT32(fh1_dk_geometria_mb, 64, "FH1",
     .range(0, 256)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_geometria_muestreo, true, "FH1",
-                    "deko3d: los rangos guardados se recomprueban leyendo 1 de cada 8 lineas de 64 bytes (rotando, "
-                    "asi cada linea se lee al menos cada 8 fotogramas) mas la primera y la ultima, en vez de todo. Las "
-                    "20000 primeras comprobaciones hacen tambien la huella completa: con un solo desacuerdo se apaga "
-                    "solo. false = huella completa cada fotograma")
+                    "deko3d: los rangos guardados se recomprueban leyendo 1 de cada fh1_dk_geometria_fases lineas de "
+                    "64 bytes (rotando, asi cada linea se lee al menos cada fh1_dk_geometria_fases fotogramas) mas la "
+                    "primera y la ultima, en vez de todo. Las 20000 primeras comprobaciones hacen tambien la huella "
+                    "completa: con un solo desacuerdo se apaga solo. false = huella completa cada fotograma")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(fh1_dk_geometria_fases, 8, "FH1",
+                     "deko3d, con fh1_dk_geometria_muestreo: en cuantas fases se reparten las lineas de un rango "
+                     "guardado (2-16). Cada fotograma se lee una: 8 lee 1/8 de los bytes, 16 la mitad de eso. Un "
+                     "rango reescrito entero se ve al fotograma siguiente con cualquier valor; un cambio de pocas "
+                     "lineas, en hasta este numero de fotogramas")
+    .range(2, 16)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(fh1_dk_geometria_intervalo_max, 4, "FH1",
+                     "deko3d: un rango guardado que una comprobacion encuentra igual se da por bueno sin comprobarlo "
+                     "en sus fotogramas siguientes, el intervalo doblandose con cada comprobacion igual hasta este "
+                     "numero de fotogramas (4 desde el 2026-10-29: 2 MB -> 0,6-1,1 MB de huellas por fotograma en la "
+                     "consola, sin defectos vistos; 1: cada fotograma). Un cambio lo devuelve a cada fotograma; un "
+                     "rango que el juego reescribe de vez en cuando puede verse con sus vertices anteriores hasta este "
+                     "numero de fotogramas")
+    .range(1, 16)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 extern "C" void RexSwitchPerfCount(unsigned id);
 
 // The 30 FPS guard (fh1_guardia_30) lives in fh1_recorte_sombras.cpp.
+// FH1-nx: the game has resolved its shadow mask at least once (shadows off waits for it: graphics_hooks.cpp).
+static std::atomic<bool> g_mascara_sombras_vista{false};
+bool Fh1MascaraSombrasVista() { return g_mascara_sombras_vista.load(std::memory_order_relaxed); }
+
 namespace fh1::guardia30 {
 void Latir(double ms);
 }  // namespace fh1::guardia30
@@ -376,7 +397,7 @@ RenderDk::RenderDk(deko::BaseDeko3d& proveedor, rex::memory::Memory* memoria, co
   config.kb_previos = 512;
   config.mb_codigo = 16;
   config.mb_trozo_imagenes = 32;
-  config.descriptores_imagen = 8192;
+  config.descriptores_imagen = 16384;
   config.descriptores_sampler = 1024;
   config.s_cuelgue = uint32_t(std::max(0, int(REXCVAR_GET(fh1_dk_cuelgue_s))));
   config.al_colgarse = [this] { InformeDeCuelgue(); };
@@ -385,7 +406,9 @@ RenderDk::RenderDk(deko::BaseDeko3d& proveedor, rex::memory::Memory* memoria, co
     config.al_cerrar_previos = [this](DkCmdBuf previos) { MarcarPaso(previos, 2); };
   }
   nucleo_.Crear(proveedor_.dispositivo(), config);
-  geometria_.Crear(nucleo_, uint32_t(REXCVAR_GET(fh1_dk_geometria_mb)), REXCVAR_GET(fh1_dk_geometria_muestreo));
+  geometria_.Crear(nucleo_, uint32_t(REXCVAR_GET(fh1_dk_geometria_mb)), REXCVAR_GET(fh1_dk_geometria_muestreo),
+                   uint32_t(REXCVAR_GET(fh1_dk_geometria_fases)),
+                   uint32_t(REXCVAR_GET(fh1_dk_geometria_intervalo_max)));
   descriptores_por_liberar_.resize(kRanuras);
   lecturas_.resize(kRanuras);
   marcas_.resize(kRanuras);
@@ -765,9 +788,10 @@ void RenderDk::AntesDe3D() {
 }
 
 bool RenderDk::Copiar3D(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto,
-                        ImagenDk& destino, uint32_t dx, uint32_t dy, float escala) {
+                        ImagenDk& destino, uint32_t dx, uint32_t dy, float escala, const DkShader* fs,
+                        uint32_t ranura_estencil) {
   const bool z = destino.profundidad;
-  if (!vs_salida_valido_ || !(z ? fs_copia_profundidad_valido_ : fs_copia_color_valido_)) {
+  if (!vs_salida_valido_ || !(fs || (z ? fs_copia_profundidad_valido_ : fs_copia_color_valido_))) {
     return false;
   }
   AsegurarTrabajo();
@@ -780,7 +804,7 @@ bool RenderDk::Copiar3D(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32
   std::memcpy(ubo.cpu, desplazamiento, sizeof(desplazamiento));
   const float escalas[4] = {escala, escala, escala, escala};
   std::memcpy(static_cast<uint8_t*>(ubo.cpu) + sizeof(desplazamiento), escalas, sizeof(escalas));
-  const uint32_t ranura = VistaDe(origen, 0x688, z ? 0 /* RRRR */ : 0x688);
+  const uint32_t ranura = VistaDe(origen, 0x688, z || fs ? 0 /* RRRR */ : 0x688);
   DkCmdBuf cmd = nucleo_.comandos();
   MarcarGpu(kGpuCopias);
   if (transferencia_sin_barrera_) {
@@ -834,10 +858,13 @@ bool RenderDk::Copiar3D(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32
   dkCmdBufBindDepthStencilState(cmd, &ds);
   dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
   dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
-  const DkShader* shaders[2] = {&vs_salida_, z ? &fs_copia_profundidad_ : &fs_copia_color_};
+  const DkShader* shaders[2] = {&vs_salida_, fs ? fs : z ? &fs_copia_profundidad_ : &fs_copia_color_};
   dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
   dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, ubo.gpu, 256);
   dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(ranura, 0));
+  if (fs) {
+    dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, dkMakeTextureHandle(ranura_estencil, 0));
+  }
   dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
   ++copias_3d_;
   copia3d_pendiente_ = true;
@@ -1170,6 +1197,10 @@ ImagenDk* RenderDk::DestinoProfundidad(uint32_t base, uint32_t formato, uint32_t
 
 RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato,
                                               bool intercambio_rb, bool profundidad, int32_t sesgo) {
+  if (base == kMascaraSombras) {
+    mascara_resuelta_en_ = fotograma_;
+    g_mascara_sombras_vista.store(true, std::memory_order_relaxed);
+  }
   if (!ancho || !alto) {
     Rechazar(9, "copy to a texture of size 0");
     return nullptr;
@@ -1326,6 +1357,64 @@ const ImagenDk* RenderDk::ResueltaEscalada(uint32_t base, const ImagenDk& fuente
   }
   e.imagen.sesgo = -ajuste;
   e.imagen.intercambio_rb = fuente.intercambio_rb;
+  return &e.imagen;
+}
+
+// FH1-nx: FH1's motion blur (and any other 8_8_8_8 fetch of a depth resolve) reads the raw D24FS8 word as bytes and decodes the
+// 20e4 float and the stencil itself. Depth is a Z24S8 image here, whose samples are not those bytes, so the shader read the
+// depth as an object id and took another object's matrix: the bands and squares of blur (docs/progress.md, 2026-11-02). This
+// is the word the Xenos would hold, once per resolve: R stencil, G low, B middle, A the exponent's byte.
+static const char kFsBytesProfundidad[] = R"(#version 460
+layout(binding = 0) uniform sampler2D profundidad;
+layout(binding = 1) uniform usampler2D estencil;
+layout(location = 0) out vec4 salida;
+void main() {
+  const ivec2 p = ivec2(gl_FragCoord.xy);
+  const float d = texelFetch(profundidad, p, 0).r;
+  uint palabra = 0u;
+  if (d > 0.0) {
+    const int e = clamp(int(floor(log2(d))) + 15, 0, 15);
+    const float m = clamp(d * exp2(float(15 - e)) - 1.0, 0.0, 1.0);
+    palabra = (uint(e) << 20u) | min(uint(m * 1048576.0), 1048575u);
+  }
+  const uint s = texelFetch(estencil, p, 0).r;
+  salida = vec4(float(s), float(palabra & 255u), float((palabra >> 8u) & 255u), float(palabra >> 16u)) / 255.0;
+}
+)";
+
+const ImagenDk* RenderDk::ResueltaBytesProfundidad(uint32_t base, const ImagenDk& fuente) {
+  if (!fs_bytes_intentado_) {
+    fs_bytes_intentado_ = true;
+    const deko::Compilador::Resultado r = compilador_.Compilar(false, kFsBytesProfundidad);
+    fs_bytes_valido_ = r.ok && nucleo_.CargarShader(fs_bytes_, r.dksh, "depth as bytes");
+    if (!fs_bytes_valido_) {
+      REXLOG_ERROR("[deko3d] could not compile the depth-as-bytes shader: {}", r.log);
+    }
+  }
+  if (!fs_bytes_valido_) {
+    return nullptr;
+  }
+  Escalada& e = bytes_profundidad_[base];
+  if (e.imagen.viva && (e.imagen.ancho != fuente.ancho || e.imagen.alto != fuente.alto)) {
+    DestruirImagen(e.imagen);
+    e = Escalada{};
+  }
+  if (!e.imagen.viva) {
+    if (!CrearImagen(e.imagen, DkImageType_2D, DkImageFormat_RGBA8_Unorm, fuente.ancho, fuente.alto, 1, 1,
+                     DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, "depth resolve as bytes")) {
+      bytes_profundidad_.erase(base);
+      return nullptr;
+    }
+    REXLOG_INFO("[deko3d] depth resolve {:08X} {}x{} also sampled as bytes", base, fuente.ancho, fuente.alto);
+  }
+  if (e.serie != fuente.serie || e.version != fuente.version) {
+    const uint32_t ranura_estencil = VistaEstencilDe(fuente);
+    if (!ranura_estencil || !Copiar3D(fuente, 0, 0, fuente.ancho, fuente.alto, e.imagen, 0, 0, 1.0f, &fs_bytes_, ranura_estencil)) {
+      return nullptr;
+    }
+    e.serie = fuente.serie;
+    e.version = fuente.version;
+  }
   return &e.imagen;
 }
 
@@ -2743,6 +2832,17 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
     CerrarTrabajo();
   }
   ++fotograma_;
+  {
+    const uint64_t ahora_cuadro = deko::AhoraNs();
+    if (cuadro_ns_) {
+      const uint64_t dt = ahora_cuadro - cuadro_ns_;
+      ++cuadros_medidos_;
+      cuadros_sobre_35_ += dt > 35'000'000ull;
+      cuadros_sobre_50_ += dt > 50'000'000ull;
+      cuadro_max_ns_ = std::max(cuadro_max_ns_, dt);
+    }
+    cuadro_ns_ = ahora_cuadro;
+  }
   geometria_.NuevoFotograma(fotograma_);
   PerfilAlCambiarDeFotograma();
   if (pintado) {
@@ -2884,6 +2984,14 @@ void RenderDk::InformePeriodico() {
       (bytes_subidos_ - informe_bytes_subidos_) >> 20, lecturas_escritas_ - informe_lecturas_, n.trabajos,
       cambios_ranura_, n.bytes_comandos_max >> 10, n.bytes_imagenes >> 20, n.trozos_imagenes, aciertos_cache_,
       compilados_en_el_acto_, compilados_en_fondo_);
+  if (cuadros_medidos_) {
+    FH1_INFORME_ANILLO("[deko3d] frame times: {} frames, {} over 35 ms ({:.1f} %), {} over 50 ms ({:.1f} %), longest "
+                       "{:.1f} ms",
+                       cuadros_medidos_, cuadros_sobre_35_, 100.0 * cuadros_sobre_35_ / cuadros_medidos_,
+                       cuadros_sobre_50_, 100.0 * cuadros_sobre_50_ / cuadros_medidos_, double(cuadro_max_ns_) / 1e6);
+    cuadros_medidos_ = cuadros_sobre_35_ = cuadros_sobre_50_ = 0;
+    cuadro_max_ns_ = 0;
+  }
   const auto ms = [&](uint32_t c) { return double(gpu_categorias_ns_[c] - informe_categorias_[c]) / 1e6 / fotogramas; };
   FH1_INFORME_ANILLO(
       "[deko3d] per frame: GPU shadows {:.2f} ms, scene {:.2f}, reflection {:.2f}, 320 {:.2f}, smaller {:.2f}, copies "
@@ -2936,15 +3044,17 @@ void RenderDk::InformePeriodico() {
         "[deko3d] geometry across frames: per frame {:.2f} MB not copied ({:.0f} of {:.0f} lookups), {:.2f} MB "
         "hashed, {:.3f} MB stored ({:.1f} ranges), {:.1f} changes, {:.1f} to the ring without a hash (changing); "
         "{} MB of {} used, {} known ranges; {} evictions, {} with no room, {} collisions (in the interval); "
-        "sampling {}: {:.0f} sampled checks per frame, {} disagreements in total",
+        "sampling {} (1 phase in {}): {:.0f} sampled checks per frame, {} disagreements in total; {:.0f} stable "
+        "ranges taken without a check per frame (interval up to {})",
         mb(g.bytes_aciertos, a.bytes_aciertos), double(g.aciertos - a.aciertos) / fotogramas,
         double(g.consultas - a.consultas) / fotogramas, mb(g.bytes_huella, a.bytes_huella),
         mb(g.bytes_admitidos, a.bytes_admitidos), double(g.admitidas - a.admitidas) / fotogramas,
         double(g.cambios - a.cambios) / fotogramas, double(g.volatiles - a.volatiles) / fotogramas,
         geometria_.bytes_usados() >> 20, geometria_.bytes_total() >> 20, geometria_.entradas(),
         g.desalojos - a.desalojos, g.sin_sitio - a.sin_sitio, g.colisiones - a.colisiones,
-        geometria_.muestreo() ? (g.muestreos > 20000 ? "on" : "with the guard") : "OFF",
-        double(g.muestreos - a.muestreos) / fotogramas, g.desacuerdos);
+        geometria_.muestreo() ? (g.muestreos > 20000 ? "on" : "with the guard") : "OFF", geometria_.fases(),
+        double(g.muestreos - a.muestreos) / fotogramas, g.desacuerdos,
+        double(g.confiadas - a.confiadas) / fotogramas, geometria_.intervalo_max());
   }
   tomar();
 }

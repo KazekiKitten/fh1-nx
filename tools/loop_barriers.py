@@ -39,8 +39,17 @@ IF_GOTO = re.compile(r'^\tif \(.*\) goto (loc_[0-9A-F]{8});$')
 RETURN = re.compile(r'^\t(?:\{ (?:REX_LEAF_STORE\(\w+, \w+\); )+)?return\b[^;]*;(?: \})?$')
 BARRIER = '\tREX_LOOP_BARRIER();'
 MARKER = '// sa2-nx optimised codegen: loop barrier (tools/loop_barriers.py)'
+MACRO_OLD = (MARKER + '\n#ifndef REX_LOOP_BARRIER\n'
+             '#define REX_LOOP_BARRIER() __asm__ __volatile__("" ::: "memory")\n#endif\n')
+# FH1-nx (2026-11-04, renut-nx's narrow barrier, from marathon-nx): the barrier clobbers the 4 GB guest window only, not
+# "memory": every guest load in the loop (the guest stack included: it is in the window) is still issued again, while
+# ctx (thread-private) and the host stack keep their registers. -DREX_LOOP_BARRIER_FULL gives the full form back.
 MACRO = (MARKER + '\n#ifndef REX_LOOP_BARRIER\n'
-         '#define REX_LOOP_BARRIER() __asm__ __volatile__("" ::: "memory")\n#endif\n')
+         '#if defined(REX_LOOP_BARRIER_FULL)\n'
+         '#define REX_LOOP_BARRIER() __asm__ __volatile__("" ::: "memory")\n'
+         '#else  // the guest window only (marathon-nx): ctx and the host stack keep their registers\n'
+         '#define REX_LOOP_BARRIER() __asm__ __volatile__("" : "+m"(*(uint8_t (*)[0x100000000ull])base))\n'
+         '#endif\n#endif\n')
 # A read of guest memory, or anything that could hide one: a load, a raw address, a call of any kind.
 # REX_RO_: a load tools/ro_constants.py folded to a constant still counts, so that a second run of this script on
 # processed text decides as the first one did.
@@ -164,6 +173,11 @@ def process(folder, check, everywhere):
         sys.exit(f'loop barriers: no *_pch.h in {folder}')
     text = open(pch, encoding='utf-8').read()
     pch_changed = False
+    if MACRO_OLD in text:
+        text = text.replace(MACRO_OLD, MACRO, 1)
+        pch_changed = True
+        if not check:
+            open(pch, 'w', encoding='utf-8', newline='\n').write(text)
     if MARKER not in text:
         if '#define REX_LOAD_U8(x)' not in text:
             sys.exit(f'loop barriers: no REX_LOAD_U8 in {pch}: the generated pch changed')

@@ -16,6 +16,12 @@ if(NOT REXGLUE_PLATFORM_SWITCH)
     message(FATAL_ERROR "app/ builds the Switch NRO only (toolchain tools/switch/cmake/switch-devkitA64.cmake)")
 endif()
 
+# devkitA64 GCC 16.1's early register allocation breaks the two-register table lookups of the NEON vperm helper (found
+# in peggle2-nx, kept off in renut-nx). fh1nx-ffmpeg2 has 24 lookups indexed by their own table in 4 translated functions
+# (sub_881ED974, sub_881EE1D0, sub_891F4634, sub_891F4E90). Before the SDK, so its libraries and the LTO link get it.
+add_compile_options(-mearly-ra=none)
+add_link_options(-mearly-ra=none)
+
 set(REXSDK_DIR "$ENV{HOME}/Port/sdk-fh1nx" CACHE PATH "The merged ReXGlue SDK (sdk-fh1nx worktree)")
 set(FH1_GENERATED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../generated" CACHE PATH "FH1's generated trees")
 set(REXGLUE_SWITCH_NO_NVK ON CACHE BOOL "FH1-nx draws with deko3d, never NVK" FORCE)
@@ -38,10 +44,18 @@ endif()
 # through their weak names (idempotent).
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
                         "${FH1_GENERATED_ROOT}/default" 83133430 831335F0 8300D580 82F496F8 83000278 83000350 82FCD580
-                        82A7B3C4
+                        82A7B3C4 82F90A00 82D21DB0 82D2B168 82D2F070 82D1D4E8 82D2EC70 82D123D0 823F3138
+                        82D3A528
                 RESULT_VARIABLE _fh1_route_result)
 if(_fh1_route_result)
     message(FATAL_ERROR "route_host_overrides.py failed")
+endif()
+# The movies' decoder in the XMedia facade (fh1_video_nativo.cpp).
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
+                        "${FH1_GENERATED_ROOT}/xmedia" 88185458 88155498 881F93B0 88182300 8815BD48
+                RESULT_VARIABLE _fh1_route_xmedia)
+if(_fh1_route_xmedia)
+    message(FATAL_ERROR "route_host_overrides.py failed for the XMedia facade")
 endif()
 
 foreach(_tree IN LISTS _fh1_trees)
@@ -74,6 +88,44 @@ if(FH1_PLAIN_STACK)
 endif()
 if(FH1_GUEST_VOLATILE)
     list(APPEND FH1_RECOMP_OPTIONS -DREX_GUEST_VOLATILE=volatile)
+endif()
+# renut-nx's post-codegen steps (tools/codegen_post.sh, 2026-11-04): each ON by default; OFF compiles that step's
+# statements as they were before it (the generated files keep both forms behind its macro).
+set(_fh1_gen_steps
+    "NARROW_LOOP_BARRIER\;REX_LOOP_BARRIER_FULL\;loop barriers clobber the guest window only"
+    "COLD_TRAPS\;REX_TRAP_ATTR=\;the trap helper out of line and cold"
+    "FLUSH_FLOW\;REX_FLUSH_FLOW_OFF\;flush-mode checks the control flow proves left out"
+    "VEC_BYTESWAP\;REX_BSWAP128_TABLE\;guest vector byte reversal as REV64 + EXT"
+    "NEON_SHUFFLES\;REX_SIMDE_SHUFFLES\;constant word shuffles as one permutation"
+    "RO_CONSTANTS\;REX_RO_CONSTANTS_OFF\;vector loads from read-only data as constants"
+    "LOOP_LOCALS\;REX_LOOP_LOCALS_OFF\;ctx registers of call-free loops as locals"
+    "LEAF_LOCALS\;REX_LEAF_LOCALS_OFF\;ctx registers of leaf functions with loops as locals"
+    "FP_SIGN_OPS\;REX_FP_SIGN_INTEGER\;fneg / fabs as float operations"
+    "LEAF_DEAD\;REX_LEAF_DEAD_KEEP\;leaf write-backs no caller reads left out"
+    "SINGLE_FLOATS\;REX_SINGLE_FLOATS_OFF\;proven single-precision arithmetic in float"
+    "VPERM1\;REX_VPERM1_OFF\;one-source vperm as a one-register lookup"
+    "INLINE_MEMCALLS\;REX_INLINE_MEMCALLS_OFF\;memcpy / memset of 1-64 constant bytes inline"
+    "VEC_UNALIGNED\;REX_VEC_UNALIGNED_LOOPS\;stvlx / stvrx as a few stores"
+    "DEAD_DEFS\;REX_DEAD_DEFS_KEEP\;guest register writes nothing reads left out"
+    "FLUSH_HOIST\;REX_FLUSH_HOIST_OFF\;call-free loops' flush-mode check before the loop"
+    "VSEL_NEON\;REX_VSEL_OFF\;vsel as one NEON bit select")
+foreach(_fh1_step IN LISTS _fh1_gen_steps)
+    list(GET _fh1_step 0 _fh1_name)
+    list(GET _fh1_step 1 _fh1_off)
+    list(GET _fh1_step 2 _fh1_doc)
+    option(FH1_GEN_${_fh1_name} "${_fh1_doc}" ON)
+    if(NOT FH1_GEN_${_fh1_name})
+        list(APPEND FH1_RECOMP_OPTIONS -D${_fh1_off})
+    endif()
+endforeach()
+option(FH1_GEN_VECTOR_LOCALS_BY_VALUE "vector registers of the loop and leaf locals as values, not ctx references" ON)
+if(FH1_GEN_VECTOR_LOCALS_BY_VALUE)
+    list(APPEND FH1_RECOMP_OPTIONS -DREX_VECTOR_LOCALS_BY_VALUE)
+endif()
+# -fno-math-errno: sqrt is one instruction (renut-nx; IEEE results unchanged, only errno, which the guest never reads).
+option(FH1_GEN_MATH_FLAGS "-fno-math-errno on the generated game code" ON)
+if(FH1_GEN_MATH_FLAGS)
+    list(APPEND FH1_RECOMP_OPTIONS -fno-math-errno)
 endif()
 # A/B: the loop barriers of tools/loop_barriers.py compiled out (only safe with volatile guest accesses).
 option(FH1_NO_LOOP_BARRIERS "REX_LOOP_BARRIER() empty" ON)
@@ -213,12 +265,16 @@ add_executable(fh1nx
     src/fh1_reverb_nativo.cpp
     src/fh1_mezcla_nativo.cpp
     src/fh1_copia_nativa.cpp
+    src/fh1_frecuencia_mezcla.cpp
+    src/fh1_fisica_nativo.cpp
+    src/fh1_video_wmv3.cpp
+    src/fh1_video_nativo.cpp
     src/fh1_pgo.cpp
     ${FH1_RENDERER_SOURCES}
     ${FH1_PINYON_SOURCES})
 # The hand-written natives match the generated code's rounding instruction by instruction: no fused a*b+c beyond the
 # ones they write (the generated code is built the same way).
-set_source_files_properties(src/fh1_reverb_nativo.cpp src/fh1_mezcla_nativo.cpp PROPERTIES COMPILE_OPTIONS
+set_source_files_properties(src/fh1_reverb_nativo.cpp src/fh1_mezcla_nativo.cpp src/fh1_fisica_nativo.cpp PROPERTIES COMPILE_OPTIONS
                             "-ffp-contract=off")
 target_include_directories(fh1nx PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
                            "${FH1_GENERATED_ROOT}/default" "${REXSDK_DIR}/thirdparty/imgui")
@@ -226,6 +282,7 @@ target_compile_definitions(fh1nx PRIVATE PINYON_SHIFT_CPU_BASELINE="armv8-a" PIN
 target_include_directories(fh1nx PRIVATE "${FH1_RENDERER_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/uam")
 target_link_libraries(fh1nx PRIVATE "${FH1_UAM_LIBRARY}" deko3d)
 target_link_libraries(fh1nx PRIVATE fh1nx_recomp rex::runtime)
+target_link_libraries(fh1nx PRIVATE libavcodec)  # the movies: fh1_video_wmv3.cpp
 rexglue_configure_target(fh1nx GPU_PLUGINS fh1)
 
 # Each facade goes into the NRO as one object: its archive partially linked (ld -r), every symbol it did not export
@@ -237,9 +294,19 @@ foreach(_facade IN ITEMS SpeechFacade:fh1nx_speech XMediaFacade:fh1nx_xmedia)
     list(GET _parts 0 _name)
     list(GET _parts 1 _lib)
     set(_object "${CMAKE_CURRENT_BINARY_DIR}/${_lib}_linked.o")
+    # The movies' decoder stays visible: fh1_video_nativo.cpp overrides these sub_ (weak here) and calls their __imp__.
+    set(_visibles "")
+    if(_name STREQUAL "XMediaFacade")
+        foreach(_f IN ITEMS 88185458 88155498 881F93B0 88182300 8815BD48)
+            list(APPEND _visibles sub_${_f} __imp__sub_${_f})
+        endforeach()
+        set(_visibles COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/elf_unhide.py"
+                      "${_object}.tmp" ${_visibles})
+    endif()
     add_custom_command(OUTPUT "${_object}"
         COMMAND "${_switch_bin}/aarch64-none-elf-ld" -r --force-group-allocation -o "${_object}.tmp"
                 --whole-archive $<TARGET_FILE:${_lib}> --no-whole-archive
+        ${_visibles}
         COMMAND "${CMAKE_OBJCOPY}" --localize-hidden
                 --redefine-sym ReXModule_Register=ReXModule_Register_${_name}
                 --redefine-sym ReXModule_GetImageInfo=ReXModule_GetImageInfo_${_name}

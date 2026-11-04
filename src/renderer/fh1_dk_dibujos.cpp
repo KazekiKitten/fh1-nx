@@ -56,6 +56,20 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_inv_tamano_tex, true, "FH1",
                     "Renderizador nativo (18/09, build 164): los shaders toman 1/tamano de textura de las "
                     "constantes en vez de preguntarselo a la textura en cada muestreo con desplazamiento")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_alias_mascara, true, "FH1",
+                    "FH1's depth clear at its light mask's EDRAM address also clears the mask to white, as on the Xenos. "
+                    "false: the mask keeps its old contents (the night's blown-out lighting)");
+REXCVAR_DEFINE_BOOL(fh1_dk_enlace_parcial, true, "FH1",
+                    "Bind only the shader stages and texture handles that changed (false: all of them, as before)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(fh1_dk_vs_solo_posicion, true, "FH1",
+                    "Draws without a pixel shader (shadows, depth pre-pass) use the vertex shader variant that computes "
+                    "only the position (constant 905 = 0; needs a shader package with the vsout pass, inert otherwise)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_geometria_anticipar, true, "FH1",
+                    "Ask for a draw's geometry-store lookups (cache slot, then entry) ahead of the lookup itself, so the "
+                    "memory waits overlap the draw's other work (false: as before)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_nativo_pcf_barato, true, "FH1",
                     "Renderizador nativo (20/09): un solo muestreo del mapa de sombras en vez del patron 3x3 a medio "
                     "texel")
@@ -224,6 +238,46 @@ uint32_t EmpujarDiferencias(DkCmdBuf cmd, DkGpuAddr bloque, uint32_t tam_bloque,
     empujados += f - r;
     ++empujes;
     r = f;
+  }
+  return empujados;
+}
+
+// FH1-nx: the shared block's differences, compared only where Dibujar writes it: the rest of the block is never
+// written (zero in the draw's copy and in the shadow alike), and scanning all 1,520 bytes every draw was the largest
+// loop of Dibujar on the console (2026-10-29). The fetch window's words (the slots' offsets and the bound
+// descriptions) are compared when this draw writes them or the previous one did (its words go back to zero).
+// Every word Dibujar writes is checked against these ranges below (static_assert).
+constexpr uint32_t kRangosCompartidas[][2] = {{512, 576}, {960, 976}, {1040, 1056}, {1312, 1344}, {1360, 1520}};
+constexpr uint32_t kRangosVentana[][2] = {{576, 960}, {1056, 1312}};
+constexpr bool EnRangos(uint32_t palabra, uint32_t palabras) {
+  for (const auto& r : kRangosCompartidas) {
+    if (palabra * 4 >= r[0] && (palabra + palabras) * 4 <= r[1]) return true;
+  }
+  for (const auto& r : kRangosVentana) {
+    if (palabra * 4 >= r[0] && (palabra + palabras) * 4 <= r[1]) return true;
+  }
+  return false;
+}
+static_assert(EnRangos(kPalabraBooleanos, 8) && EnRangos(kPalabraUmbralAlfa, 1) && EnRangos(kPalabraFuncionAlfa, 1) &&
+              EnRangos(kPalabraDesplazamientoPantalla, 2) && EnRangos(kPalabraEscalaPantalla, 2) &&
+              EnRangos(kPalabraPantalla, 1) && EnRangos(kPalabraTeselado + 3, 1) && EnRangos(kPalabraPuntos, 4) &&
+              EnRangos(kPalabraTamanoViewport, 2) && EnRangos(kPalabraEscalaResolucion, 1) &&
+              EnRangos(kPalabraFltMax, 1) && EnRangos(kPalabraBucles, 32) &&
+              EnRangos(fh1::deko::kPalabraTablaEntradas, fh1::deko::kPalabrasTablaEntradas) &&
+              EnRangos(kPalabraDatosFetch, 2) && EnRangos(kPalabraBytesFetch, 1) &&
+              EnRangos(kPalabraRanurasFetch, 96) && EnRangos(kPalabraAtados, 64),
+              "a word Dibujar writes into the shared block is outside the ranges EmpujarCompartidas compares");
+
+uint32_t EmpujarCompartidas(DkCmdBuf cmd, DkGpuAddr bloque, uint32_t tam_bloque, const uint32_t* actual, uint32_t* sombra,
+                            bool ventana, uint64_t& empujes) {
+  uint32_t empujados = 0;
+  for (const auto& r : kRangosCompartidas) {
+    empujados += EmpujarDiferencias(cmd, bloque, tam_bloque, actual, sombra, r[0], r[1], empujes);
+  }
+  for (const auto& r : kRangosVentana) {
+    if (ventana) {
+      empujados += EmpujarDiferencias(cmd, bloque, tam_bloque, actual, sombra, r[0], r[1], empujes);
+    }
   }
   return empujados;
 }
@@ -1367,6 +1421,29 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
       return true;
     }
   }
+  // FH1-nx: FH1 resets its light mask (colour 2D0) by clearing a depth target at the same EDRAM base: a depth-only 4x
+  // rectangle that writes depth and stencil, which on the Xenos overwrites the colour bytes with FF. Colour and depth are
+  // separate images here, so the mask kept last frame's and the headlights' multiply (blend DstColor) took its green,
+  // blue and alpha to 0 wherever a light had ever been: the night's blown-out, cyan picture (docs/progress.md).
+  // shortcut: base 0 aliases too (the scene's clears) and is left alone, its colour is cleared by its resolves; widen
+  // only if a stage shows it.
+  static const bool alias_mascara = REXCVAR_GET(fh1_dk_alias_mascara);
+  if (alias_mascara && modo_edram == 5 && tipo == 8 && (control_profundidad & 0x4) &&
+      ((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2) {
+    const uint32_t info_color = r[gr::XE_GPU_REG_RB_COLOR_INFO];
+    const uint32_t base_color = info_color & 0xFFF;
+    if (base_color && base_color == (r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0xFFF)) {
+      const auto gemelo = destinos_.find((uint64_t(base_color) << 32) |
+                                         (uint64_t(FormatoDestinoColor((info_color >> 16) & 0xF)) << 16) | (2 * pitch));
+      if (gemelo != destinos_.end()) {
+        for (float& c : gemelo->second.borrado_color) {
+          c = 1.0f;
+        }
+        gemelo->second.borrado_pendiente = true;  // done when it is next bound
+        ++borrados_;
+      }
+    }
+  }
   if (control_profundidad & 0x3) {  // stencil or z
     const uint32_t info = r[gr::XE_GPU_REG_RB_DEPTH_INFO];
     claves[4] = (uint64_t(1) << 62) | (uint64_t(info & 0xFFF) << 24) | (uint64_t((info >> 16) & 0x1) << 16) | pitch;
@@ -1545,6 +1622,12 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
                    uint32_t(necesarios)};
     bytes_vertices += (uint32_t(necesarios) + 15) & ~15u;
   }
+  static const bool anticipar = REXCVAR_GET(fh1_dk_geometria_anticipar);
+  if (anticipar && geometria_.activo()) {
+    for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
+      geometria_.AnticiparSlot(origenes[b].datos, origenes[b].bytes, uint64_t(origenes[b].orden));
+    }
+  }
 
   cortar_etapa(0);
   // --- Textures and samplers (they may move on to the next work slot: before anything this draw records)
@@ -1618,11 +1701,11 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   std::array<CopiaVentana, 96> copias_ventana;
   uint32_t n_copias_ventana = 0, bytes_ventana = 0;
   if (ventana) {
-    // The slots it names, and the ones its bound inputs name (CalcularEntrada).
-    for (uint32_t k = 0; k < 96; ++k) {
-      if (!(((info_vs.uso.ranuras_fetch[k / 32] | entrada->ranuras_atadas[k / 32]) >> (k % 32)) & 0x1)) {
-        continue;
-      }
+    // The slots it names, and the ones its bound inputs name (CalcularEntrada): only the set bits are visited (the
+    // 96-slot loop was ~8 % of Dibujar on the console, 2026-11-03).
+    for (uint32_t palabra = 0; palabra < 3; ++palabra)
+    for (uint32_t bits = info_vs.uso.ranuras_fetch[palabra] | entrada->ranuras_atadas[palabra]; bits; bits &= bits - 1) {
+      const uint32_t k = palabra * 32 + uint32_t(__builtin_ctz(bits));
       const uint32_t d0 = r[kRegFetch + k * 2], d1 = r[kRegFetch + k * 2 + 1];
       const uint32_t direccion = d0 & 0x1FFFFFFC;
       const uint32_t bytes = ((d1 >> 2) & 0xFFFFFF) * 4;
@@ -1635,6 +1718,11 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     }
   }
 
+  if (anticipar && geometria_.activo()) {
+    for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
+      geometria_.AnticiparEntrada(origenes[b].datos, origenes[b].bytes, uint64_t(origenes[b].orden));
+    }
+  }
   cortar_etapa(1);
   // --- Upload space for everything this draw needs from here on, all in one slot
   const uint32_t bytes_indices =
@@ -1792,7 +1880,12 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
 
   // --- Shaders
   const uint64_t esperando_antes = dibujos_esperando_shader_;
-  const DkShader* vs = ShaderDe(*p.vs, kValores, entrada);
+  // renut-nx 2.7 (constant 905, vsout): a draw with no pixel shader (shadow maps, the depth pre-pass) gets the variant
+  // that computes only gl_Position. Not with a geometry shader, which reads every output.
+  static const bool solo_posicion = REXCVAR_GET(fh1_dk_vs_solo_posicion);
+  static constexpr fh1::deko::ConstanteEspecializacion kValoresSoloPosicion[] = {{908, 0}, {905, 0}};
+  const DkShader* vs = (solo_posicion && !ps && !geometria) ? ShaderDe(*p.vs, kValoresSoloPosicion, entrada)
+                                                            : ShaderDe(*p.vs, kValores, entrada);
   // The pixel shader's speed constants, as sa2-nx's render/pipeline.cpp sets them. 903 = the alpha function + 1
   // (7 = off): with the function known, uam folds the alpha test's discard away, and a shader that cannot discard
   // lets the GPU test depth and stencil before shading (FH1's stencil-masked light passes shaded the whole screen,
@@ -1815,8 +1908,28 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   MarcarPasoBarrera(20);
   if (vs != g_.vs || fs != g_.ps || geometria != g_.gs) {
     // The stages of the mask not given are turned off: a draw without a geometry shader unbinds the last one.
+    // FH1-nx: only the stages that changed (renut-nx); after the sky or a clear nothing tracked holds, so all.
+    static const bool parcial = REXCVAR_GET(fh1_dk_enlace_parcial);
+    uint32_t etapas = DkStageFlag_GraphicsMask;
     const DkShader* shaders[3] = {vs, fs, geometria};
-    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, geometria ? 3 : 2);
+    uint32_t n_shaders = geometria ? 3 : 2;
+    if (parcial && g_.valido && g_.vs && g_.ps) {
+      etapas = 0;
+      n_shaders = 0;
+      if (vs != g_.vs) {
+        etapas |= DkStageFlag_Vertex;
+        shaders[n_shaders++] = vs;
+      }
+      if (fs != g_.ps) {
+        etapas |= DkStageFlag_Fragment;
+        shaders[n_shaders++] = fs;
+      }
+      if (geometria != g_.gs) {
+        etapas |= DkStageFlag_Geometry;
+        if (geometria) shaders[n_shaders++] = geometria;
+      }
+    }
+    dkCmdBufBindShaders(cmd, etapas, shaders, n_shaders);
     g_.vs = vs;
     g_.ps = fs;
     g_.gs = geometria;
@@ -2000,7 +2113,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   MarcarPasoBarrera(23);
   if (n_texturas && (!g_.valido || n_texturas > g_.n_texturas ||
                      std::memcmp(texturas.data(), g_.texturas.data(), n_texturas * sizeof(DkResHandle)) != 0)) {
-    dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, texturas.data(), n_texturas);
+    // FH1-nx: the range of handles that changed. g_.texturas holds what is bound up to g_.n_texturas.
+    static const bool parcial = REXCVAR_GET(fh1_dk_enlace_parcial);
+    uint32_t primera = 0, fin = n_texturas;
+    if (parcial && g_.valido) {
+      const uint32_t conocidas = std::min(n_texturas, g_.n_texturas);
+      while (primera < conocidas && texturas[primera] == g_.texturas[primera]) ++primera;
+      while (fin > primera && fin <= conocidas && texturas[fin - 1] == g_.texturas[fin - 1]) --fin;
+    }
+    dkCmdBufBindTextures(cmd, DkStage_Fragment, primera, texturas.data() + primera, fin - primera);
     std::copy(texturas.begin(), texturas.begin() + n_texturas, g_.texturas.begin());
     g_.n_texturas = std::max(g_.n_texturas, n_texturas);
   }
@@ -2161,8 +2282,8 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
                                               sombra_ps_.data(), constantes_pendientes_.data() + 4, bytes_ps / 16,
                                               empujes_);
       }
-      registros_empujados_ += EmpujarDiferencias(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
-                                                 sombra_compartidas_.data(), 0, sizeof(compartidas), empujes_);
+      registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
+                                                 sombra_compartidas_.data(), ventana || ventana_previa_, empujes_);
     } else {
       // What changed since what was pushed, within what this draw's shaders read.
       if (bloque_vs_generacion_ != p.generacion_constantes_vs) {
@@ -2185,9 +2306,10 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
           bloque_ps_cubierto_ = bytes_ps;
         }
       }
-      registros_empujados_ += EmpujarDiferencias(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
-                                                 sombra_compartidas_.data(), 0, sizeof(compartidas), empujes_);
+      registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
+                                                 sombra_compartidas_.data(), ventana || ventana_previa_, empujes_);
     }
+    ventana_previa_ = ventana;  // the shadow now holds this draw's window words (or zeros)
     if (bloque_vs_ != g_.ubo[0]) {
       dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, bloque_vs_, kUboBytesVs);
       g_.ubo[0] = bloque_vs_;

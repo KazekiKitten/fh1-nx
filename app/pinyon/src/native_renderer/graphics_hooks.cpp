@@ -6,6 +6,7 @@
 #include "fh1_guest_address.h"
 #include "pinyon_shift_runtime_hooks.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -41,7 +42,7 @@ REXCVAR_DEFINE_BOOL(pinyon_shift_fh1_shadows, !REX_PLATFORM_ANDROID, "Pinyon Shi
                     "Draw the sun's shadows. Off sets the render scenarios' "
                     "SkipShadowMapUnlessCockpit (no shadow maps, depth pre-pass or shadow "
                     "mask: about 6.4 ms a frame on the Odin 2 Portal) and keeps the "
-                    "screen's shadow mask lit; needs the Vulkan FH1 executor. Off applies only "
+                    "screen's shadow mask lit. Off applies only "
                     "while the cars' lights are off (08:02 to 18:50), since it also "
                     "removes the headlights' light on the road")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
@@ -64,6 +65,34 @@ REXCVAR_DEFINE_UINT32(pinyon_shift_gpu_fence_spin_us, 20, "Pinyon Shift",
                       "Microseconds a blocked GPU fence wait polls the fence word before "
                       "it sleeps until the command processor writes guest memory")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+
+// FH1-nx: the render scenarios' car and blur controls. Turning one back to the game's value needs
+// a restart, since the XMLs' values are overwritten.
+REXCVAR_DEFINE_BOOL(fh1_motion_blur, true, "FH1", "Motion blur (the scenarios' MotionBlur)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(fh1_coches_conductor, true, "FH1",
+                    "Draw the drivers in the cars (the scenarios' CarDrawDriver; also the player's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(fh1_coches_ia_lod_min, -1, "FH1",
+                     "Best detail level for cars other than the camera's, 0 best to 5 "
+                     "(CarNonFocusLODMinMax min; -1: the game's, 0)")
+    .range(-1, 5)
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(fh1_coches_lod1, -1, "FH1", "CarLODThresholds lod1 (-1: the game's, 2)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(fh1_coches_lod2, -1, "FH1", "CarLODThresholds lod2 (-1: the game's, 4)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_INT32(fh1_coches_lod_cuenta, -1, "FH1", "CarLODThresholds count (-1: the game's, 6)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_coches_lod_cerca, -1.0, "FH1", "CarLODTransDist near (negative: the game's, 15)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_coches_lod_lejos, -1.0, "FH1", "CarLODTransDist far (negative: the game's, 25)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_coches_lod_muy_lejos, -1.0, "FH1",
+                      "CarLODTransDist veryfar (negative: the game's, 50)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+bool Fh1MascaraSombrasVista();  // FH1-nx: fh1_dk_destinos.cpp
 
 namespace pinyon_shift::native_renderer {
 namespace {
@@ -96,13 +125,9 @@ struct RenderScenario {
 };
 std::mutex render_scenarios_mutex;
 std::vector<RenderScenario> render_scenarios;
+std::vector<uint32_t> all_scenarios;  // FH1-nx: with the menus, which set no EnvMapFrequencyScale
 float applied_env_rate = 1.0f;
 bool shadows_skipped = false;
-// Shadow mask resolves seen at the last frame and when the mask was last
-// filled: the cockpit view still draws shadows (SkipShadowMapUnlessCockpit),
-// and the other views must not keep its last mask.
-uint32_t mask_resolves_seen = 0;
-uint32_t mask_resolves_filled = UINT32_MAX;
 
 // SkipShadowMapUnlessCockpit (id 35) is embedded in each scenario at +0x194;
 // bit 35 of the bitset at +36 marks it set by the scenario.
@@ -142,40 +167,113 @@ bool CarLightsOn() {
 }
 
 // Called with render_scenarios_mutex held.
+// FH1-nx: the deko3d renderer keeps the mask as a resolved image, so it serves the lit mask itself
+// (PrepararTextura) instead of filling guest memory; shadows go off once it has seen one real resolve.
 void KeepShadowsOff(rex::memory::Memory* memory) {
-  auto* graphics = rex::system::kernel_state()->emulator()->graphics_system();
-  uint32_t mask_base, mask_length, mask_resolves;
-  if (!graphics || !graphics->fh1_shadow_mask(&mask_base, &mask_length, &mask_resolves)) return;
-  if (!shadows_skipped) {
-    for (const RenderScenario& scenario : render_scenarios) {
-      SetShadowsSkipped(memory, scenario, true);
+  if (shadows_skipped || !Fh1MascaraSombrasVista()) return;
+  for (const RenderScenario& scenario : render_scenarios) {
+    SetShadowsSkipped(memory, scenario, true);
+  }
+  shadows_skipped = true;
+  REXLOG_INFO("Shadows off: {} render scenarios", render_scenarios.size());
+}
+
+// FH1-nx: a scenario's control by offset, checked by vtable, marked as set by the scenario
+// (bitset at +36, as sub_82D81118 does it; the id is what the control's vtable slot 0 returns).
+uint8_t* MarkedControl(rex::memory::Memory* memory, uint32_t scenario, uint32_t offset,
+                       uint32_t vtable, uint32_t id) {
+  auto* control = memory->TranslateVirtual<uint8_t*>(scenario + offset);
+  if (rex::byte_swap(*reinterpret_cast<uint32_t*>(control)) != vtable) return nullptr;
+  auto* bits = memory->TranslateVirtual<uint32_t*>(scenario + 36 + (id / 32) * 4);
+  const uint32_t old_bits = rex::byte_swap(*bits);
+  // Written once: the XML loader rewrites this word too, unlocked.
+  if (!(old_bits & (1u << (id % 32)))) *bits = rex::byte_swap(old_bits | (1u << (id % 32)));
+  return control;
+}
+
+void StoreBig32(uint8_t* field, uint32_t value) {
+  value = rex::byte_swap(value);
+  std::memcpy(field, &value, sizeof(value));
+}
+
+// FH1-nx: the toml's options over what the XMLs set. Repeated every frame because an XML still
+// loading can overwrite a control after its scenario is first seen; it is a handful of stores.
+void ApplyScenarioOptions(rex::memory::Memory* memory) {
+  if (!REXCVAR_GET(fh1_motion_blur)) {
+    // All the scenarios, marked as set: only 7 XMLs set MotionBlur.
+    for (uint32_t scenario : all_scenarios) {
+      if (uint8_t* c = MarkedControl(memory, scenario, 76, FH1_ADDR(0x8223C1CCu), 4)) c[4] = 0;
     }
-    shadows_skipped = true;
-    REXLOG_INFO("Shadows off: {} render scenarios, shadow mask {:08X}+{:X}",
-                render_scenarios.size(), mask_base, mask_length);
   }
-  // Without the shadow passes the mask keeps what was last there: written
-  // white (lit), and again whenever something else writes it. While the
-  // game resolves the mask every frame (the cockpit view draws shadows) it
-  // is left alone; the first frame without a resolve fills it again.
-  const bool resolving = mask_resolves != mask_resolves_seen;
-  mask_resolves_seen = mask_resolves;
-  if (resolving) return;
-  auto* mask = memory->TranslatePhysical<uint32_t*>(mask_base);
-  if (mask_resolves == mask_resolves_filled && mask[0] == 0xFFFFFFFFu &&
-      mask[mask_length / 4 - 1] == 0xFFFFFFFFu) {
-    return;
+  const bool driver = REXCVAR_GET(fh1_coches_conductor);
+  const int32_t lod_min = REXCVAR_GET(fh1_coches_ia_lod_min);
+  const int32_t thresholds[3] = {REXCVAR_GET(fh1_coches_lod1), REXCVAR_GET(fh1_coches_lod2),
+                                 REXCVAR_GET(fh1_coches_lod_cuenta)};
+  const float distances[3] = {float(REXCVAR_GET(fh1_coches_lod_cerca)),
+                              float(REXCVAR_GET(fh1_coches_lod_lejos)),
+                              float(REXCVAR_GET(fh1_coches_lod_muy_lejos))};
+  const bool any_threshold = thresholds[0] >= 0 || thresholds[1] >= 0 || thresholds[2] >= 0;
+  const bool any_distance = distances[0] >= 0 || distances[1] >= 0 || distances[2] >= 0;
+  if (driver && lod_min < 0 && !any_threshold && !any_distance) return;
+  // Gameplay scenarios only: the showroom and menus keep the full car.
+  for (const RenderScenario& s : render_scenarios) {
+    if (!driver) {
+      if (uint8_t* c = MarkedControl(memory, s.address, 84, FH1_ADDR(0x8223C228u), 5)) c[4] = 0;
+    }
+    if (any_threshold) {
+      if (uint8_t* c = MarkedControl(memory, s.address, 124, FH1_ADDR(0x8223BE00u), 7)) {
+        for (int i = 0; i < 3; i++) {
+          if (thresholds[i] >= 0) StoreBig32(c + 4 + i * 4, uint32_t(thresholds[i]));
+        }
+      }
+    }
+    if (lod_min >= 0) {
+      if (uint8_t* c = MarkedControl(memory, s.address, 152, FH1_ADDR(0x8223BE68u), 9)) {
+        StoreBig32(c + 4, uint32_t(lod_min));
+      }
+    }
+    if (any_distance) {
+      if (uint8_t* c = MarkedControl(memory, s.address, 164, FH1_ADDR(0x8223BEA0u), 10)) {
+        for (int i = 0; i < 3; i++) {
+          if (distances[i] < 0) continue;
+          uint32_t bits;
+          std::memcpy(&bits, &distances[i], sizeof(bits));
+          StoreBig32(c + 4 + i * 4, bits);
+        }
+      }
+    }
   }
-  mask_resolves_filled = mask_resolves;
-  std::memset(mask, 0xFF, mask_length);
-  memory->TriggerPhysicalMemoryCallbacks(rex::thread::global_critical_region::AcquireDirect(),
-                                         0xA0000000u + mask_base, mask_length, true, false);
+}
+
+// FH1-nx: what each gameplay scenario holds, once, before the options touch it, to check the
+// offsets against the XMLs (lod1=2 lod2=4 count=6, min 0 max 5, 15/25/50). A scenario whose XML
+// is still loading can show defaults.
+void LogScenarioValues(rex::memory::Memory* memory) {
+  static size_t logged = 0;
+  for (; logged < render_scenarios.size(); logged++) {
+    const uint32_t a = render_scenarios[logged].address;
+    const auto word = [&](uint32_t offset) {
+      return rex::byte_swap(*memory->TranslateVirtual<uint32_t*>(a + offset));
+    };
+    const auto real = [&](uint32_t offset) {
+      const uint32_t bits = word(offset);
+      float value;
+      std::memcpy(&value, &bits, sizeof(value));
+      return value;
+    };
+    REXLOG_INFO("Scenario {:08X}: blur {} driver {} lod {} {} {} nonfocus {} {} dist {} {} {}", a,
+                *memory->TranslateVirtual<uint8_t*>(a + 80),
+                *memory->TranslateVirtual<uint8_t*>(a + 88), word(128), word(132), word(136),
+                word(156), word(160), real(168), real(172), real(176));
+  }
 }
 
 // Once a frame: brings the scenarios to the settings' current values.
 void ApplyRenderSettings() {
   auto* memory = rex::system::kernel_state()->memory();
   std::lock_guard<std::mutex> lock(render_scenarios_mutex);
+  LogScenarioValues(memory);
+  ApplyScenarioOptions(memory);
   const float rate = float(REXCVAR_GET(pinyon_shift_fh1_env_map_rate));
   if (rate != applied_env_rate) {
     for (const RenderScenario& scenario : render_scenarios) SetEnvMapRate(memory, scenario, rate);
@@ -324,6 +422,12 @@ void PinyonShiftGpuFenceWait(PPCRegister& r3) {
 void PinyonShiftRenderSettingLoaded(PPCRegister& r26, PPCRegister& r30) {
   auto* memory = rex::system::kernel_state()->memory();
   auto* control = memory->TranslateVirtual<uint32_t*>(r30.u32);
+  {
+    std::lock_guard<std::mutex> lock(render_scenarios_mutex);
+    if (std::find(all_scenarios.begin(), all_scenarios.end(), r26.u32) == all_scenarios.end()) {
+      all_scenarios.push_back(r26.u32);
+    }
+  }
   if (rex::byte_swap(control[0]) != FH1_ADDR(0x8223C5F4u)) return;
   RenderScenario scenario = {r26.u32, r30.u32, 0.0f, 0, false};
   const uint32_t bits = rex::byte_swap(control[1]);

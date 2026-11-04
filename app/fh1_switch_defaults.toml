@@ -30,3 +30,31 @@ fh1_dk_conservar_resueltas = true
 fh1_capture_every = 0
 fh1_capture_trace = false
 fh1_capture_resolved = false
+# The SDK's IM_LOAD shader cache needs the backend's microcode hash, which the deko3d backend does not give: on the
+# console it counted every load (about 6,300 a frame) uncacheable and only added a lookup to each. Off.
+gpu_d3d_shader_cache = 0
+
+# The car reflections' cubemap at a quarter of the game's rate: half the copies and clears a frame, about 4 ms of GPU and
+# about 1 FPS (2026-11-02, the same look). 1 is the game's rate.
+pinyon_shift_fh1_env_map_rate = 0.25
+
+# Trees, bushes and wire fences cast shadows too (2026-11-02). More draws in the shadow maps, so some FPS; true leaves them out.
+fh1_sombras_sin_vegetacion = false
+
+# Four-core mode (only under a forwarder that grants core 3): FMOD's mixer thread, sub_82FB4AF8.
+switch_system_core_guest_entry = 2197506808
+# Off: on the console (2026-11-03, handheld, stock clocks) audio on core 3 cost 3-6 ms a frame, about 6 % FPS, against
+# leaving core 3 to the system. 1 puts it back.
+switch_system_core = 0
+
+# The main thread (8255AE10), the render thread (825A6320) and FMOD's mixer (82FB4AF8) one priority step above the
+# other game threads (0x3A against 0x3B), and the audio threads kept off core 1, the GPU commands thread's. From the
+# 2026-11-03 A/B and the 2026-11-04 sessions: better dips, and the mixer no longer starves behind the other two (audio
+# requests without data 5.09 % -> 0.06-0.09 %). Not FMOD's stream decoder 82E4B478: it spins at 0x3A, where Horizon
+# does not time-slice, and cost about 19 ms of CPU a frame. "" leaves every game thread at 0x3B.
+switch_guest_priority_entries = "8255AE10,825A6320,82FB4AF8"
+switch_audio_avoid_core = 1
+
+# The renderer's geometry store at 128 MB (64 in the code): it ran 57-63 MB full, evicting ranges every frame; 128 held
+# through every session since 2026-11-03.
+fh1_dk_geometria_mb = 128

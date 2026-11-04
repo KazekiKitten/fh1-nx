@@ -22,6 +22,13 @@
 #include "fh1_dk_render.h"
 #include "fh1_nativo_xenos.h"
 
+#ifndef FH1_REPLAY
+REXCVAR_DECLARE(bool, pinyon_shift_fh1_shadows);  // graphics_hooks.cpp
+#endif
+REXCVAR_DEFINE_BOOL(fh1_dk_profundidad_como_bytes, true, "FH1",
+                    "A depth resolve sampled as 8_8_8_8 gets the bytes of the Xenos's depth word, as FH1's motion blur "
+                    "expects. false: the depth in every channel (wrong motion blur)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_nativo_mipmaps, true, "FH1",
                     "Renderizador nativo: sube los niveles de mip que trae el juego (como en la Xbox 360). false: solo "
                     "el nivel base, como antes de la build 136")
@@ -301,6 +308,26 @@ uint32_t RenderDk::VistaDe(const ImagenDk& imagen, uint32_t swizzle_guest, uint1
   return ranura;
 }
 
+// The stencil of a depth image, for an unsigned sampler. Freed with its image, as VistaDe's.
+uint32_t RenderDk::VistaEstencilDe(const ImagenDk& imagen) {
+  const uint64_t clave = (imagen.serie << 24) ^ 0xFFFFFFu;
+  if (const auto it = vistas_.find(clave); it != vistas_.end()) {
+    return it->second;
+  }
+  const uint32_t ranura = ReservarDescriptorImagen();
+  if (!ranura) {
+    Avisar(35, "image descriptor table full");
+    return 0;
+  }
+  DkImageView v;
+  dkImageViewDefaults(&v, &imagen.imagen);
+  v.dsSource = DkDsSource_Stencil;
+  EscribirDescriptorImagen(ranura, v);
+  vistas_.emplace(clave, ranura);
+  vistas_por_serie_[imagen.serie].push_back(clave);
+  return ranura;
+}
+
 uint32_t RenderDk::VaciaDe(uint16_t tipo_shader) const {
   return TipoVolumen(tipo_shader) ? 1 : TipoCubo(tipo_shader) ? 2 : 0;
 }
@@ -324,6 +351,20 @@ bool RenderDk::CrearVacias() {
     dkCmdBufCopyBufferToImage(nucleo_.ComandosPrevios(), &origen, &vista, &rect, 0);
     EscribirDescriptorImagen(i, vista);
   }
+  if (!CrearImagen(mascara_luz_, DkImageType_2D, DkImageFormat_RGBA8_Unorm, 1, 1, 1, 1, 0, "lit shadow mask")) {
+    return false;
+  }
+  const deko::Subida luz = Reservar(4, 256);
+  if (!luz) {
+    return false;
+  }
+  static constexpr uint8_t kLuz[4] = {0xFF, 0xFF, 0x00, 0x00};
+  std::memcpy(luz.cpu, kLuz, 4);
+  DkImageView vista_luz;
+  dkImageViewDefaults(&vista_luz, &mascara_luz_.imagen);
+  const DkCopyBuf origen_luz = {luz.gpu, 4, 4};
+  const DkImageRect rect_luz = {0, 0, 0, 1, 1, 1};
+  dkCmdBufCopyBufferToImage(nucleo_.ComandosPrevios(), &origen_luz, &vista_luz, &rect_luz, 0);
   // Sampler 0: bilinear, clamped (the output pass).
   DkSampler s;
   dkSamplerDefaults(&s);
@@ -495,6 +536,17 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
   const bool puede_ser_resuelta = ((f[0] >> 31) & 0x1) && !comprimido;
   if (!cubo && !volumen && puede_ser_resuelta) {
     if (const ImagenDk* resuelta = TexturaResuelta(base & 0x1FFFFFFF)) {
+#ifndef FH1_REPLAY
+      // FH1-nx: shadows off (pinyon_shift_fh1_shadows): the game stopped resolving its mask, whose last contents would
+      // stay on screen. Lit, as the mask has it on lit geometry: bytes FF FF 00 00; FF in the last two channels blows
+      // the car paint out to cyan or pink. A view that still resolves it (the cockpit) keeps the real one.
+      if ((base & 0x1FFFFFFF) == kMascaraSombras && !REXCVAR_GET(pinyon_shift_fh1_shadows) &&
+          fotograma_ > mascara_resuelta_en_ + 2) {
+        ancho_out = resuelta->ancho;
+        alto_out = resuelta->alto;
+        return VistaDe(mascara_luz_, swizzle, resuelta->intercambio_rb ? kSwizzleBGRA : kSwizzleRGBA);
+      }
+#endif
       // FH1-nx: a fetch larger than the texture resolved at its base: the pieces resolved below it (ResueltaCompuesta).
       const uint32_t ancho_fetch = unidimensional ? resuelta->ancho : (f[2] & 0x1FFF) + 1;
       const uint32_t alto_fetch = unidimensional ? 1 : ((f[2] >> 13) & 0x1FFF) + 1;
@@ -533,6 +585,16 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       ancho_out = resuelta->ancho;
       alto_out = resuelta->alto;
       if (resuelta->profundidad) {
+        // FH1-nx: a color fetch of a depth resolve reads the raw word as bytes (the motion blur).
+        static const bool como_bytes = REXCVAR_GET(fh1_dk_profundidad_como_bytes);
+        if (como_bytes && (formato_fetch == 6 || formato_fetch == 50)) {
+          if (const ImagenDk* bytes = ResueltaBytesProfundidad(base & 0x1FFFFFFF, *resuelta)) {
+            puntual = true;
+            ancho_out = bytes->ancho;
+            alto_out = bytes->alto;
+            return VistaDe(*bytes, swizzle, kSwizzleRGBA);
+          }
+        }
         // A depth copy (k_24_8): depth in R, which the fetch swizzle distributes; read unfiltered.
         puntual = true;
         return VistaDe(*resuelta, swizzle, kSwizzleRRRR);
@@ -1087,12 +1149,24 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
 // addresses: without a limit the cache grew ~20 MB every 40 s of racing (docs/native-renderer.md).
 void RenderDk::SoltarTexturasSiHaceFalta() {
   const uint64_t limite = uint64_t(REXCVAR_GET(fh1_nativo_texturas_mb_max)) << 20;
-  if (bytes_texturas_ <= limite) {
+  // FH1-nx: the image descriptor table fills before the memory limit does, and a texture with no slot draws as the
+  // empty one: the "black world" of long sessions (docs/progress.md, 2026-11-02). Keep it under 7/8, down to 3/4.
+  const uint32_t tabla = nucleo_.config().descriptores_imagen;
+  const auto descriptores_en_uso = [&] { return siguiente_descriptor_ - uint32_t(descriptores_libres_.size()); };
+  const bool por_memoria = bytes_texturas_ > limite;
+  const bool por_descriptores = descriptores_en_uso() > tabla / 8 * 7 && fotograma_ >= siguiente_intento_descriptores_;
+  if (!por_memoria && !por_descriptores) {
     return;
   }
   const uint64_t objetivo = limite / 4 * 3;
+  // shortcut: a pass over the map frees any idle texture, not the oldest first; a real LRU if re-uploads ever show.
   uint64_t soltadas = 0, bytes = 0;
-  for (auto it = texturas_.begin(); it != texturas_.end() && bytes_texturas_ > objetivo;) {
+  for (auto it = texturas_.begin(); it != texturas_.end();) {
+    const bool falta_memoria = bytes_texturas_ > objetivo;
+    const bool faltan_descriptores = por_descriptores && descriptores_en_uso() - soltadas > tabla / 4 * 3;
+    if (!falta_memoria && !faltan_descriptores) {
+      break;
+    }
     TexturaDk& t = it->second;
     if (t.fotograma != UINT64_MAX && t.fotograma + kFotogramasSinUsoParaSoltar < fotograma_) {
       bytes_texturas_ -= t.bytes;
@@ -1100,15 +1174,19 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
       ++soltadas;
       DestruirImagen(t.imagen);
       it = texturas_.erase(it);
-      cache_texturas_.Vaciar();
     } else {
       ++it;
     }
   }
+  if (por_descriptores) {
+    siguiente_intento_descriptores_ = fotograma_ + 60;  // nothing idle now: no full map walk every frame
+  }
   if (soltadas) {
+    cache_texturas_.Vaciar();
     ++generacion_texturas_;  // the per-fetch cache may name them
-    REXLOG_INFO("[deko3d] textures: {} released ({} MB); {} left ({} MB)", soltadas, bytes >> 20, texturas_.size(),
-                bytes_texturas_ >> 20);
+    REXLOG_INFO("[deko3d] textures: {} released ({} MB, {}); {} left ({} MB), {} of {} image descriptors", soltadas,
+                bytes >> 20, por_descriptores ? "descriptors" : "memory", texturas_.size(), bytes_texturas_ >> 20,
+                descriptores_en_uso(), tabla);
   }
 }
 

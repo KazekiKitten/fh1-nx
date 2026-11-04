@@ -1,0 +1,357 @@
+// FH1-nx: the vehicle physics natives (fh1_fisica_nativo.h): the overrides, their setting and their guard.
+//
+// fh1_nativo_fisica: 0 the generated copies; 1 the natives, with the guard (below); 2 verify: every call runs the
+// native without writing and then the generated copy, and compares what each writes (the generated copy's writes
+// stay: the game runs as with 0).
+//
+// The guard (docs/native-plan.md, porting guide 9.3): the first 512 calls of each native, then 1 in 4,096, are
+// verified as in mode 2; one difference logs both sides and turns that native off for the session. Two NaNs count as
+// equal (their payload follows the compiler's operand order). A summary every 200,000 calls.
+
+#include "fh1_fisica_nativo.h"
+
+#include <atomic>
+#include <chrono>
+#include <mutex>
+
+#include <rex/cvar.h>
+#include <rex/logging.h>
+
+REXCVAR_DEFINE_INT32(fh1_nativo_fisica, 1, "FH1",
+                     "Hand-written natives of the vehicle physics (the tyre forces sub_82D21DB0, the wheels' moving "
+                     "averages sub_82D2B168, the impulse between two bodies sub_82D2F070, a separation along a frame "
+                     "sub_82D1D4E8, a wheel's contact load sub_82D2EC70, the box planes sub_82D123D0): 0 the recompiled code, 1 the natives (their first "
+                     "calls and 1 in 4096 checked against the recompiled code; a difference turns that native off; the "
+                     "contact load cannot be checked, its virtual call would run twice), 2 every call checked (slow)")
+    .range(0, 2)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+extern "C" REX_FUNC(__imp__sub_82D21DB0);
+extern "C" REX_FUNC(__imp__sub_82D2B168);
+extern "C" REX_FUNC(__imp__sub_82D2F070);
+extern "C" REX_FUNC(__imp__sub_82D1D4E8);
+extern "C" REX_FUNC(__imp__sub_82D2EC70);
+extern "C" REX_FUNC(__imp__sub_82D123D0);
+
+namespace {
+
+using namespace fh1::fisica;
+
+struct Guardia {
+  const char* nombre;
+  std::atomic<uint64_t> llamadas{0}, nativas{0}, verificadas{0}, declinadas{0}, diferencias{0};
+  std::atomic<bool> apagada{false};
+
+  bool Verificar(uint64_t n, int32_t modo) const { return modo == 2 || n < 512 || (n & 4095) == 0; }
+  void Resumen(uint64_t n) {
+    if (n % 200000 == 0) {
+      REXLOG_INFO("[fisica] {}: {} calls, {} native, {} verified, {} declined, {} differences{}", nombre, n,
+                  nativas.load(std::memory_order_relaxed), verificadas.load(std::memory_order_relaxed),
+                  declinadas.load(std::memory_order_relaxed), diferencias.load(std::memory_order_relaxed),
+                  apagada.load(std::memory_order_relaxed) ? " (turned OFF)" : "");
+    }
+  }
+};
+
+Guardia g21DB0{"tyre forces sub_82D21DB0"};
+Guardia g2B168{"moving averages sub_82D2B168"};
+Guardia g2F070{"two-body impulse sub_82D2F070"};
+Guardia g1D4E8{"frame separation sub_82D1D4E8"};
+Guardia g2EC70{"contact load sub_82D2EC70"};
+Guardia g123D0{"box planes sub_82D123D0"};
+
+bool MismoValor(uint32_t x, uint32_t y) {
+  auto nan = [](uint32_t v) { return (v & 0x7F800000u) == 0x7F800000u && (v & 0x007FFFFFu) != 0; };
+  return x == y || (nan(x) && nan(y));
+}
+
+bool MismoVector(const uint8_t* memoria, V calculado) {
+  alignas(16) uint8_t b[16];
+  StoreV(b, calculado);
+  for (int k = 0; k < 16; k += 4) {
+    if (!MismoValor(Load32(memoria + k), Load32(b + k))) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+extern "C" REX_FUNC(sub_82D21DB0) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  Guardia& g = g21DB0;
+  const uint64_t n = g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  g.Resumen(n);
+  const uint32_t o = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, sp = ctx.r1.u32;
+  Regiones21DB0 m;
+  if (modo == 0 || g.apagada.load(std::memory_order_relaxed) ||
+      !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !Resolver21DB0(base, o, a, b, sp, m)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D21DB0(ctx, base);
+    return;
+  }
+  const Neumatico r = FuerzasNeumatico(m);
+  if (!g.Verificar(n, modo)) {
+    Escribir21DB0(m, o, a, b, r);
+    g.nativas.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  // Verified: the generated copy writes; its writes are compared with the native's.
+  __imp__sub_82D21DB0(ctx, base);
+  g.verificadas.fetch_add(1, std::memory_order_relaxed);
+  const struct {
+    uint32_t off, valor;
+  } palabras[] = {{6332, r.o6332}, {6336, r.o6336}, {7404, r.o7404}, {8428, r.o8428}, {9452, r.o9452}, {10476, r.o10476}};
+  bool igual = MismoVector(m.a, r.fuerza) && MismoVector(m.b, r.par);
+  for (const auto& p : palabras) igual = igual && MismoValor(Load32(m.o + p.off), p.valor);
+  if (!igual) {
+    g.diferencias.fetch_add(1, std::memory_order_relaxed);
+    if (modo != 2) g.apagada.store(true, std::memory_order_relaxed);
+    if (g.diferencias.load(std::memory_order_relaxed) <= 4) {
+      alignas(16) uint8_t fa[16], pa[16];
+      StoreV(fa, r.fuerza);
+      StoreV(pa, r.par);
+      REXLOG_WARN("[fisica] {}: the native DIFFERS from the recompiled code (call {}, wheel {:08X}): force {:08X} "
+                  "{:08X} {:08X} {:08X} vs {:08X} {:08X} {:08X} {:08X}; torque {:08X} {:08X} {:08X} vs {:08X} {:08X} "
+                  "{:08X}; 6332 {:08X} vs {:08X}, 6336 {:08X} vs {:08X}, 7404 {:08X} vs {:08X}, 10476 {:08X} vs "
+                  "{:08X}{}",
+                  g.nombre, n, o, Load32(fa), Load32(fa + 4), Load32(fa + 8), Load32(fa + 12), Load32(m.a),
+                  Load32(m.a + 4), Load32(m.a + 8), Load32(m.a + 12), Load32(pa), Load32(pa + 4), Load32(pa + 8),
+                  Load32(m.b), Load32(m.b + 4), Load32(m.b + 8), r.o6332, Load32(m.o + 6332), r.o6336,
+                  Load32(m.o + 6336), r.o7404, Load32(m.o + 7404), r.o10476, Load32(m.o + 10476),
+                  modo != 2 ? ": this native is turned OFF for the session" : "");
+    }
+  }
+}
+
+// The moving averages write the car as they go: a verified call runs the generated copy on the car and the native on
+// a copy of the car taken just before (never writing guest memory from the native, which another thread may be
+// reading), and compares the two cars.
+extern "C" REX_FUNC(sub_82D2B168) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  constexpr uint32_t kCoche = 10496;
+  Guardia& g = g2B168;
+  const uint64_t n = g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  g.Resumen(n);
+  Regiones2B168 m;
+  if (modo == 0 || g.apagada.load(std::memory_order_relaxed) ||
+      !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !Resolver2B168(base, ctx.r3.u32, ctx.r4.u32, m)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D2B168(ctx, base);
+    return;
+  }
+  const uint32_t p4 = ctx.r4.u32;
+  if (!g.Verificar(n, modo)) {
+    MediasRuedas(m, p4);
+    g.nativas.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  alignas(16) static thread_local uint8_t copia[kCoche];
+  std::memcpy(copia, m.o, kCoche);
+  __imp__sub_82D2B168(ctx, base);
+  g.verificadas.fetch_add(1, std::memory_order_relaxed);
+  Regiones2B168 privada = m;
+  privada.o = copia;
+  MediasRuedas(privada, p4);
+  for (uint32_t k = 0; k < kCoche; k += 4) {
+    if (MismoValor(Load32(m.o + k), Load32(copia + k))) continue;
+    g.diferencias.fetch_add(1, std::memory_order_relaxed);
+    if (modo != 2) g.apagada.store(true, std::memory_order_relaxed);
+    if (g.diferencias.load(std::memory_order_relaxed) <= 4) {
+      REXLOG_WARN("[fisica] {}: the native DIFFERS from the recompiled code (call {}, car {:08X} + {}: {:08X} vs "
+                  "{:08X}){}",
+                  g.nombre, n, ctx.r3.u32, k, Load32(copia + k), Load32(m.o + k),
+                  modo != 2 ? ": this native is turned OFF for the session" : "");
+    }
+    break;
+  }
+}
+
+// The impulse writes four singles of the two bodies: a verified call runs the generated copy, and the native on private
+// copies of the contact, the record and the bodies (one copy when they are the same body), and compares the four.
+extern "C" REX_FUNC(sub_82D2F070) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  constexpr uint32_t kO = 5808, kC = 800;
+  Guardia& g = g2F070;
+  const uint64_t n = g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  g.Resumen(n);
+  Regiones2F070 m;
+  if (modo == 0 || g.apagada.load(std::memory_order_relaxed) ||
+      !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !Resolver2F070(base, ctx.r3.u32, ctx.r4.u32, m)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D2F070(ctx, base);
+    return;
+  }
+  if (!g.Verificar(n, modo)) {
+    ImpulsoCuerpos(m);
+    g.nativas.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  alignas(16) static thread_local uint8_t o[kO], c0[kC], c1[kC], rec[16];
+  std::memcpy(o, m.o, kO);
+  std::memcpy(c0, m.c0, kC);
+  std::memcpy(c1, m.c1, kC);
+  std::memcpy(rec, m.rec, 16);
+  __imp__sub_82D2F070(ctx, base);
+  g.verificadas.fetch_add(1, std::memory_order_relaxed);
+  Regiones2F070 privada = m;
+  privada.o = o;
+  privada.rec = rec;
+  privada.c0 = c0;
+  privada.c1 = m.c1g == m.c0g ? c0 : c1;
+  ImpulsoCuerpos(privada);
+  const struct {
+    const uint8_t* real;
+    const uint8_t* nativo;
+  } salidas[] = {{m.c0 + 716, privada.c0 + 716}, {m.c0 + 720, privada.c0 + 720},
+                 {m.c1 + 716, privada.c1 + 716}, {m.c1 + 720, privada.c1 + 720}};
+  for (const auto& s : salidas) {
+    if (MismoValor(Load32(s.real), Load32(s.nativo))) continue;
+    g.diferencias.fetch_add(1, std::memory_order_relaxed);
+    if (modo != 2) g.apagada.store(true, std::memory_order_relaxed);
+    if (g.diferencias.load(std::memory_order_relaxed) <= 4) {
+      REXLOG_WARN("[fisica] {}: the native DIFFERS from the recompiled code (call {}, contact {:08X}: {:08X} vs "
+                  "{:08X}){}",
+                  g.nombre, n, ctx.r3.u32, Load32(s.nativo), Load32(s.real),
+                  modo != 2 ? ": this native is turned OFF for the session" : "");
+    }
+    break;
+  }
+}
+
+// The frame separation returns f1 and writes only its stack: a verified call compares the two f1.
+extern "C" REX_FUNC(sub_82D1D4E8) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  Guardia& g = g1D4E8;
+  const uint64_t n = g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  g.Resumen(n);
+  Regiones1D4E8 m;
+  if (modo == 0 || g.apagada.load(std::memory_order_relaxed) ||
+      !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !Resolver1D4E8(base, ctx.r3.u32, ctx.r4.u32, m)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D1D4E8(ctx, base);
+    return;
+  }
+  const double f1 = SeparacionMarco(m);
+  if (!g.Verificar(n, modo)) {
+    ctx.f1.f64 = f1;
+    g.nativas.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  __imp__sub_82D1D4E8(ctx, base);
+  g.verificadas.fetch_add(1, std::memory_order_relaxed);
+  const uint32_t nativo = BitsF(f1), copia = BitsF(ctx.f1.f64);
+  if (ctx.f1.f64 == f1 || MismoValor(nativo, copia)) return;
+  g.diferencias.fetch_add(1, std::memory_order_relaxed);
+  if (modo != 2) g.apagada.store(true, std::memory_order_relaxed);
+  if (g.diferencias.load(std::memory_order_relaxed) <= 4) {
+    REXLOG_WARN("[fisica] {}: the native DIFFERS from the recompiled code (call {}, r3 {:08X} r4 {}): f1 {} vs {}{}",
+                g.nombre, n, ctx.r3.u32, ctx.r4.u32, f1, ctx.f1.f64,
+                modo != 2 ? ": this native is turned OFF for the session" : "");
+  }
+}
+
+// The contact load makes a virtual call in its middle, so it cannot run twice to compare: no verified calls here, only
+// the setting and the regions it declines (tools/reverb_test/fisica_test.cpp checks it on the PC).
+extern "C" REX_FUNC(sub_82D2EC70) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  Guardia& g = g2EC70;
+  g.Resumen(g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1);
+  Regiones2EC70 m;
+  if (modo == 0 || !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !Resolver2EC70(base, ctx, m)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D2EC70(ctx, base);
+    return;
+  }
+  CargaContacto(ctx, base, m);
+  g.nativas.fetch_add(1, std::memory_order_relaxed);
+}
+
+// The box planes write two vectors and return r3: a verified call runs the copy and compares the three.
+extern "C" REX_FUNC(sub_82D123D0) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  Guardia& g = g123D0;
+  const uint64_t n = g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  g.Resumen(n);
+  const uint32_t sp = ctx.r1.u32;
+  const bool pila = !(sp & 0xF) && UnaRegion(sp + 96, 16);
+  const uint32_t pa = pila ? Load32(Hp(base, sp + 100)) & ~0xFu : 0, na = pila ? Load32(Hp(base, sp + 108)) & ~0xFu : 0;
+  if (modo == 0 || g.apagada.load(std::memory_order_relaxed) || !pila ||
+      !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !UnaRegion(pa, 16) || !UnaRegion(na, 16)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D123D0(ctx, base);
+    return;
+  }
+  const ResultadoPlanos r = Planos(ctx);
+  uint8_t* const hp = Hp(base, pa);
+  uint8_t* const hn = Hp(base, na);
+  if (!g.Verificar(n, modo)) {
+    StoreV(hp, r.punto);
+    StoreV(hn, r.normal);
+    ctx.r3.s64 = r.r3;
+    g.nativas.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  __imp__sub_82D123D0(ctx, base);
+  g.verificadas.fetch_add(1, std::memory_order_relaxed);
+  if (MismoVector(hp, r.punto) && MismoVector(hn, r.normal) && ctx.r3.s64 == r.r3) return;
+  g.diferencias.fetch_add(1, std::memory_order_relaxed);
+  if (modo != 2) g.apagada.store(true, std::memory_order_relaxed);
+  if (g.diferencias.load(std::memory_order_relaxed) <= 4) {
+    REXLOG_WARN("[fisica] {}: the native DIFFERS from the recompiled code (call {}): r3 {} vs {}{}", g.nombre, n, r.r3,
+                ctx.r3.s64, modo != 2 ? ": this native is turned OFF for the session" : "");
+  }
+}
+
+// AI car physics at a lower rate (docs/progress.md, "four-core A/B" and the physics notes before it). sub_82D3A528 is
+// one car's update: steps = max(1, ceil(|dt| x rate / f2)), each step dt / steps, every step the whole model; the
+// rate is CarPhysicsUpdateHz (359) by the car's class (+20504: 1 reads global +372, others +368). Multiplying f2 by
+// fh1_fisica_ia_factor for class 0 cars gives them that many times fewer, longer steps. That class 0 are the AI cars is
+// a reading of sub_82D4CFF8 (class 0 go to the list run as a job), not confirmed: the log counts the cars of each class.
+REXCVAR_DEFINE_DOUBLE(fh1_fisica_ia_factor, 1.0, "FH1",
+                      "Physics steps of the class 0 cars (taken to be the AI cars) divided by this: 1 the game's "
+                      "(359 a second), 2 half. Larger steps can make springs and contacts less stable")
+    .range(1.0, 4.0)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+extern "C" REX_FUNC(__imp__sub_82D3A528);
+
+namespace {
+struct CochesPorClase {
+  std::mutex m;
+  uint32_t vistos[2][32] = {};
+  uint32_t n[2] = {};
+  uint64_t llamadas[2] = {};
+  std::chrono::steady_clock::time_point desde = std::chrono::steady_clock::now();
+};
+CochesPorClase g_clases;
+}  // namespace
+
+extern "C" REX_FUNC(sub_82D3A528) {
+  static const double factor = REXCVAR_GET(fh1_fisica_ia_factor);
+  const uint32_t coche = ctx.r3.u32;
+  const uint32_t clase = Load32(Hp(base, coche + 20504));
+  // Only the world tick's call (sub_82D46EF8, f2 = 1.0); sub_82D3A978 and sub_82D3AAA8 pass their own f2, not studied.
+  if (clase == 0 && factor != 1.0 && ctx.lr == 0x82D46F54) ctx.f2.f64 *= factor;
+  {
+    // shortcut: 32 cars a class per report, enough for FH1's grids (8-12); a larger count shows as "32+".
+    CochesPorClase& c = g_clases;
+    const int k = clase == 0 ? 0 : 1;
+    std::lock_guard<std::mutex> lock(c.m);
+    ++c.llamadas[k];
+    bool visto = false;
+    for (uint32_t i = 0; i < c.n[k]; ++i) visto = visto || c.vistos[k][i] == coche;
+    if (!visto && c.n[k] < 32) c.vistos[k][c.n[k]++] = coche;
+    const auto ahora = std::chrono::steady_clock::now();
+    if (ahora - c.desde >= std::chrono::seconds(30)) {
+      const double s = std::chrono::duration<double>(ahora - c.desde).count();
+      REXLOG_INFO("[fisica] car updates sub_82D3A528, last {:.0f} s: class 0 {}{} cars {:.0f}/s, other classes {}{} "
+                  "cars {:.0f}/s; class 0 steps divided by {:.2f}",
+                  s, c.n[0], c.n[0] == 32 ? "+" : "", c.llamadas[0] / s, c.n[1], c.n[1] == 32 ? "+" : "",
+                  c.llamadas[1] / s, factor);
+      c.n[0] = c.n[1] = 0;
+      c.llamadas[0] = c.llamadas[1] = 0;
+      c.desde = ahora;
+    }
+  }
+  __imp__sub_82D3A528(ctx, base);
+}

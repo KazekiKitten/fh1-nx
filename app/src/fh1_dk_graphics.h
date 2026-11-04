@@ -78,6 +78,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
                  IndexBufferInfo* index_buffer_info, bool major_mode_explicit) override;
   bool IssueCopy() override;
   void ExecuteIndirectBuffer(uint32_t ptr, uint32_t length) override;
+  bool DropsLaterTileDraws() const override;
 
   // The game's gamma ramp (the base class keeps the 256-entry table from the DC_LUT registers): handed to the
   // renderer, which applies it in its output pass as the Xbox 360's display does, at the next swap.
@@ -103,11 +104,25 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   std::unique_ptr<fh1::nativo::ShadersNativos> biblioteca_;
   std::unique_ptr<fh1::nativo::DestinosNativos> destinos_;
   std::unordered_map<uint64_t, std::unique_ptr<ShaderDk>> shaders_;
-  // LoadShader: per (address, size, stage), the bytes last loaded there and their shader.
+  // LoadShader: per (address, size, stage), the bytes last loaded there and their shader, and for vertex shaders the
+  // versions loaded before (D3D patches a vertex shader's fetches for each vertex declaration, and alternates a few
+  // of them at one address): the newest first.
+  static constexpr size_t kVersionesVs = 4;
   struct UltimoCargado {
-    std::vector<uint32_t> crudo;
-    ShaderDk* shader = nullptr;
+    struct Version {
+      std::vector<uint32_t> crudo;
+      ShaderDk* shader = nullptr;
+    };
+    std::array<Version, kVersionesVs> versiones;
+    uint32_t fase = 0;  // the pixel shaders' sampled compare: the eighth of the program compared this time
   };
+  // Pixel shaders load unpatched: a load whose sample matches the last bytes there is that shader (fh1_cargas_por_bytes
+  // >= 2). The first kMuestrasCargaGuardia sampled compares compare everything too; one disagreement turns it off.
+  static constexpr uint64_t kMuestrasCargaGuardia = 20000;
+  bool cargas_muestreo_ = true;
+  struct CuentasCargas {
+    uint64_t cargas = 0, por_muestra = 0, por_bytes = 0, por_version = 0, con_huella = 0, guardia = 0;
+  } cargas_;
   std::unordered_map<uint64_t, UltimoCargado> ultimos_cargados_;
   fh1::nativo::CacheDirecta<uint64_t, UltimoCargado> cache_cargados_;  // in front of it (fh1_hash_corto.h)
 
@@ -124,6 +139,8 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     uint64_t rechazos_paquete = 0, rechazos_registro = 0, rechazos_dibujo = 0, rechazos_cambiado = 0, rechazos_bins = 0;
     uint64_t rechazos_espera = 0;  // replacements not made: a captured wait's condition was false
     uint64_t rechazos_rasgunos = 0;  // replacements not made: one of its scratch registers is written back now
+    // Ring thread time inside later-tile buffers (the outermost one, nested ones included): what skipping them could save.
+    uint64_t mosaico_ticks = 0, mosaico_buffers = 0, mosaico_palabras = 0;
     std::array<uint64_t, 128> rechazos_por_opcode{};  // the type-3 opcodes that refused a capture (EscanearBufferMosaico)
     std::map<uint32_t, uint64_t> rechazos_por_registro;  // registers below 0x2000 that refused a capture
   } cuentas_;
@@ -185,6 +202,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   std::unordered_map<uint64_t, BufferMosaico> buffers_mosaico_;
   CapturaMosaico captura_;
   bool capturando_ = false;
+  bool registros_rapidos_ = true;  // fh1_registros_rapidos, read in SetupContext
   uint64_t informe_swaps_ = 0;
   // Builds the renderer's 256-entry ramp from the PWL ramp or the table and sends it.
   void EnviarRampa(bool pwl);
@@ -232,6 +250,9 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   std::unique_ptr<rex::graphics::Fh1FrameDump> volcado_;
   uint32_t volcados_hechos_ = 0;   // L3 + R3 frame dumps made this session
   bool volcado_soltado_ = true;    // the sticks released since the last one
+  // The swap of the frame an L3 + R3 dump records: Capturar saves the live front buffer and every resolved texture
+  // there (captures/frame_<N>.bin, frame_<N>_res/), to compare stage by stage with the replay of the same dump.
+  uint64_t captura_de_volcado_ = 0;
 };
 
 }  // namespace fh1nx

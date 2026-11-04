@@ -72,6 +72,7 @@ class AlmacenGeometria {
     uint64_t colisiones = 0;        // two ranges on one key (the old one is dropped)
     uint64_t muestreos = 0;         // checks by sample (one phase of the lines)
     uint64_t desacuerdos = 0;       // a sample that missed a change the whole hash saw (switches sampling off)
+    uint64_t confiadas = 0;         // stable ranges taken without a check, inside their interval
   };
 
   AlmacenGeometria() = default;
@@ -79,8 +80,13 @@ class AlmacenGeometria {
   AlmacenGeometria& operator=(const AlmacenGeometria&) = delete;
 
   // The block, `mb` MiB in the nucleo's device. 0 = off (Buscar always answers "not in the store"). `muestreo`:
-  // stored ranges are rechecked by a rotating sample of their lines (see Consultar).
-  void Crear(Nucleo& nucleo, uint32_t mb, bool muestreo);
+  // stored ranges are rechecked by a rotating sample of their lines, one phase in `fases` (2..kFasesMax) a frame
+  // (see Consultar).
+  // `intervalo_max`: a range a check found unchanged is trusted for its next frames without one, the interval
+  // doubling with each unchanged check up to this many frames (1: every frame, as before).
+  void Crear(Nucleo& nucleo, uint32_t mb, bool muestreo, uint32_t fases = 8, uint32_t intervalo_max = 1);
+  uint32_t intervalo_max() const { return intervalo_max_; }
+  uint32_t fases() const { return fases_; }
   bool muestreo() const { return muestreo_; }
   // After the GPU is idle.
   void Destruir();
@@ -97,6 +103,12 @@ class AlmacenGeometria {
   // Looks the range up (`bytes` guest bytes at `datos`, its host form is `bytes_host` bytes). When it is admitted
   // now, escribir(uint8_t* destino, uint32_t& vmin, uint32_t& vmax) writes its host form into the store (in order,
   // once: the memory is CPU-uncached) and gives vmin/vmax for indices.
+  // fh1_dk_geometria_anticipar: what Consultar(datos, bytes, modo) reads first, asked for ahead so the misses overlap the
+  // draw's other work (they were most of its time on the console, 2026-11-03). Results do not change. Slot: the cache
+  // slot's line (call it early); Entrada: that slot's entry, when the slot already holds this range (call it later).
+  void AnticiparSlot(const uint8_t* datos, uint32_t bytes, uint64_t modo) const;
+  void AnticiparEntrada(const uint8_t* datos, uint32_t bytes, uint64_t modo) const;
+
   template <class Escribir>
   Resultado Buscar(const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host, Escribir&& escribir) {
     uint8_t* destino = nullptr;
@@ -127,22 +139,26 @@ class AlmacenGeometria {
     uint32_t offset = 0, tam = 0;  // its block (tam 0: none)
     uint32_t vmin = 0, vmax = 0;
     uint32_t cambios = 0;          // content changes in a row
-    bool fases_validas = false;    // fases[] describe the stored content (ranges of more than kFases lines)
-    uint64_t fases[8] = {};        // the hash of each phase of its 64-byte lines (Huellas)
+    uint32_t intervalo = 1;        // frames between its checks while it does not change (fh1_dk_geometria_intervalo_max)
+    uint64_t confiar_hasta = 0;    // up to this frame it is taken without a check
+    bool fases_validas = false;    // fases[] describe the stored content (ranges of more than fases_ lines)
+    uint32_t fases[16] = {};       // the hash of each phase of its 64-byte lines (Huellas), folded to 32 bits
   };
 
  private:
   static constexpr uint64_t kFotogramasVolatil = 64;
-  static constexpr uint32_t kFases = 8;
+  static constexpr uint32_t kFasesMax = 16;
   static constexpr uint64_t kMuestrasGuardia = 20000;
 
-  // The whole hash of a range and, when it has more than kFases lines, the hash of each phase into fases[].
-  static uint64_t Huellas(const uint8_t* datos, uint32_t bytes, uint64_t* fases);
-  // The hash of one phase; adds the bytes it read to `leidos`.
-  static uint64_t HuellaFase(const uint8_t* datos, uint32_t bytes, uint32_t fase, uint64_t& leidos);
+  // The whole hash of a range and, when it has more than `n` lines, the hash of each of its `n` phases into fases[].
+  static uint64_t Huellas(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t* fases);
+  // The hash of one phase of `n`; adds the bytes it read to `leidos`.
+  static uint32_t HuellaFase(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t fase, uint64_t& leidos);
 
   Resultado Consultar(const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host, uint8_t*& destino);
   void Admitida(const Resultado& r);
+  // A check found it unchanged: its next interval.
+  void Estable(Entrada& e);
   bool Reservar(uint32_t bytes, Entrada& e);
   // Gives its block back: at once if no work that bound it can be running, later otherwise.
   void SoltarBloque(Entrada& e);
@@ -171,10 +187,12 @@ class AlmacenGeometria {
   std::array<Rapida, kRapidas> rapida_{};
   uint64_t epoca_ = 1;
   uint64_t fotograma_ = 1;
+  uint32_t intervalo_max_ = 1;
   uint64_t trabajo_abierto_ = 0;
   uint64_t terminado_hasta_ = 0;  // every work up to this one is done
   uint64_t barrido_ = 0;          // frame of the last sweep
   bool muestreo_ = false;
+  uint32_t fases_ = 8;
   Estadisticas estadisticas_;
 };
 

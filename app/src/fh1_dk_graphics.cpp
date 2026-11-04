@@ -32,6 +32,13 @@
 #include "fh1_nativo_peticion.h"
 #include "fh1_nativo_shaders.h"
 
+extern "C" bool RexSwitchPinCurrentThreadToCore(int core);  // the SDK's core/threading_switch.h
+extern "C" void RexSwitchSystemCoreDescribe(char* out, size_t out_len);
+extern "C" bool RexSwitchCoreIdleSample(int core, unsigned long long* idle_ticks, unsigned long long* at_ticks);
+
+REXCVAR_DEFINE_INT32(fh1_hilo_comandos_nucleo, 1, "FH1",
+                     "Core the GPU command thread is pinned to (-1: free over the process's cores)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_STRING(fh1_renderer, "deko3d", "FH1",
                       "deko3d: the native renderer (Step 3); null: the SDK's null backend (nothing drawn, Step 2)");
 // The SDK's Switch profiler reads these by name (src/ui/switch_perf.cpp): stack sampling every 1 ms into
@@ -46,9 +53,12 @@ REXCVAR_DEFINE_BOOL(fh1_registros_rapidos, true, "FH1",
                     "Shader constant runs copied with NEON and their change marks set a word at a time. false: one "
                     "register at a time, as before (for an A/B)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_BOOL(fh1_cargas_por_bytes, true, "FH1",
-                    "Reuse a shader reloaded from the same address when its bytes are the same, instead of hashing it "
-                    "again (LoadShader). false: hash every load, as before (for an A/B)")
+REXCVAR_DEFINE_INT32(fh1_cargas_por_bytes, 2, "FH1",
+                     "Shader loads (LoadShader): 0 hash every load; 1 reuse a shader reloaded from the same address when "
+                     "its bytes equal the last ones there (vertex shaders: any of their last 4 versions); 2 as 1, and a "
+                     "pixel shader compared by a sample (its first and last 64 bytes and a rotating eighth), the first "
+                     "20000 such compares checked against the whole")
+    .range(0, 2)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Off by default since 2026-10-28: the console's sessions replaced 8-15 buffers in thousands of swaps while its scans,
 // captures and their lists cost the ring thread about 4-5 % (docs/progress.md).
@@ -69,6 +79,9 @@ REXCVAR_DEFINE_BOOL(fh1_capture_resolved, true, "FH1",
                     "(swap<N>_res/)");
 // Predicated tiling drawn untiled, as in the replay: the guest screen height, 0 to draw the tiles as the GPU does.
 // Defined by the SDK's Vulkan backend (compiled into the Switch build too), default 720.
+namespace fh1::video_nativo {
+void AlSwap(uint64_t ultimo_gpu_ns);  // fh1_video_nativo.cpp
+}
 REXCVAR_DECLARE(int32_t, fh1_untile_height);
 // The FPS cap (src/renderer/fh1_ajustes_graficos.cpp): "30", "60" or "unlimited".
 REXCVAR_DECLARE(std::string, fh1_limite_fps);
@@ -127,17 +140,30 @@ std::unique_ptr<gr::CommandProcessor> Deko3dGraphicsSystem::CreateCommandProcess
 
 Deko3dCommandProcessor::Deko3dCommandProcessor(Deko3dGraphicsSystem* graphics_system,
                                                rex::system::KernelState* kernel_state)
-    : CommandProcessor(graphics_system, kernel_state), sistema_(graphics_system) {}
+    : CommandProcessor(graphics_system, kernel_state), sistema_(graphics_system) {
+  // The renderer follows register changes through Tocar's generations; the SDK's state hash and epochs are the
+  // Vulkan backend's, and updating them per changed register cost about 13 % of the command thread.
+  track_register_state_ = false;
+}
 
 Deko3dCommandProcessor::~Deko3dCommandProcessor() = default;
 
 bool Deko3dCommandProcessor::SetupContext() {
+  // FH1-nx: the command thread floated over the three cores and lost its cache on each move (renut-nx banjo_ring_core).
+  char nucleos[192];
+  RexSwitchSystemCoreDescribe(nucleos, sizeof(nucleos));
+  REXLOG_INFO("{}", nucleos);
+  const int32_t nucleo = REXCVAR_GET(fh1_hilo_comandos_nucleo);
+  if (nucleo >= 0) {
+    REXLOG_INFO("Command thread on core {}: {}", nucleo, RexSwitchPinCurrentThreadToCore(nucleo) ? "pinned" : "refused");
+  }
   // The settings the output pass reads while playing (fh1_antialiasing, fh1_posproceso*): without this they were
   // never read, and FXAA could not be turned on.
   fh1::ajustes::VigilarAjustesEnVivo();
   const uint32_t alto = uint32_t(std::max(0, REXCVAR_GET(fh1_untile_height)));
   untile_tiling_ = alto != 0;
   untile_select_all_ = untile_tiling_;
+  registros_rapidos_ = REXCVAR_GET(fh1_registros_rapidos);  // read once: a static local is an atomic guard per call
 
   // Without the files the game still runs (as with the null backend) and the log says what is missing.
   const std::filesystem::path carpeta = Carpeta();
@@ -245,8 +271,7 @@ void Deko3dCommandProcessor::Tocar(uint32_t primero, uint32_t ultimo) {
     // The vec4 registers written, for the renderer to look at only those (PeticionDibujo::constantes_sucias).
     const uint32_t desde = (std::max<uint32_t>(primero, 0x4000) - 0x4000) >> 2;
     const uint32_t hasta = (std::min<uint32_t>(ultimo, 0x47FF) - 0x4000) >> 2;
-    static const bool rapidos = REXCVAR_GET(fh1_registros_rapidos);
-    if (!rapidos) {
+    if (!registros_rapidos_) {
       for (uint32_t i = desde; i <= hasta; ++i) {
         constantes_sucias_[i >> 6] |= uint64_t(1) << (i & 63);
       }
@@ -290,8 +315,10 @@ void Deko3dCommandProcessor::WriteRegistersFromMem(uint32_t start_index, uint32_
     uint32_t* valores = register_file_->values + start_index;
     uint32_t i = 0;
 #if defined(__aarch64__)
-    static const bool rapidos = REXCVAR_GET(fh1_registros_rapidos);
-    for (; rapidos && i + 4 <= num_registers; i += 4) {  // one vec4 register a step
+    for (; registros_rapidos_ && i + 4 <= num_registers; i += 4) {  // one vec4 register a step
+      // The source (a constant buffer in guest memory, written by the title's Direct3D on another core) two lines
+      // ahead: its first load was this function's largest stall.
+      __builtin_prefetch(base + i + 32);
       vst1q_u8(reinterpret_cast<uint8_t*>(valores + i), vrev32q_u8(vld1q_u8(reinterpret_cast<const uint8_t*>(base + i))));
     }
 #endif
@@ -342,13 +369,59 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
     cache_cargados_.Poner(direccion, hash_direccion, encontrado);
   }
   UltimoCargado& ultimo = *encontrado;
-  static const bool por_bytes = REXCVAR_GET(fh1_cargas_por_bytes);
-  if (por_bytes && ultimo.shader && ultimo.crudo.size() == dword_count &&
-      std::memcmp(ultimo.crudo.data(), host_address, size_t(dword_count) * 4) == 0) {
-    return ultimo.shader;
+  static const int32_t por_bytes = REXCVAR_GET(fh1_cargas_por_bytes);
+  ++cargas_.cargas;
+  const size_t bytes = size_t(dword_count) * 4;
+  if (por_bytes >= 1) {
+    UltimoCargado::Version& ultima = ultimo.versiones[0];
+    if (ultima.shader && ultima.crudo.size() == dword_count) {
+      // A pixel shader by a sample of its words (it loads unpatched: the same address holds the same program until
+      // the game puts another one there, which changes the sample).
+      if (!vertices && por_bytes >= 2 && cargas_muestreo_) {
+        const uint32_t* a = ultima.crudo.data();
+        const uint32_t n = dword_count;
+        const uint32_t borde = std::min<uint32_t>(n, 16);
+        bool igual = std::memcmp(a, host_address, borde * 4) == 0 &&
+                     std::memcmp(a + n - borde, host_address + n - borde, borde * 4) == 0;
+        ultimo.fase = (ultimo.fase + 1) & 7;
+        for (uint32_t i = ultimo.fase * 16; igual && i < n; i += 128) {
+          const uint32_t m = std::min<uint32_t>(16, n - i);
+          igual = std::memcmp(a + i, host_address + i, m * 4) == 0;
+        }
+        if (igual && cargas_.guardia < kMuestrasCargaGuardia) {
+          ++cargas_.guardia;
+          if (std::memcmp(a, host_address, bytes) != 0) {
+            cargas_muestreo_ = false;
+            igual = false;
+            REXLOG_WARN("[fh1-dk] shader loads: the SAMPLE of the pixel shader at {:08X} ({} dwords) missed a "
+                        "difference the whole compare saw, after {} sampled compares: sampling is turned OFF",
+                        guest_address, dword_count, cargas_.guardia);
+          }
+        }
+        if (igual) {
+          ++cargas_.por_muestra;
+          return ultima.shader;
+        }
+      } else if (std::memcmp(ultima.crudo.data(), host_address, bytes) == 0) {
+        ++cargas_.por_bytes;
+        return ultima.shader;
+      }
+    }
+    // A vertex shader's earlier version at this address (D3D alternating its patches): moved to the front.
+    for (size_t v = 1; vertices && v < kVersionesVs; ++v) {
+      UltimoCargado::Version& version = ultimo.versiones[v];
+      if (version.shader && version.crudo.size() == dword_count &&
+          std::memcmp(version.crudo.data(), host_address, bytes) == 0) {
+        std::rotate(ultimo.versiones.begin(), ultimo.versiones.begin() + std::ptrdiff_t(v),
+                    ultimo.versiones.begin() + std::ptrdiff_t(v) + 1);
+        ++cargas_.por_version;
+        return ultimo.versiones[0].shader;
+      }
+    }
   }
+  ++cargas_.con_huella;
   // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
-  const uint64_t hash = XXH3_64bits(host_address, size_t(dword_count) * 4) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
+  const uint64_t hash = XXH3_64bits(host_address, bytes) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
   auto it = shaders_.find(hash);
   if (it == shaders_.end()) {
     auto shader = std::make_unique<ShaderDk>(shader_type, hash, host_address, dword_count, nullptr);
@@ -362,8 +435,12 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
     }
     it = shaders_.emplace(hash, std::move(shader)).first;
   }
-  ultimo.crudo.assign(host_address, host_address + dword_count);
-  ultimo.shader = it->second.get();
+  // The newest version first; a pixel shader keeps only it, a vertex shader its last kVersionesVs.
+  if (vertices) {
+    std::rotate(ultimo.versiones.begin(), ultimo.versiones.end() - 1, ultimo.versiones.end());
+  }
+  ultimo.versiones[0].crudo.assign(host_address, host_address + dword_count);
+  ultimo.versiones[0].shader = it->second.get();
   return it->second.get();
 }
 
@@ -533,7 +610,32 @@ uint64_t Deko3dCommandProcessor::HuellaBufferMosaico(uint32_t ptr, uint32_t leng
   return h;
 }
 
+// gpu_skip_later_tiles (SDK): IssueDraw below drops a later tile's draws exactly then; not while a dump records them.
+bool Deko3dCommandProcessor::DropsLaterTileDraws() const {
+  return untile_tiling_ && REXCVAR_GET(fh1_untile_height) > 0 && !volcado_;
+}
+
 void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length) {
+  // The outermost buffer entered in a later tile is timed, at any depth (the [fh1-dk] later-tile time line every 600
+  // swaps); the buffers nested in it are inside its time.
+  static thread_local bool midiendo = false;
+  struct Medida {
+    Cuentas* c = nullptr;
+    uint64_t desde = 0;
+    ~Medida() {
+      if (c) {
+        c->mosaico_ticks += armGetSystemTick() - desde;
+        midiendo = false;
+      }
+    }
+  } medida;
+  if (!midiendo && untile_tiling_ && PaseDeMosaico() > 0) {
+    midiendo = true;
+    medida.c = &cuentas_;
+    medida.desde = armGetSystemTick();
+    ++cuentas_.mosaico_buffers;
+    cuentas_.mosaico_palabras += length;
+  }
   if (capturando_) {  // a nested buffer of the one being captured
     captura_.anidados.emplace_back(ptr, length);
     if (!EscanearBufferMosaico(ptr, length)) {
@@ -869,7 +971,12 @@ void Deko3dCommandProcessor::EnviarRampa(bool pwl) {
 // tools/fh1_compare_front.py --decode makes a PNG of it.
 void Deko3dCommandProcessor::Capturar(uint32_t direccion, uint32_t formato_guest) {
   const int32_t cada = REXCVAR_GET(fh1_capture_every);
-  if (cada <= 0 || cuentas_.swaps % uint64_t(cada) || capturas_ >= uint32_t(std::max(0, REXCVAR_GET(fh1_capture_max)))) {
+  // FH1-nx: an L3 + R3 dump's own frame is always captured, with its resolved textures (captura_de_volcado_).
+  const bool de_volcado = captura_de_volcado_ && cuentas_.swaps == captura_de_volcado_;
+  if (de_volcado) {
+    captura_de_volcado_ = 0;
+  } else if (cada <= 0 || cuentas_.swaps % uint64_t(cada) ||
+             capturas_ >= uint32_t(std::max(0, REXCVAR_GET(fh1_capture_max)))) {
     return;
   }
   std::vector<uint8_t> texeles;
@@ -878,11 +985,13 @@ void Deko3dCommandProcessor::Capturar(uint32_t direccion, uint32_t formato_guest
     REXLOG_WARN("[fh1-dk] capture at swap {}: no resolved texture at {:08X} to read", cuentas_.swaps, direccion);
     return;
   }
-  ++capturas_;
+  if (!de_volcado) {
+    ++capturas_;
+  }
   std::error_code error;
   const std::filesystem::path carpeta = rex::filesystem::GetExecutableFolder() / "captures";
   std::filesystem::create_directories(carpeta, error);
-  const std::string nombre = "swap" + std::to_string(cuentas_.swaps);
+  const std::string nombre = (de_volcado ? "frame_" : "swap") + std::to_string(cuentas_.swaps);
   if (FILE* f = std::fopen((carpeta / (nombre + ".bin")).string().c_str(), "wb")) {
     const uint32_t cabecera[3] = {ancho, alto, formato};
     std::fwrite(cabecera, sizeof(cabecera), 1, f);
@@ -898,7 +1007,7 @@ void Deko3dCommandProcessor::Capturar(uint32_t direccion, uint32_t formato_guest
   // fh1_capture_resolved: each capture from the second on also saves every resolved texture the renderer holds now
   // (the scene, the bloom and luminance levels, the exposure value) to swap<N>_res/<address>.bin, the same layout.
   // FH1-nx: not the second only: the cockpit camera's grey windows showed up on a later capture.
-  if (capturas_ >= 2 && REXCVAR_GET(fh1_capture_resolved)) {
+  if (de_volcado || (capturas_ >= 2 && REXCVAR_GET(fh1_capture_resolved))) {
     const std::filesystem::path sub = carpeta / (nombre + "_res");
     std::filesystem::create_directories(sub, error);
     uint32_t guardadas = 0;
@@ -997,8 +1106,10 @@ void Deko3dCommandProcessor::VolcadoAlSwap(uint32_t frontbuffer_ptr) {
   volcado_ = std::make_unique<gr::Fh1FrameDump>(*this, *register_file_, *memory_,
                                                 std::make_unique<EspejoCpu>(*memory_), cuadro,
                                                 carpeta / ("frame_" + std::to_string(cuadro) + ".fh1frame"));
-  REXLOG_INFO("[fh1-dk] L3 + R3: dumping frame {} to captures/frame_{}.fh1frame ({} of {} this session)", cuadro,
-              cuadro, volcados_hechos_, kMaxVolcados);
+  captura_de_volcado_ = cuadro;
+  REXLOG_INFO("[fh1-dk] L3 + R3: dumping frame {} to captures/frame_{}.fh1frame ({} of {} this session); its front "
+              "buffer and resolved textures to captures/frame_{}.bin and frame_{}_res/",
+              cuadro, cuadro, volcados_hechos_, kMaxVolcados, cuadro, cuadro);
 }
 
 // The draw's inputs for the frame dump: the vertex buffers its library entry fetches (ShaderDk is never analyzed,
@@ -1054,6 +1165,16 @@ void Deko3dCommandProcessor::LimitarRitmo() {
 void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                        uint32_t frontbuffer_height) {
   Fase("swap (present)");
+  if (destinos_) {  // the movies' CPU boost, from the GPU time of the works finished since the last swap
+    static uint64_t ns_previos = 0, ultimo_ns = 0;
+    uint64_t ns = 0, trabajos = 0;
+    destinos_->TiempoGpu(ns, trabajos);
+    if (ns > ns_previos) {
+      ultimo_ns = ns - ns_previos;
+      ns_previos = ns;
+    }
+    fh1::video_nativo::AlSwap(ultimo_ns);
+  }
   struct Fin { Deko3dCommandProcessor* c; ~Fin() { c->Fase("packets"); } } fin_fase{this};
   LimitarRitmo();
   ++cuentas_.swaps;
@@ -1100,10 +1221,36 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   // Every 600 swaps: what reached the renderer and what did not.
   if (cuentas_.swaps - informe_swaps_ >= 600) {
     informe_swaps_ = cuentas_.swaps;
+    // Four-core mode: what the system and the audio threads leave of core 3 (renut-nx saw audio stutter at 1-2 %).
+    static unsigned long long idle_antes = 0, en_antes = 0;
+    unsigned long long idle = 0, en = 0;
+    if (RexSwitchCoreIdleSample(3, &idle, &en)) {
+      if (en_antes && en > en_antes) {
+        REXLOG_INFO("[fh1-dk] core 3 idle: {:.0f} %", 100.0 * double(idle - idle_antes) / double(en - en_antes));
+      }
+      idle_antes = idle;
+      en_antes = en;
+    }
     REXLOG_INFO("[fh1-dk] {} swaps: {} draws, {} copies, {} later-tile draws skipped, {} without VS, {} without "
                 "PS, {} without renderer; {} shaders loaded, {} not in the library",
-                cuentas_.swaps, cuentas_.dibujos, cuentas_.copias, cuentas_.mosaicos_saltados, cuentas_.sin_vs,
+                cuentas_.swaps, cuentas_.dibujos, cuentas_.copias, untile_skipped_draws_, cuentas_.sin_vs,
                 cuentas_.sin_ps, cuentas_.sin_destinos, cuentas_.shaders, cuentas_.shaders_sin_identificar);
+    {
+      static uint64_t ticks_antes = 0, buffers_antes = 0, palabras_antes = 0, swaps_antes = 0;
+      const double cuadros = double(std::max<uint64_t>(1, cuentas_.swaps - swaps_antes));
+      REXLOG_INFO("[fh1-dk] later-tile time: {:.2f} ms of the ring thread per frame in {:.0f} buffers ({:.0f} dwords)",
+                  double(armTicksToNs(cuentas_.mosaico_ticks - ticks_antes)) / 1e6 / cuadros,
+                  double(cuentas_.mosaico_buffers - buffers_antes) / cuadros,
+                  double(cuentas_.mosaico_palabras - palabras_antes) / cuadros);
+      ticks_antes = cuentas_.mosaico_ticks;
+      buffers_antes = cuentas_.mosaico_buffers;
+      palabras_antes = cuentas_.mosaico_palabras;
+      swaps_antes = cuentas_.swaps;
+    }
+    REXLOG_INFO("[fh1-dk] shader loads: {} in total; {} pixel shaders by a sample (sampling {}, {} checked whole), {} by "
+                "their bytes, {} vertex shaders by an earlier version, {} hashed",
+                cargas_.cargas, cargas_.por_muestra, cargas_muestreo_ ? "on" : "OFF", cargas_.guardia,
+                cargas_.por_bytes, cargas_.por_version, cargas_.con_huella);
     REXLOG_INFO("[fh1-dk] later-tile buffers: {} replaced by their effect ({} dwords not decoded), {} captured, {} "
                 "captures refused (packets {}, registers {}, draws or resolves kept {}), {} changed since their "
                 "capture, {} entered with other bins, {} with a wait not yet met, {} with a scratch register written "

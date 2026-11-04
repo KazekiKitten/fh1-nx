@@ -28,6 +28,13 @@ cmake --build out/build/linux-amd64 --config Release --target rexglue
 
 The generator lands in `out/linux-amd64/Release/rexglue`.
 
+Since 2026-11-04 FH1-nx uses the generator built from its own SDK fork instead (sdk-fh1nx, the same codegen plus
+`rotate_word_shifts`, `non_argument_as_local_keep` and a template fix): `cmake --build out/build/linux-amd64 --config
+Release --target rexglue` in sdk-fh1nx, then `../sdk-fh1nx/out/linux-amd64/Release/rexglue` below. The keep list
+(`config/rexglue/analysis/fh1-nx-nonarg.toml`) comes from `tools/non_argument_audit.py` on a tree generated with
+`non_argument_as_local = false` (`--noreturn=82A84DC0 --keep`); after a codegen with the option,
+`--with-option` must report HANDOVER 0 and every ENTRY in a keep function.
+
 ## 2. Translating the game
 
 ```sh
@@ -35,6 +42,10 @@ cd FH1-nx
 ../sdk-pinyon/out/linux-amd64/Release/rexglue --log-level info --log-file out/codegen.log \
     codegen config/rexglue/fh1_manifest.toml
 ```
+
+The generator skips a module whose inputs match its stamp (`codegen.stamp`), even though `tools/codegen_post.sh` has
+since rewritten its files: add `--ignore-stamp` when only the post-codegen steps' inputs changed (for example
+`config/rexglue/locals_optout.txt`).
 
 It takes about 5 minutes and writes 335 MB of C++ (655 files) to `generated/default`, `generated/speech` and
 `generated/xmedia`. That code is made from the game, so it
@@ -58,6 +69,24 @@ python3 tools/find_self_loops.py out/nx-title/fh1nx   # after a build: compare w
 ```
 
 The CMake option `FH1_GUEST_VOLATILE=ON` builds the generated `volatile` accesses back, for an A/B.
+
+To check the post-processed tree on the PC (Pinyon Shift's executable on `generated/`, folder `out/pc-fh1sdk`), link
+`tools/pc/codegen_checks.cpp` in and export its symbols: the PC form of the flush-mode and read-only-constant steps
+calls them from the module libraries too, which otherwise fail to load.
+
+```sh
+O=$PWD/out/pc-fh1sdk/fh1_codegen_checks.o
+clang++ -O2 -std=c++20 -c tools/pc/codegen_checks.cpp -o $O
+cmake -S ../pinyon-shift -B out/pc-fh1sdk -DPINYON_SHIFT_GENERATED_DIR=$PWD/generated/default \
+    -DPINYON_SHIFT_GENERATED_ROOT=$PWD/generated \
+    "-DCMAKE_EXE_LINKER_FLAGS=$O -Wl,--export-dynamic-symbol=Rex*Mismatch -Wl,--export-dynamic-symbol=g_rex_*_checked"
+cmake --build out/pc-fh1sdk --target pinyon_shift_stage_rexruntime
+```
+
+Run the test with `FH1_VERIFY_LOG=<file>`: the checks append every wrong proof there, and every 30 s the totals
+(`flush-mode flow N executed, M wrong`); without it they go to stderr, which the render-test runner drops on a pass.
+After changing `codegen_checks.cpp`, `touch out/pc-fh1sdk/CMakeCache.txt`: ninja does not see the object in the
+linker flags.
 
 ## 3. Host tools for the deko3d shader chain
 

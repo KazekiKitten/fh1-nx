@@ -23,6 +23,8 @@ inline constexpr uint32_t kGpuEscena = 2;    // 1280
 inline constexpr uint32_t kGpuReflejo = 3;   // 640
 inline constexpr uint32_t kGpu320 = 4;       // 320: cubemap faces and blur
 inline constexpr uint32_t kGpuMenores = 5;   // under 320
+// FH1's screen-space shadow mask: a fixed 1280x720 resolved texture (docs/progress.md, Pinyon Shift's #700).
+inline constexpr uint32_t kMascaraSombras = 0x1CE2D000;
 inline constexpr uint32_t kGpuCopias = 6;    // C2 copies to resolved textures
 inline constexpr uint32_t kGpuBorrados = 7;  // C2 color and depth clears
 // 1280 targets without depth: full-screen post-processing and HUD ("scene" is kept for the ones with
