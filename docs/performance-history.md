@@ -30,13 +30,20 @@ rates depend a lot on where you drive, so each one says where it was taken.
 | 14. No-`volatile` + LTO + PGO as one build; the list compiler tried | 14.7 FPS; the list compiler saved ~1 ms |
 | 15. The command thread's leftovers (a settings file, memory waits, an allocation per shader load) | command thread 55.9 -> 37.3 ms a frame, 15.8 FPS |
 | 16. FMOD mixing at 24 kHz | FMOD's thread 26.0 -> 14.5 ms a frame, all threads 199 -> 178 ms, 17.6 FPS |
+| 17. The command thread, rounds 6-8 | command thread 42.9 -> 38.3 ms a frame (20.2 us a draw) |
+| 18. Native vehicle physics | the tyres' 36 -> 6 ms of CPU a second; physics about 550 -> 432 ms a second |
+| 19. The movies through FFmpeg | 35-40 -> 13-16 ms a movie frame: a locked 30 FPS |
+| 20. Four cores, 157 more register locals | no gain; FMOD on the fourth core cost about 6 % FPS (left to the system) |
+| 21. Later-tile skip, a 128 MB geometry store, thread priorities | +16 / +11 / +6 % FPS at 1,500 / 1,800 / 2,100 draws |
+| 22. Shader passes from banjo-nx | GPU 7-10 % less a frame; no FPS at stock (the CPU was the limit) |
+| 23. Two generator options and a fresh PGO profile | heavy scenes 16.3 -> 19.2 FPS (+18 %) |
+| 24. renut-nx's CPU passes and a new profile | heavy scenes 53.6 -> 49.2 ms a frame (-8 %); code 125 -> 86 MB |
 
-Where it stands: every thread is CPU-bound and the three cores are full (about 295 % of 300 %), so the frame rate
-follows the CPU clock: about 16 FPS at stock clocks in free roam (7-28 depending on the area), about 24 with the CPU
-overclocked to 2397 MHz. No single thread sets the pace any more: per frame at stock, the renderer's command thread
-37 ms, the game's main thread 29, its Direct3D layer 27, physics 26, and audio about 50 across four threads (FMOD's
-mixer 26, its streams and decoders the rest). The GPU is busy about 44 ms a frame (copies and clears are much of it),
-so it becomes the limit near 20 FPS.
+Where it stands (2026-11-05, fh1nx-renut): at stock clocks in handheld mode, scenes with 1,500-2,800 draws run about
+49 ms a frame (17-25 FPS by load), light ones 24-28 FPS. Per frame, the renderer's command thread takes 35 ms (16 us
+a draw), the game's main thread 22 and its render thread 17. The GPU at 460.8 MHz is busy 36-42 ms a frame and,
+in the 1,500-1,750 draw scenes, idle only about 5 ms between works: it is close to being the limit again, and it caps
+those scenes near 25 FPS even with no CPU cost.
 
 ## 1. The GPU budget, before any renderer code
 
@@ -239,12 +246,101 @@ one before it, then itself). The sound loses what is above 12 kHz; the player he
 Result (37 windows at stock clocks, another part of the map than step 15's): FMOD's thread 26.0 -> 14.5 ms a frame
 (-44 %), all threads 199 -> 178 ms of CPU a frame, 17.6 FPS on average. It is the default from then on.
 
+## 17. The command thread, rounds 6-8
+
+Three more rounds on the renderer's command thread, from its stack samples: fewer register writes per draw, the
+command stream asked for ahead of each packet (it was written frames ago on another core, and its first load was the
+decoder's largest stall), and a geometry check that samples its stable ranges instead of hashing them all every frame
+(0.6-1.1 MB hashed a frame instead of 1.9-2.5).
+
+Result (stock clocks, three sessions on different routes): the command thread 42.9 -> 38.3 ms a frame, 21.3 -> 20.2 us
+a draw; 16.6-18.3 FPS on average, depending on how heavy the route was.
+
+## 18. Native vehicle physics
+
+The physics workers were the third-largest cost (20-28 ms a frame). Their hottest functions, the tyre forces, the
+moving averages, the contact load, the frame separation and the box planes, were written by hand in C++, each checked
+against the translated original on the console (0 differences in 10.4 million calls for the box planes).
+
+Result (rough, the routes differ): the tyres' own time 36 -> 5.9 ms of CPU a second, the averages 15 -> 1.8, the
+contact load 17.5 -> 12.8; physics as a whole about 520-580 -> 432 ms a second.
+
+## 19. The movies through FFmpeg
+
+The game's own WMV3 decoder, translated, took 35-40 ms a frame in the longer movies: 22-26 FPS where they need 30.
+`fh1_video_nativo` hands them to FFmpeg instead (the game's decoder stays for anything FFmpeg refuses).
+
+Result: 13-16 ms a frame, a locked 30 FPS, the picture right, at stock clocks with no CPU boost.
+
+## 20. Four cores, and 157 more register locals: no gain
+
+A forwarder NRO gets all four CPU cores (renut-nx's), and FMOD's threads went to the fourth. Against the same build
+with core 3 left to the system (50 windows against 103): 6 % lower FPS with them there. Why is not known (core 3
+reported 4-8 % idle; the system services the GPU and the display wait on are one guess). The default leaves core 3
+to the system.
+
+The same build kept 157 of 300 hot functions as register-local bodies (21 % shorter fast paths by static count): no
+visible FPS gain. The cost of the same code per call did not change either.
+
+## 21. Later-tile skip, a 128 MB geometry store, thread priorities
+
+- **Later tiles.** FH1 draws most of its scene in two tiles, and the second replays the first's command stream, which
+  the renderer throws away (it does not tile). Measured: 9.7-12.9 ms of the command thread a frame went into those
+  replays. The draw packets, ALU constants and most register packets of a later tile are now skipped (its events, waits,
+  memory writes and copies still run): 2.2-5.9 ms left.
+- **Geometry store 128 MB** (64): it was 57-63 MB full with thousands of evictions every 10 s; at 128, 0 evictions in
+  most intervals, and 27 minutes without a crash.
+- **Priorities.** Horizon time-slices only priority 0x3B, where every guest thread ran, so the main and render threads
+  could wait a whole 10 ms slice behind another game thread. They run at 0x3A now, with FMOD's mixer (its sound broke
+  up without it). Raising FMOD's stream decoder as well made it worse: it spins, and 0x3A is not time-sliced.
+
+Result (27 minutes at stock clocks, against step 20's build): FPS at 1,500 / 1,800 / 2,100 draws 17.7 / 16.5 / 15.5 ->
+20.6 / 18.3 / 16.4 (+16 / +11 / +6 %); frames over 50 ms 43.5 -> 31.8 %.
+
+## 22. Shader passes from banjo-nx
+
+22 of banjo-nx's GLSL passes on FH1's 3,867 shaders (pixel shaders 26 % less code in total, vertex shaders 6 %), plus
+a position-only vertex variant for draws without a pixel shader. The new shaders need a fresh PC cache: in the first
+session 423 of 1,048 were still compiled on the console.
+
+Result: the GPU 2.7 / 3.5 / 4.3 ms less a frame at 1,500 / 1,800 / 2,100 draws (7-10 %). No FPS at stock: the command
+thread (19 us of CPU a draw) was the limit, not the GPU.
+
+## 23. Two generator options and a fresh PGO profile
+
+From renut-nx: `rotate_word_shifts` (a PowerPC rotate-and-mask as one ARM shift, checked on 6.76 million cases) and
+`non_argument_as_local` (six scratch registers as C++ locals instead of fields of the CPU context:
+`ctx.r11` uses 1,075,758 -> 14,151), with the list of functions that do pass values in them.
+
+The first build with them was slower in every draw bucket (main thread +26 %): it was built with the old profile on
+freshly generated code, so GCC dropped the profile for nearly every function. With a fresh profile (6.7 minutes of
+play on an instrumented NRO) the same code gave in scenes with 1,500+ draws 16.3 -> 19.2 FPS (+18 %), 62.1 -> 52.9
+ms a frame; the main thread 27.9 -> 24.3 ms, the render thread 23.1 -> 20.0.
+
+A profile belongs to the generated code it was made on: every fresh codegen needs a new one.
+
+## 24. renut-nx's CPU passes and a new profile
+
+renut-nx's post-codegen steps on the generated C++ (`tools/codegen_post.sh`, 21 steps): guest loads and stores
+without `volatile`; locals for loops and for functions that call nothing (with a per-function check that the locals
+are cheaper); dead register writes dropped; flush-mode switches proven redundant removed; constants folded from
+read-only memory; byte swaps, vector selects and permutes as NEON; small memcpy / memset inline. Also from the
+generator: float-to-integer conversions and divisions inline, and the physical-memory offset as the constant 0
+(832,356 compares and branches gone). On the PC the proofs were checked as the game ran: 178.6 million flush-mode
+checks and 18.3 million folded constants, 0 wrong. Then a new instrumented build, a 16-minute profile session, and
+the final LTO + PGO build: the game's code 125.1 -> 85.6 MB.
+
+Result (13.5 minutes at stock clocks, against step 23's build): faster in every draw bucket (for example 2,000-2,400
+draws 18.7 -> 19.5 FPS, 2,400-2,800 15.6 -> 17.2). With the same mix of scenes (1,500-2,800 draws) 53.6 -> 49.2 ms a
+frame (-8 %, about +9 % FPS). The main thread 23.8 -> 22.0 ms a frame, the render thread 19.8 -> 17.4, the command
+thread 18.6 -> 16.2 us a draw.
+
 ## What's next
 
-By expected gain, now that every thread is CPU-bound and the cores are full (docs/native-plan.md has the plan):
-the renderer's command thread (about 37-43 ms a frame: register writes, packet decoding and about 6,300 shader loads
-a frame, and 10 us of recording per draw); the page watch's memory corruption (it blocks the SDK's shader-load cache
-and the list compiler's replay); native versions of the vehicle physics (12 functions are half of its ~29 ms a frame)
-and of FMOD's remaining hot functions; the Direct3D layer replaced at its interface (about 21 ms of the game's render
-thread and much of the command thread); then the GPU's copies and clears (a replayed frame spends about 24 of its
-43 ms of GPU time on copies), which become the limit near 20 FPS.
+By expected gain:
+- **The GPU.** At 460.8 MHz it is busy 36-42 ms a frame in heavy scenes and nearly never idle in some: its copies and
+  clears (about half its time in a replayed frame) are the next limit near 25 FPS.
+- **The command thread,** still the largest CPU thread (35 ms a frame, 16 us a draw): the renderer's work per draw and
+  the register writes.
+- **The Direct3D layer** replaced at its interface (much of the game's render thread and of the command thread).
+- **The page watch's memory corruption,** which blocks the SDK's shader-load cache and the list compiler's replay.
