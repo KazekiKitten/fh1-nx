@@ -41,22 +41,17 @@ See
 
 ## Installing
 
-### The easy way: the installer page
+1. **The program:** download `fh1-nx-<version>.zip` from the [Releases](https://github.com/KazekiKitten/fh1-nx/releases)
+   page and extract it into `sdmc:/switch/`.
+2. **Your game files**, one of two ways:
+   - **The installer page:** open **https://kazekikitten.github.io/fh1-nx-installer/** on a computer (Chrome or Edge
+     work best) and pick your ISO or your extracted game folder. It's read in your browser and never uploaded
+     anywhere. It gives you `fh1-nx.zip` with `fh1-nx/game_root/` in it: extract it into `sdmc:/switch/` too.
+   - **By hand:** copy `default.xex`, `SpeechFacade_default.xex`, `XMediaFacade_default.xex` and the `media` folder,
+     as they are on the disc, into `sdmc:/switch/fh1-nx/game_root/`. From an ISO, any Xbox 360 ISO extractor (for
+     example extract-xiso) gives you those.
 
-1. Open **https://kazekikitten.github.io/fh1-nx-installer/** on a computer (Chrome or Edge work best).
-2. Pick your ISO or your extracted game folder. It's read in your browser and never uploaded anywhere.
-3. It downloads the program and its shader files, checks them, and gives you `fh1-nx.zip` with your game files in it.
-4. Extract the zip into `sdmc:/switch/`.
-
-### By hand, from the release
-
-1. Download `fh1-nx-<version>.zip` from the [Releases](https://github.com/KazekiKitten/fh1-nx/releases) page and
-   extract it into `sdmc:/switch/`.
-2. Copy your game's files into `sdmc:/switch/fh1-nx/game_root/`: `default.xex`, `SpeechFacade_default.xex`,
-   `XMediaFacade_default.xex` and the `media` folder, as they are on the disc. From an ISO, any Xbox 360 ISO extractor
-   (for example extract-xiso) gives you those.
-
-Either way you should end up with:
+You should end up with:
 
 ```text
 sdmc:/switch/fh1-nx/
@@ -64,16 +59,15 @@ sdmc:/switch/fh1-nx/
   deko3d_glsl.bin         the game's shaders, translated for the Switch
   fh1_shaders.nfsspv      how the renderer recognises them
   shadercache_dksh.bin    the same shaders, already compiled for the Switch's GPU
+  fh1nx.toml              the settings
   game_root/              your game files
 ```
 
-`fh1nx.toml` (the settings) gets written next to the NRO on the first start.
-
 ### Updating
 
-Replace `fh1nx.nro` and the three shader files with the new release's (or tick "Update only" on the installer page,
-which skips the game files). They go together: an NRO only works right with the shader files of its own release.
-Your `fh1nx.toml` and `game_root` stay as they are.
+Replace `fh1nx.nro` and the three shader files with the new release's (each is also attached to the release on its
+own). They go together: an NRO only works right with the shader files of its own release. `game_root` stays as it
+is. Extracting the whole release zip also replaces your `fh1nx.toml`; to keep yours, leave that file out.
 
 ## Settings
 

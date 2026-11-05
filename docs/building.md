@@ -136,7 +136,7 @@ out/host/dksh_precompile/dksh_precompile out/switch/shaders/deko3d_glsl.bin out/
 
 **The NRO:** `tools/switch/build_title.sh` (`out/nx-title/fh1nx.nro`). Copy it to `sdmc:/switch/fh1-nx/` with the
 three shader files and your `game_root/` ([console-testing.md](console-testing.md)). A release goes out with the
-shader files it was tested with ([installer.md](installer.md), `tools/installer_release.py`).
+shader files it was tested with ([installer.md](installer.md), "A new release").
 
 ## 5. Optimised Switch builds: LTO and PGO
 

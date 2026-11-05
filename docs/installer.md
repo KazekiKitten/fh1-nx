@@ -3,12 +3,12 @@
 Published at https://kazekikitten.github.io/fh1-nx-installer/ (GitHub Pages from the `main` branch of
 github.com/KazekiKitten/fh1-nx-installer).
 
-The installer page (`../fh1-nx-installer`, like nfsmw-nx's) takes the player's own disc (ISO or extracted folder) and
-gives back a zip for `sdmc:/switch/`: the NRO, the renderer's three shader files (`deko3d_glsl.bin`,
-`fh1_shaders.nfsspv`, `shadercache_dksh.bin`) and `game_root/`. Since 2026-10-27 the NRO and the shader files are
-published with the page (`release/*.gz`, checked against `release/manifest.json`) and only the game files come from
-the disc: compiling the shaders in the player's browser took minutes and left the Switch compiling the vertex
-shaders the PC could not list. The page no longer has the shader chain below; its modules and scripts remain in
+The installer page (`../fh1-nx-installer`, like nfsmw-nx's) takes the player's own disc (ISO or extracted folder),
+checks its `default.xex` against `release/manifest.json`, and gives back a zip of `fh1-nx/game_root/` for
+`sdmc:/switch/`. **Only the game files** (since 2026-11-05, the user's decision): the NRO, the shader files and
+`fh1nx.toml` come from the GitHub release, never from the page. From 2026-10-27 to 2026-11-05 the page also served the
+NRO and the shader files gzipped from its `release/` (`tools/installer_release.py`, removed); before that it compiled
+the shaders in the player's browser, which took minutes. That shader chain's modules and scripts remain in
 `tools/installer_wasm/` and the installer repository's history.
 
 ## The shader chain in the browser (until 2026-10-27)
@@ -51,11 +51,10 @@ DXC_SRC=... DXC_BUILD=... tools/installer_wasm/link_dxc_wasm.sh   # dxc (the DXC
 
 ## A new release
 
-An NRO goes out with the shader files it was tested with (the list is `FILES` in `tools/installer_release.py`; since
-v0.2.0 the banjo-nx passes package in `out/switch/shaders_p2` and its cache in `out/switch/dksh_p2`) and `fh1nx.toml`:
-`app/fh1_switch.toml` (what the game writes on its first start) plus `app/fh1_release.toml` (the settings the release
-was tested with), which the page puts in new installs only. `tools/installer_release.py <fh1nx.nro>` copies them into
-the installer's `release/`, gzips them (`-9`,
-no name or time: the page decompresses them in the browser; GitHub Pages serves files under 100 MB, and a release
-asset cannot be fetched by a page, its redirect has no CORS header) and writes their SHA-256 and sizes (uncompressed)
-into `manifest.json`. Then commit and push the installer repository; the raw `.nro` is not committed.
+A release is a GitHub release of this repository: `fh1-nx-<version>.zip` (`fh1-nx/` with the NRO, the three shader
+files, `fh1nx.toml` and `game_root/PUT_YOUR_GAME_FILES_HERE.txt`), the same files loose, and `SHA256SUMS.txt`
+(staged in `out/release/<version>/` with NOTES.md). The NRO goes out with the shader files it was tested with (since
+v0.2.0 the banjo-nx passes package `out/switch/shaders_p2/deko3d_glsl.bin`, its cache
+`out/switch/dksh_p2/shadercache_dksh.bin`, and `out/switch/shaders/fh1_shaders.nfsspv`). `fh1nx.toml` is
+`cat app/fh1_switch.toml app/fh1_release.toml`: what the game writes on its first start, plus the settings the release
+was tested with. The installer page needs nothing for a release; only a new supported disc changes its manifest.
