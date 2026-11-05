@@ -22,3 +22,9 @@ __pycache__/
 /pgo/
 # Editor helpers with machine paths.
 src/renderer/compile_flags.txt
+
+*.bin
+*.nfsspv
+*.log
+/logs/
+fh1nx.toml
