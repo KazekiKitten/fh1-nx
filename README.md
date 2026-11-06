@@ -1,5 +1,5 @@
 # FH1-nx
- ![Banner](Banner.png)
+ ![Banner](Banner2.png)
 
 
 A native Nintendo Switch port of Forza Horizon (Xbox 360), using static recompilation and a deko3d renderer.
