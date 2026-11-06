@@ -21,6 +21,7 @@
 
 extern "C" REX_FUNC(__imp__sub_8300D580);
 FH1_IEEE_STUB(sub_8300D580)
+FH1_IEEE_STUB(sub_8300C100)
 
 namespace {
 

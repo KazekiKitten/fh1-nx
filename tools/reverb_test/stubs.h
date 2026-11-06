@@ -9,7 +9,11 @@
 
 REX_RUNTIME_DATA std::atomic<bool> rex::ppc::g_fixed_fp_mode{true};
 REX_RUNTIME_DATA std::atomic<int> rex::ppc::g_db16cyc_hint{0};
-extern "C" { uint32_t rex_physical_host_offset_e0 = 0; }
+extern "C" {
+uint32_t rex_physical_host_offset_e0 = 0;
+volatile unsigned long long g_rex_ro_checked = 0;
+void RexRoMismatch(unsigned address) noexcept {}
+}
 
 // The runtime's counters and logger, which only the copy's trap path and census hooks reach.
 void rex::syscount::Census(unsigned, uint64_t) {}

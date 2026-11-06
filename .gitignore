@@ -4,6 +4,7 @@
 /shaders/
 *.xex
 *.iso
+*.pfs0
 # Build outputs and local state.
 /out/
 /build/

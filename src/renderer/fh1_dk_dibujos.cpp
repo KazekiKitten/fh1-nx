@@ -1495,7 +1495,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
       escala_muestras = 2.0f;
     }
   }
-  const bool destino_sombras = pitch >= 1600 && claves[4] && !claves[0] && !claves[1] && !claves[2] && !claves[3];
+  const bool destino_sombras = pitch >= kLadoSombrasDibujos && claves[4] && !claves[0] && !claves[1] && !claves[2] && !claves[3];
 
   // --- Depth bias (GetPreferredFacePolygonOffset and command_processor.cpp's scale, as the Vulkan backend)
   const uint32_t desplazamiento = r[gr::XE_GPU_REG_VGT_INDX_OFFSET] & 0xFFFFFF;

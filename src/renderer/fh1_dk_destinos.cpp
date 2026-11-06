@@ -233,6 +233,34 @@ constexpr uint64_t kSombraMinimoCiclos = 300;
 constexpr uint32_t kMarcasPorRanura = 128;
 constexpr uint8_t kGpuFin = 0xFF;
 
+// FH1-nx: front buffers registered in Swap (double or triple buffering).
+static std::array<uint32_t, 4> s_frontales_swap{};
+static uint32_t s_num_frontales_swap = 0;
+
+static void RegistrarFrontalSwap(uint32_t base) {
+  if (!base) return;
+  for (uint32_t i = 0; i < s_num_frontales_swap; ++i) {
+    if (s_frontales_swap[i] == base) {
+      return;
+    }
+  }
+  if (s_num_frontales_swap < s_frontales_swap.size()) {
+    s_frontales_swap[s_num_frontales_swap++] = base;
+  } else {
+    s_frontales_swap[0] = base;
+  }
+}
+
+static bool EsFrontalSwap(uint32_t base) {
+  if (!base) return false;
+  for (uint32_t i = 0; i < s_num_frontales_swap; ++i) {
+    if (s_frontales_swap[i] == base) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // With 4-byte texels, DesplazamientoMosaico2D(x, y, pitch, 2) is
 // (((x >> 5) + (y >> 5) * (pitch aligned to 32 >> 5)) << 12) + table[(y & 31) * 32 + (x & 31)]:
 // the part inside the 32x32 tile does not depend on the pitch (the Vulkan path's TablaMosaico2DTexel4).
@@ -1689,7 +1717,8 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
                              resuelta->imagen.formato == DkImageFormat_RG16_Float ||
                              resuelta->imagen.formato == DkImageFormat_R32_Float;
       const float escala = sin_sesgo ? 1.0f : std::ldexp(1.0f, sesgo);
-      const bool frontal = frontal_perezoso && !frontal_apagado_ && base_resuelta == ultimo_frontal_ && !encoger &&
+      const bool es_frontal = (base_resuelta == ultimo_frontal_) || EsFrontalSwap(base_resuelta);
+      const bool frontal = frontal_perezoso && !frontal_apagado_ && es_frontal && !encoger &&
                            sesgo == 0 && !se_lee && x0 == 0 && y0 == 0 && dx == 0 && dy == 0 && ancho == resuelta->imagen.ancho &&
                            alto == resuelta->imagen.alto;
       // What the resolve reads must be there: the useful area grows to it, a pending clear is done, the band too.
@@ -2789,6 +2818,7 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
   bool llamada = false;
   const uint32_t base = (swap.dword[1] & 0xFFFFF000) & 0x1FFFFFFF;
   ultimo_frontal_ = base;  // fh1_nativo_frontal_perezoso: the next resolve here may go to the Swap directly
+  RegistrarFrontalSwap(base);
   // The front buffer is still in its render target (and the texture was not written): painted from there.
   const bool desde_destino = frontal_.pendiente && frontal_.base == base;
   const ImagenDk* origen = desde_destino ? frontal_.destino : TexturaResuelta(base);
