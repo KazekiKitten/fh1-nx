@@ -542,7 +542,9 @@ RenderDk::RenderDk(deko::BaseDeko3d& proveedor, rex::memory::Memory* memoria, co
   config.mb_subida = uint32_t(REXCVAR_GET(fh1_dk_subida_mb));
   config.kb_comandos = 2048;
   config.kb_previos = 512;
-  config.mb_codigo = 16;
+  // 24 MB (was 16, 11.2 MB used in veinte39 with the p4 variants): the output-mask variants (fh1_dk_vs_salidas) are more code,
+  // and the block is bump allocated. 8 MB of the process heap's ~67 MB of room at its top.
+  config.mb_codigo = 24;
   config.mb_trozo_imagenes = 32;
   config.descriptores_imagen = 16384;
   config.descriptores_sampler = 1024;
