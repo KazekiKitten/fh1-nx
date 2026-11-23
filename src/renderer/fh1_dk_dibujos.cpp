@@ -29,6 +29,7 @@
 #include "fh1_dk_compilador.h"
 #include "fh1_dk_glsl.h"
 #include "fh1_dk_render.h"
+#include "fh1_dk_ritmo.h"
 #include "fh1_dk_salidas.h"
 #include "fh1_nativo_shaders.h"
 #include "fh1_nativo_xenos.h"
@@ -1253,7 +1254,6 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     }
     esperando_compilacion_.erase(it);
   }
-  constexpr uint32_t kTextosPorCuadro = 2, kCompilacionesEnVuelo = 6, kCuadrosDeEspera = 16;
   if (especulativa) {
     // A variant the compile limit turned away is not built again for a few frames: its GLSL would use the frame's
     // budget every frame and keep the variants the cache already has from loading.
@@ -1266,7 +1266,7 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     ++dibujos_esperando_shader_;
     return nullptr;
   }
-  if (especulativa && nucleo_.CodigoUsadoPorMil() >= 800) {
+  if (especulativa && nucleo_.CodigoUsadoPorMil() >= kCodigoLlenoPorMil) {
     // The code block is bump allocated and never freed: past 80 % only the generic shaders still go in.
     static bool avisado = false;
     if (!avisado) {
@@ -1356,8 +1356,8 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   // took 90-100 % of a core for 18 minutes in veinte39, and the output masks (905) make a variant for each pair of vertex
   // and pixel shaders a race meets. The generic shader draws the same pixels meanwhile; the variants stay in the DKSH cache,
   // and fh1_variants.txt lists them for the PC (tools/dksh_precompile --list).
-  if (especulativa && (compilaciones_encoladas_ - compilaciones_terminadas_ >= kCompilacionesEnVuelo ||
-                       deko::AhoraNs() - ultima_compilacion_especulativa_ns_ < 500'000'000ull)) {
+  if (especulativa && !PuedeCompilar(compilaciones_encoladas_, compilaciones_terminadas_, deko::AhoraNs(),
+                                     ultima_compilacion_especulativa_ns_)) {
     if (diferidas_.size() > 4096) {
       diferidas_.clear();
     }
