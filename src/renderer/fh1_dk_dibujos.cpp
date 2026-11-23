@@ -1264,7 +1264,15 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     }
     esperando_compilacion_.erase(it);
   }
-  constexpr uint32_t kTextosPorCuadro = 2, kCompilacionesEnVuelo = 6;
+  constexpr uint32_t kTextosPorCuadro = 2, kCompilacionesEnVuelo = 6, kCuadrosDeEspera = 4;
+  if (especulativa) {
+    // A variant the compile limit turned away is not built again for a few frames: its GLSL would use the frame's
+    // budget every frame and keep the variants the cache already has from loading.
+    if (const auto it = diferidas_.find(clave); it != diferidas_.end() && fotograma_ < it->second) {
+      ++dibujos_esperando_shader_;
+      return nullptr;
+    }
+  }
   if (especulativa && textos_especulativos_cuadro_ >= kTextosPorCuadro) {
     ++dibujos_esperando_shader_;
     return nullptr;
@@ -1318,6 +1326,10 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     return cargar(*dksh);
   }
   if (especulativa && compilaciones_encoladas_ - compilaciones_terminadas_ >= kCompilacionesEnVuelo) {
+    if (diferidas_.size() > 4096) {
+      diferidas_.clear();
+    }
+    diferidas_[clave] = fotograma_ + kCuadrosDeEspera;
     ++dibujos_esperando_shader_;
     return nullptr;
   }
