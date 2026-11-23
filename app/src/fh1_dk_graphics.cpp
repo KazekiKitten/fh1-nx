@@ -1551,6 +1551,21 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
                     double(decode_time_writebacks_ - retro_antes) / n,
                     double(decode_time_interrupts_ - interrupciones_antes) / n, decode_lag_max_,
                     decode_time_max_lag(), decode_lag_waits_ - esperas_antes);
+        {
+          // Where the chain (game -> decoder -> recorder) waits, a frame (2026-11-23, for the CPU trimming): the decoder with
+          // the ring empty (the game has not written yet), held by the lag guard, and the recorder with nothing queued.
+          static uint64_t dec_ocioso_antes = 0, dec_guardia_antes = 0, grab_ocioso_antes = 0;
+          const uint64_t dec_ocioso = decoder_idle_ns_.load(std::memory_order_relaxed);
+          const uint64_t dec_guardia = decoder_lag_wait_ns_.load(std::memory_order_relaxed);
+          const uint64_t grab_ocioso = recorder_idle_ns_.load(std::memory_order_relaxed);
+          REXLOG_INFO("[fh1-dk] waits a frame: the decoder {:.1f} ms with the ring empty (waiting for the game) and {:.1f} ms "
+                      "held for the recorder; the recorder {:.1f} ms with nothing queued (waiting for the decoder)",
+                      double(dec_ocioso - dec_ocioso_antes) / 1e6 / n, double(dec_guardia - dec_guardia_antes) / 1e6 / n,
+                      double(grab_ocioso - grab_ocioso_antes) / 1e6 / n);
+          dec_ocioso_antes = dec_ocioso;
+          dec_guardia_antes = dec_guardia;
+          grab_ocioso_antes = grab_ocioso;
+        }
         decode_lag_max_ = 0;
         esperas_antes = decode_lag_waits_;
         retro_antes = decode_time_writebacks_;

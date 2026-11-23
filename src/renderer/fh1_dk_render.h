@@ -638,6 +638,14 @@ class RenderDk final : public DestinosNativos {
   };
   std::unordered_map<ClaveCargado, std::unique_ptr<DkShader>, HashCargado> cargados_;  // nullptr: failed
   CacheDirecta<ClaveCargado, std::unique_ptr<DkShader>> cache_cargados_;  // never erased
+  // ShaderDe: the variant (the hash of the declared constants whose value differs from the default) of a shader and a list
+  // of values, by the hash of the list: a draw does not walk the declared constants against its values again.
+  struct MemoVariante {
+    const EntradaShader* entrada = nullptr;
+    uint64_t valores = 0, variante = 0;
+  };
+  static constexpr unsigned kBitsMemoVariantes = 11;
+  std::array<MemoVariante, size_t(1) << kBitsMemoVariantes> memo_variantes_{};
   // FH1-nx: shaders compiling in the background, by the key of their DKSH (ShaderDe).
   std::unordered_map<ClaveCargado, uint64_t, HashCargado> esperando_compilacion_;
   deko::CacheDksh cache_;
