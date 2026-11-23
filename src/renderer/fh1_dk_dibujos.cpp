@@ -1243,6 +1243,13 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   if (const std::unique_ptr<DkShader>* c = cache_cargados_.Buscar(clave, hash_cargado)) {
     return c->get();
   }
+  // A variant the compile limit turned away is not built again for a few frames (its GLSL would use the frame's budget every
+  // frame and keep the variants the cache already has from loading); one array probe, before the maps: a draw met it.
+  Diferida& diferida = diferidas_[hash_cargado >> (64 - kBitsDiferidas)];
+  if (especulativa && diferida.clave == clave && fotograma_ < diferida.hasta) {
+    ++dibujos_esperando_shader_;
+    return nullptr;
+  }
   if (const auto it = cargados_.find(clave); it != cargados_.end()) {
     cache_cargados_.Poner(clave, hash_cargado, &it->second);
     return it->second.get();
@@ -1255,14 +1262,6 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
       return nullptr;
     }
     esperando_compilacion_.erase(it);
-  }
-  if (especulativa) {
-    // A variant the compile limit turned away is not built again for a few frames: its GLSL would use the frame's
-    // budget every frame and keep the variants the cache already has from loading.
-    if (const auto it = diferidas_.find(clave); it != diferidas_.end() && fotograma_ < it->second) {
-      ++dibujos_esperando_shader_;
-      return nullptr;
-    }
   }
   if (especulativa && textos_especulativos_cuadro_ >= kTextosPorCuadro) {
     ++dibujos_esperando_shader_;
@@ -1360,10 +1359,7 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   // and fh1_variants.txt lists them for the PC (tools/dksh_precompile --list).
   if (especulativa && !PuedeCompilar(compilaciones_encoladas_, compilaciones_terminadas_, deko::AhoraNs(),
                                      ultima_compilacion_especulativa_ns_)) {
-    if (diferidas_.size() > 4096) {
-      diferidas_.clear();
-    }
-    diferidas_[clave] = fotograma_ + kCuadrosDeEspera;
+    diferida = {clave, fotograma_ + kCuadrosDeEspera};
     anotar_receta();
     ++dibujos_esperando_shader_;
     return nullptr;

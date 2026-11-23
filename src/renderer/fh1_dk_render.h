@@ -658,7 +658,12 @@ class RenderDk final : public DestinosNativos {
   // Specialised variants (ShaderDe `especulativa`): the GLSL of one is built on the render thread and a compile takes the
   // CPU of a core, so a frame builds a few and a few compiles are in flight; the draws use the generic shader meanwhile.
   // The first run with the p4 package queued ~600 at once (veinte39: 11-17 FPS for ten minutes, the cache cold).
-  std::unordered_map<ClaveCargado, uint64_t, HashCargado> diferidas_;  // variants the compile limit turned away -> frame
+  struct Diferida {
+    ClaveCargado clave{nullptr, 0};
+    uint64_t hasta = 0;  // the frame before which it is not asked for again
+  };
+  static constexpr unsigned kBitsDiferidas = 10;
+  std::array<Diferida, size_t(1) << kBitsDiferidas> diferidas_{};  // variants the compile limit turned away
   uint32_t textos_especulativos_cuadro_ = 0;
   uint64_t ultima_compilacion_especulativa_ns_ = 0;
   std::unordered_set<ClaveCargado, HashCargado> recetas_anotadas_;  // variants already in variantes_nuevas_
