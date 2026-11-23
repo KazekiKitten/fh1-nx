@@ -2105,3 +2105,1643 @@ session than pgo2's: 2,137 draws a frame on average against 1,680 (12 windows ab
 - CPU a frame (every window, rex_profile): main thread (8255AE10) 23.8 -> 22.0 ms, render thread (825A6320) 19.8 ->
   17.4, ring thread 31.2 -> 34.7 (more draws: 18.6 -> 16.2 us a draw).
 - The GPU sets the limit more often now: its idle time between works in the 1,500-1,750 bucket fell from 10.4 to 4.6 ms.
+
+## 2026-11-05: v0.2.0 released; GPU research of the other ports
+
+- v0.2.0 (the user: "make a new 0.2.0 release"): fh1nx-renut, the shaders_p2 package and dksh_p2 cache it was tested
+  with, and a fh1nx.toml = app/fh1_switch.toml + app/fh1_release.toml (the tested settings: fh1_fisica_ia_factor 2,
+  the other cars' LODs, FXAA; not gpu_d3d_shader_cache 1, the verify mode). GitHub release v0.2.0 (full release, tag on
+  945160c), the installer page updated (the toml only in new installs, never in updates).
+- docs/gpu-research.md (the user: "investigate gpu optimizations in nfsmw-nx and renut-nx as well as other projects"):
+  renut-nx, sa2-nx, nfsmw-nx, kameo-nx, katamari-nx, Pinyon Shift's Android work on FH1 and masseffect-nx, what FH1-nx
+  already has, and twelve ranked candidates. First: a census of FH1's 47 copies and 45 clears a frame. Found on the way:
+  FH1's occlusion queries are faked (1000 samples each), and the 2026-11-05 log has no draw-by-draw GPU profile although
+  the player's toml asks for one every 20 s.
+
+## 2026-11-05: the command thread plan (design, nothing built)
+
+- The player: race FPS still too low, without dropping shadows or resolution. The morning log has no race. Its heaviest
+  open-world windows (3,000-3,300 draws, 14-16 FPS) are limited by the command thread (52-58 ms a frame), then the
+  GPU (41-45) and the main thread (30-39). Cores 0-2 full (304 %); core 3 is the system's (performance-history 20).
+- docs/command-thread-plan.md: faster decoding (prefetch by indirect buffer, one check per buffer, type-0 and frequent
+  type-3 fast paths, no state hash for deko3d), a memo per draw site for geometry and per fetch slot for textures,
+  and what the deko3d backend needs to opt into the SDK's existing `gpu_record_thread` split (tile pass, shader
+  identity on the decoder, no sync for faked queries). Order 3, 4, then 2; a decoder equivalence test on the 17 dumps.
+
+## 2026-11-05: the command-thread and GPU-census build (fh1nx-ct1)
+
+- The player: "start building for the next one big build", then "we should also apply GPU optimizations in this big
+  build as well ... without turning off shadows and lowering resolutions". What went in and what did not (and why):
+  docs/command-thread-plan.md section E.
+- sdk-fh1nx: inline ring reads, `ExecutePacket` inlined into the buffer loop, buffer L2 prefetch
+  (`gpu_prefetch_ib_bytes`), type-3 fast path (`gpu_type3_bin_mask_fast`), decoder counters. FH1-nx: no state hash
+  (`fh1_sin_hash_estado`), the decoder line in the 600-swap report, the GPU census line, the register-cap A/B
+  (`fh1_dk_tope_registros`, `_ab`; uam's cap value from the define, out/switch/uam/libuamlib.a rebuilt).
+- Staged toml: the register-cap A/B lines added; it already asks for the draw-by-draw GPU profile every 20 s.
+- Built (out/nx-lto-novol, LTO + the renut profile, 17 min): NRO 97.9 MB, 22 self-branches in recompiled code (as
+  renut). ELF .local/elf/fh1nx-ct1.elf, staged as fh1nx.nro (SHA-256 e6712d2576c83109...); fh1nx-renut is now
+  fh1nx-prev.nro. Shader files unchanged. Next: a console session with the staged toml (free roam and 2-3 races).
+
+### 2026-11-05: ct1 crashes on the first resolved cube (compiler bug), fix ready, not built
+
+- Console logs fh1nx_002/003 (ct1): both runs died about 33 s in, right after "cube 1C879000 256x256 from its resolved
+  faces". rex_crash.log: same pc both times, image+0x4c7b460 = the TexturaDk hash-node allocator
+  (`_M_allocate_node ... constprop.0`), `ldr x3, [x3]` on a stale pointer (far 0x33ab688688, then 0). The caller is
+  `texturas_[clave ^ 0x9E37...]` in PrepararTextura (fh1_dk_texturas.cpp, cube of resolved faces).
+- Miscompile, not a source bug: renut's code for that call stores the key and its address (`add x1, sp, #0x280;
+  str x1, [sp, #736]`) before `bl` to the allocator; ct1's code computes the key into x24 and passes sp+0x2e0 without
+  storing either, so the allocator reads whatever was left there. fh1_dk_texturas.cpp did not change in ct1; GCC 16.1
+  LTO + PGO laid the function out differently because of the other changes.
+- Fix: a named key (`clave_cubo`) for that lookup and its erase. No other renderer map lookup takes a computed
+  temporary. After the next build, check in the disassembly that both TexturaDk allocator calls store the key slot.
+- Rebuilt (16 min, 22 self-branches in recompiled code): the TexturaDk node allocator is now inlined into a standalone
+  `operator[](const key&)` (0x7b7140), and both of PrepararTextura's calls store the key before passing its address
+  (cube: `eor x2 ...; str x2, [sp, #504]; add x1, sp, #0x1f8`). Staged as fh1nx.nro (SHA-256 c24727f1c6f65f3b...),
+  fh1nx-prev.nro is still renut; ELF .local/elf/fh1nx-ct1.elf, the crashing one kept as fh1nx-ct1-crash.elf.
+
+### 2026-11-05: first ct1 session (fixed build, logs 18:16-18:28, free roam then races)
+
+- No crash in 12 min. Free roam 19-22 FPS at 1900-2400 draws; the heavier part (races, 3200-4400 draws) 12.4-15 FPS.
+- Bottleneck: the command thread, 91-95 % of core 1 in the heavy part (about 60-70 ms a frame, 16-18 us per drawn
+  draw, as renut). The GPU waits 20-31 ms a frame between works there.
+- Register-cap A/B (10 s windows, same draw buckets): capped windows take 1.3-3.7 ms less GPU a frame (3-8 %) in every
+  bucket from 1500 to 4500 draws; FPS unchanged because the GPU is not the limit. GPU idle grows by the same amount.
+  The 20 s GPU profile always fell in capped windows (same period), so it has no uncapped side.
+- Decoder per frame (both tiles), races: about 90k type-0 and 77k type-3 packets, 37k of them bin masks, 1.8k
+  indirect buffers, 6.5 MB of commands; 0 waits for the recorder. Free roam about half of that.
+- Command-thread samples: Dibujar 21 %, ExecuteIndirectBuffer (ExecutePacket inlined) 12.7, Type3 6.0, Type0 5.6,
+  AlmacenGeometria::Consultar 6.0, WriteRegistersFromMem 5.5 + 1.5, memmove 4.6. No measurable per-draw gain from
+  the decoder changes. "recording a draw" is 7.4-8.6 us against renut's 7.0-7.4: probably the PGO profile no longer
+  matching the edited renderer files (-Wno-coverage-mismatch drops it per function; Dibujar's file changed).
+- GPU census: copy-engine transfers about 30 a frame (resolve copies 14-16, cube faces 9, shrink/format blits 3,
+  read-backs 0.6-3.6), each with a full barrier before and one after: 36-40 full barriers a frame.
+
+### 2026-11-05: plan for 30 FPS in races (docs/race-30fps-plan.md), step 0 written
+
+- The user's targets and constraints:
+  - 30 FPS in races at stock handheld clocks;
+  - draw distance/LOD and traffic/crowd cuts allowed in races;
+  - dynamic resolution allowed;
+  - the command-list cache approved.
+- Gap: command thread 66 ms against 33; all CPU about 204 core-ms against about 100; GPU 46-51 ms.
+- Offline: two dumps 55 frames apart repeat 29.4 % of draw segments exactly, 43.6 % with constant values ignored.
+- In races the later tile still costs 9.7-10.4 ms of the command thread a frame (13 buffers, 340k dwords).
+- Step 0 code, not built:
+  - sdk `gpu_reuse_census`, with the report line;
+  - staged toml: register-cap A/B off, so the caps are permanent; `gpu_reuse_census = true`.
+
+### 2026-11-05: steps 1 and 3 written for the next big build (docs/race-30fps-plan.md section 5), not built
+
+- Step 1: `fh1_mosaico_efecto_primero`, with `fh1_mosaico_efecto_primero_verificar`. SDK: CancelSkippedShaderLoad, LaterTileKeepsRegister.
+- Step 3: `fh1_publico_cantidad`, `fh1_publico_sprites_distancia`, `fh1_trafico_lod_distancia`, `fh1_hierba_distancia`, `fh1_recortes_ab` (graphics_hooks.cpp).
+  - The render scenario control ids, all 36, come from their vtables.
+  - The grass distances come through a wrap of sub_82D505C0.
+- Syntax-checked: command_processor.cpp, fh1_dk_graphics.cpp, graphics_hooks.cpp. The staged toml has the test values and both A/Bs.
+
+### 2026-11-05: the steps 0+1+3 build (fh1nx-race1)
+
+- The first try died in the final LTO link (the PC went down; the objects were all compiled, `fh1nx` left at 0 bytes).
+  Re-run of ninja in out/nx-lto-novol (LTO + the renut profile): link only, about 22 min.
+- NRO 98.0 MB. 22 self-branches in recompiled code, the same functions as ct1. Every new toml key is in the binary
+  (gpu_reuse_census, fh1_mosaico_efecto_primero(_verificar), fh1_publico_*, fh1_trafico_lod_distancia,
+  fh1_hierba_distancia, fh1_recortes_ab). Both TexturaDk `operator[]` calls in PrepararTextura store their key slot
+  before the call (sp+0x1f0 at 7d3724; the cube's sp+0x1f8 right before its call).
+- ELF .local/elf/fh1nx-race1.elf; staged as fh1nx.nro and fh1nx-race1.nro (SHA-256 0f843f7d171640bc...), ct1 is now
+  fh1nx-prev.nro (renut is in .local/elf). Shader files unchanged. The staged toml has the test values and both A/Bs.
+- Next: a console session with races (the census line, the effect-first tile check, the cut A/B).
+
+### 2026-11-05: race1 on the console: stuck at "please wait" (step 1), logs .local/sessions/2026-11-05-race1
+
+- fh1nx_001: loading the save never finished. 19:59:38 the step 1 check: 297 of 300 later-tile buffers differ, all in
+  0x2080-0x2082 (PA_SC_WINDOW_OFFSET, WINDOW_SCISSOR_TL/BR): replay 0 / 0 / 01000500 (the first tile's), decode
+  7F000000 / 01000000 / 02000500. So those registers end up in the captured runs, not in `excluidos`: the scan never
+  saw them as predicated SET_CONSTANT type 4 writes. Replacement started anyway after the 300 checks (they only log).
+- From then on: deko3d command memory 33-68 MB a work (renut < 1 MB; 194 overflow blocks of 1 MB), clears 43 ms of
+  GPU a frame, 8-14 FPS; the simulation stopped by 19:59:50 (step gate 600 raises, 0 holds; one [fisica] line only).
+  Likely the later tile's window offset reset to 0, so IssueDraw no longer dropped its draws.
+- Staged toml: `fh1_mosaico_efecto_primero = false` (the verify line removed); census and the race cuts stay on.
+- To fix before step 1 comes back: find where the first tile writes 0x2080-0x2082 (a 17-dump check), exclude them;
+  and turn replacement off for the session when the check finds any difference.
+
+### 2026-11-05: race1 second session (step 1 off; logs .local/sessions/2026-11-05-race1b, 20:12-20:23)
+
+- Loaded fine, 10 min, no crash; only the known errors. Step 1 off: 0 buffers replaced, 3 overflow blocks, commands
+  max 3 MB a work.
+- Slower than ct1 everywhere: 3,500+ draws 9.0 FPS, 2,500-3,500 11-12, 1,500-2,500 15.4 (ct1: races 12.4-15, free
+  roam 19-22). The command thread is the limit (GPU idle 45-68 ms a frame between works; "recording a draw" 9.9 us,
+  ct1 7.4-8.6; later tile 22 ms a frame in races, ct1 9.7-10.4). Its samples in windows under 12 FPS:
+  ReuseCensusPacket 24.8 %, XXH3 3.8 %: the census costs far more than "a few ms". Dibujar 15.2 %.
+- Census (races, per frame): 3,300-3,850 first-tile draws, 55-60 % repeat a segment of the previous frame exactly,
+  84-85 % with constant values ignored (the offline estimate from two dumps 55 frames apart: 29.4 / 43.6 %). Later
+  tile: 660-800 buffers, every one at an address and size the first tile ran that frame, 98.6 % of them with the same
+  bytes: 55-61 % of the later tile's dwords.
+- Race cuts A/B (state at each window's middle; buckets by draws): no difference in FPS, GPU or draws (3,500+: 9.0
+  ON / 9.0 off; 2,500-3,500: 11.7 / 10.7; 1,500-2,500: 15.3 / 15.5). The values are written every frame, so the game
+  probably reads them only at load or when it spawns.
+- Staged toml: gpu_reuse_census = false, fh1_recortes_ab = false (cuts on all the time), step 1 still off.
+
+### 2026-11-05: race1 third session (census off, cuts always on; logs .local/sessions/2026-11-05-race1c, 20:30-20:46)
+
+- FPS by draws 0-1,250 / 1,250-1,500 / 1,500-1,750 / 1,750-2,000 / 2,000-2,400 / 2,400-2,800 / 2,800-3,200 /
+  3,200-3,600 / 3,600+: 27.0 / 22.9 / 21.6 / 21.8 / 20.1 / 17.3 / 16.3 / 14.7 / 13.1 (renut 2,000-2,400 19.5,
+  2,400-2,800 17.2, 2,800+ 15.9): no gain over renut/ct1. GPU 52-54 ms a frame above 3,200 draws, frames 68-76 ms:
+  the command thread is still the limit. Recording a draw 8.0-8.4 us. Only 3 windows above 3,600 draws (race1b: 11),
+  maybe the cuts, maybe other races.
+- A real GPU hang at 20:45:17, about 8 s after a scene change at a race's end (new track settings 41F40010, grass
+  5000-5000 m; achievement 167 at 20:45:12): watchdog "no swap for 4.0 s; command processor in packets, ring read =
+  write 27335", "the GPU does not finish: open work 18944", then the step gate 0 holds until the log ends (20:45:56).
+  The earlier "does not finish" reports (pgo2, pases2) were sleep false alarms; none like this since. No
+  fh1_dk_progreso_gpu, so no draw named. Suspects among what is new: the cuts written every frame (grass 5000 x 0.6
+  on that scene), the register caps on all the time (also in race1b, 10 min without a hang).
+
+### 2026-11-05: where race frames go now (race1c), and the next targets
+
+- The user: the freeze after a paint job (loading back) can wait; FPS first.
+- Race windows (2,800+ draws, 62-78 ms frames): GPU busy 43-62 ms, idle 7-28 ms; in the later races 52-62 busy, about
+  10 idle. Thread CPU in windows under 16 FPS: command thread 70 %, render thread (825A6320) 48 %, main (8255AE10) 39 %,
+  XMA 17 %. Both the GPU and the command thread are close to the limit: CPU savings alone stop at the GPU (about 55 ms).
+- Command thread: later tile 8.8-10.3 ms a frame (still step 1's target); Dibujar 14.4 %; "recording a draw" 8.0-8.4
+  us against renut's 7.0-7.4 (the stale PGO profile, about 3 ms a frame at 3,500 draws).
+- GPU profile (frames 12102, 12412): scene 26-34 ms, scene without Z 20.5-20.8 ms. Of that, PS n54 (032DEA5937773AFF,
+  12 registers, 1.5 KB, 3 fetches: depth 24_8_FLOAT, a 1D table by distance, a 2D texture projected by a matrix) is 8
+  full-screen draws a frame at 1.6 ms each, about 13 ms; PS n764 2.2-2.3 ms (viewport 320x192, 40 registers, scratch
+  3072). n54 draws multiply the target (RB_BLENDCONTROL 0x80008: DST_COLOR x src + 0), output exp2(-k): where k is 0
+  the pixel is unchanged. The night-2077 dump has 2 such draws with different matrices (distinct work, not repeats).
+- Step 1's leak is not found yet: the dumps show the per-tile block (bin mask 3 / C / 30, a predicated SET_CONSTANT
+  type 4 at 0x2080 x3 for each tile), which the scan excludes when it sees it; the console still had 0x2080-0x2082 in
+  the replayed runs of 297 of 300 buffers. Also 920 unpredicated type-0 writes to 0x2080-0x2082 a frame (other passes).
+
+### 2026-11-05: race2 written (step 1 made safe, the multiply skip), not built
+
+- The user approved items 1 and 3 (docs/race-30fps-plan.md section 6). Syntax-checked with the build's flags:
+  fh1_dk_graphics.cpp, fh1_dk_dibujos.cpp, fh1_dk_destinos.cpp, fh1_dk_shaders.cpp. Host test of
+  SaltoMultiplicativo on the glsl_p2 package: 2,015 rewritten, 23 left alone; a failed rewrite leaves the text as it was.
+- Staged toml: fh1_mosaico_efecto_primero = true with verificar 300; fh1_dk_mezcla_mult_saltar = true.
+
+### 2026-11-05: race2 built and staged
+
+- out/nx-lto-novol (LTO + the renut profile), 9 steps (the four edited files and the link): NRO 97.6 MB, 22
+  self-branches in recompiled code (the same functions as race1); the new settings and log lines are in the binary;
+  both TexturaDk operator[] calls in PrepararTextura store their key slot (sp+0x1f0, sp+0x1f8) before the call.
+- ELF .local/elf/fh1nx-race2.elf; staged as fh1nx.nro and fh1nx-race2.nro (SHA-256 e229536a81ccbec8...); race1 is
+  fh1nx-prev.nro; ct1's NRO kept as .local/elf/fh1nx-ct1.nro. Shader files unchanged.
+- The settings menu design (docs/superpowers/specs/2026-11-05-switch-settings-menu-design.md): Pinyon Shift's host
+  menu fixed and extended (the user chose it), the DEVELOPER page in public releases too. Waiting for the user's
+  approval of the doc; not in race2.
+- Next: a console session with races. Look for "first tile's effect" (a check that turned it OFF, with the packets),
+  the "later tile from the first tile's effect" line (buffers replaced, checks), "multiply skip" in the 10 s line,
+  and race FPS against race1c.
+
+### 2026-11-05: race2 on the console: step 1 still stalls loading (logs .local/sessions/2026-11-05-race2)
+
+- 22:16-22:21, loading the save never finished, as race1. Step 1's checks: 362 buffers compared, 0 differences
+  (the window registers fixed that); no command-memory runaway (0 overflow blocks).
+- But the simulation stopped from 22:17:00 (step gate 600 raises, 0 holds), "Stall: 20.6 s since the last title
+  frame" three times, while the renderer kept drawing 29 FPS at 1,100-1,700 draws. Main thread (thread 8):
+  lr 823F4F50 <- 823F502C <- 82DBFBE0 ... 823EDF60 <- 8255AE50, the same place as race1c's post-paint-shop freeze
+  (the render job queue's producer wait region, cf. PinyonShiftThrottleRenderJobs / sub_823F4B30). Render thread
+  (thread 12, 825A6320) at lr 823E9288.
+- Step 1 replaced only 2.0 buffers a frame (about 1,500 dwords) of the ~700 later-tile buffers (~300k dwords): most
+  later-tile buffers never reach the replacement (no window y offset at their entry, or no capture). Even working it
+  would save almost nothing. What it still changes is not in the check: probably the CP's bin select/mask or the
+  bound shaders after a replayed buffer (the check compares registers only).
+- Decision: step 1 in this form is dropped; the staged toml has fh1_mosaico_efecto_primero = false. The later tile's
+  ~10 ms goes to the command-list cache (step 2) instead. The multiply skip saw 0 draws (no race reached).
+
+### 2026-11-05: race2 with step 1 off (logs .local/sessions/2026-11-05-race2b, 22:27-22:43)
+
+- 16 min, no stall or crash, only the known errors. The multiply skip: 13,317 draws given its variant (compiled once
+  in the background, 0 texts without the shape).
+- No gain: n54 1.63 ms a draw with the skip variant (64D0AF76) against 1.61 ms (race1c, B8E56478), so its cost is not
+  the blend of unchanged pixels: the volumes change most of the screen, or the time is the shader and its fetches
+  (the first is the depth target, format 24_8_FLOAT: check its host layout; a pitch-linear image samples slowly).
+- FPS by draws 1,250-1,500 / 1,500-1,750 / 1,750-2,000 / 2,000-2,400 / 2,400-2,800 / 2,800-3,200 / 3,200-3,600 /
+  3,600+: 24.0 / 23.2 / 22.3 / 19.5 / 16.8 / 15.7 / 14.0 / 13.1 (race1c: 22.9 / 21.6 / 21.8 / 20.1 / 17.3 / 16.3 /
+  14.7 / 13.1): the same within the scenes' spread. GPU a frame 2-5 ms lower above 3,200 draws (fewer n54 draws in
+  these scenes: 1-4 a profile against 8).
+- Staged toml: fh1_dk_mezcla_mult_saltar = false. Both race2 changes are off; race2 then runs as race1c.
+
+### 2026-11-05: the headlight cost (item 1), first step
+
+- n54's 1.6 ms a draw looks inherent, not a renderer mistake: its depth input is a normal tiled depth image (the
+  resolved scene depth, CopiarProfundidad), and three fetches, ~100 instructions and a read-modify-write blend over
+  921,600 pixels come to about that at 460 MHz (on the Xbox 360 the blend was in EDRAM, free).
+- What matters is what the 8 draws cost in FPS while the command thread is near the limit too:
+  `fh1_dk_diag_faros_ab` (fh1_dk_dibujos.cpp) leaves them out every other 10 s ("[faros] ..."), on in the staged
+  toml, in the settings-menu build. Also a DEVELOPER row.
+
+### 2026-11-06: the settings-menu build (fh1nx-menu1), staged
+
+- Branch settings-menu (not committed). The plan docs/superpowers/plans/2026-11-05-switch-settings-menu.md, run
+  inline; ledger .superpowers/sdd/2026-11-05-switch-settings-menu/progress.md (rulings, the review's fixes).
+- In it: Pinyon Shift's settings menu on the Switch (fh1_menu.cpp in Fh1NxApp; the pause menu's SETTINGS row and the
+  SDK chord pad_chord_game_menu = "LB+RB+BACK"; PERFORMANCE and DEVELOPER pages; saves to fh1nx.toml with Horizon's
+  remove-then-rename), and the headlight A/B (fh1_dk_diag_faros_ab, on in the staged toml).
+- Built (13 steps): NRO 98.0 MB, the same 22 self-branch functions as race2, both TexturaDk key slots stored; the
+  chord default and the menu's strings are in the binary. Not tried in Ryujinx (FH1-nx does not start there).
+- ELF .local/elf/fh1nx-menu1.elf; staged as fh1nx.nro and fh1nx-menu1.nro (SHA-256 5a5f50c838ed36d2...); race2 is
+  fh1nx-prev.nro (and fh1nx-race2.nro); race1's NRO removed from the staging folder (its ELF stays in .local/elf).
+
+### 2026-11-06: menu1 on the console (logs .local/sessions/2026-11-06-menu1, 00:27-00:42)
+
+- The settings menu works: opened with L + R + Minus (the SDK chord), FH1's UI assets loaded in 177 ms, every page
+  visited (PERFORMANCE, DISPLAY > HUD, AUDIO, DEVELOPER, GAMEPLAY, PROFILE, CONTROLS), changes logged
+  ("settings.changed": tree shadows, HUD, race detail, anti-aliasing), no "could not write". The SETTINGS row was
+  not tried. No stall, only the known errors.
+- Bug: the first chord press fired three times in 100 ms (00:28:16.184/.240/.287: open, close, open), because the
+  title's reads go to zero under the menu's input capture and the chord sees a release. Fixed for the next build:
+  toggles within 500 ms of the last are ignored (AlternarFueraDeRebote, host test RED -> GREEN).
+- The headlight A/B never switched: PS n54 drew in no frame of this session (0 GPU-profile entries). The volumes seem
+  to draw only when the cars' lights are on (race1c's races, ~20:40 local); the test needs a race at dusk or night.
+
+- 2026-11-06: the user dropped the headlight investigation ("not worth it"); staged toml fh1_dk_diag_faros_ab = false. Next: the command-list cache (race-30fps-plan.md step 2).
+
+### 2026-11-06: review fixes (ponytail review, the user: "fix everything"), not built
+
+- Race cuts: scaled once as the game loads each control (ApplyRaceCutOnLoad in PinyonShiftRenderSettingLoaded) and
+  the grass once in its loader wrap; the per-frame ApplyRaceCuts, its originals map (keyed by scenario address) and
+  fh1_recortes_ab are gone. Before, every frame wrote into every scenario ever loaded (the list only grows), including
+  ones the game had freed: a possible cause of the freezes after scene changes (paint shop, end of race).
+- Step 1 deleted (fh1_mosaico_efecto_primero was on by default: a new install would have stalled at loading), with its
+  checks, reports and DEVELOPER rows; the old capture path (fh1_saltar_buffers_mosaico, off) keeps its split.
+- The multiply skip (SaltoMultiplicativo, fh1_dk_mezcla_mult_saltar), the headlight A/B and the FH1-nx census report
+  deleted; fh1_dk_shaders.cpp/h back to v0.2.0. DEVELOPER: REGISTER CAP A/B, SHADOW MINIMUM, GPU PROFILE EVERY.
+- Staged toml: the four dead settings removed, the race detail comment updated. Uncommitted diff 1,125 -> 650 lines
+  added. Syntax-checked with the Switch flags (all 8 changed files, no errors or warnings); host test passes.
+
+### 2026-11-06: stage B (decoder skip) Task 1: the segment walker and the dump census
+
+- app/src/fh1_segmentos.h (Medir), host test tools/tests/segmentos_test.cpp (9 cases, ASan/UBSan): RED -> GREEN.
+- tools/fh1_segment_census.py on blur-2026-11-02 frames 10397 and 10452 (55 frames apart): 4,993 segments, 1.31 M
+  dwords before draws; accepted 3,857 (77.2 %), 786k dwords (60.0 %); refused by EVENT_WRITE_EXT 0x5A 828,
+  INVALIDATE_STATE 0x3B 119, predicated SET_CONSTANT2 (not type 4) 117, EVENT_WRITE 0x46 71. Accepted and repeated
+  byte-for-byte 55 frames later: 1,769 segments (35.4 %), 249k dwords (19.0 %): a lower bound (the console census
+  measured 55-60 % of segments exact between consecutive frames). The plan's gate (accepted >= ~40 % of the dwords)
+  passes; the realistic saving is likely under the design's 7-9 ms.
+- Later option if the first build pays: accept EVENT_WRITE_EXT (fixed extents written to memory, as the old buffer
+  capture does), INVALIDATE_STATE and EVENT_WRITE (the old capture's rules): about 1,000 more segments a frame.
+
+### 2026-11-06: stage B written and reviewed, not built
+
+- Plan docs/superpowers/plans/2026-11-06-decoder-skip.md run inline (ledger .superpowers/sdd/2026-11-06-decoder-skip).
+  fh1_segmentos.h (Medir, 12 host cases), the SDK hook (TrySkipSegment, segment_skip_), TrySkipSegment and
+  VerificarSegmento in fh1_dk_graphics.cpp, the "[fh1-dk] segments per frame" report; fh1_saltar_segmentos (default
+  false; on in the staged toml), fh1_saltar_segmentos_verificar 64.
+- A fresh review found no critical issue; fixed before the build: a zero dword read as a 2-dword packet (test RED ->
+  GREEN), a later tile's deferred shader load left armed on a hit (CancelSkippedShaderLoad), segments ending in a later
+  pass no longer stored, a failed packet ends the buffer again, checked hits no longer counted as replacements.
+- Next: one build with the settings-menu fixes, the review fixes and stage B; a console session with races: the
+  segments line (replaced, dwords not decoded, keys ms, checks, differences) and race FPS against menu1.
+
+### 2026-11-06: fh1nx-segs1 built and staged (stage B + the menu and review fixes)
+
+- 34 steps: NRO 98.4 MB, the same 22 self-branch functions as menu1, both TexturaDk key slots stored; the stage B
+  settings and report and the menu's strings are in the binary; the deleted settings (step 1, multiply skip,
+  headlight A/B, fh1_recortes_ab) are gone from it.
+- ELF .local/elf/fh1nx-segs1.elf; staged as fh1nx.nro and fh1nx-segs1.nro (SHA-256 ddbf283e910d4379...); menu1 is
+  fh1nx-prev.nro (and fh1nx-menu1.nro); race2's NRO moved to .local/elf. Staged toml: fh1_saltar_segmentos = true.
+- Next: console session (free roam, 2-3 races): the "[fh1-dk] segments per frame" line (replaced, dwords not decoded,
+  keys ms, checks, differences, OFF?), race FPS against menu1, the menu's L+R+Minus (one toggle per press now).
+
+### 2026-11-06: segs1 on the console: black screen at launch (logs .local/sessions/2026-11-06-segs1), not solved yet
+
+- Two launches, both stuck before the first frame: no "[deko3d] last 10 s" report, "Stall: 20 s since the last title
+  frame", main thread at lr 823F4F50 (the render job queue wait, as step 1's stall). The command thread is 100 %
+  waiting in the kernel (not spinning). Unlike menu1, no "resolved texture"/target lines ever appear: the first
+  frame's commands are never drawn. No race-cut log line yet (stall is in the intro, before any track loads).
+- Prime suspect: stage B (fh1_saltar_segmentos) ending an indirect buffer early (the failed-packet path, or the SDK
+  loop's `if (!reader.read_count()) break;`), so a fence the game waits for is never written. First test: the same
+  NRO with fh1_saltar_segmentos = false.
+- Cause found (2026-11-06): an indirect buffer's RingBuffer gets set_write_offset(count * 4) on a capacity of
+  count * 4, stored modulo the capacity: the write offset is 0, so read_count() is 0 at the first packet (the SDK's
+  do-while loop never noticed). Stage B used read_count() three times: the SDK loop's new
+  `if (!reader.read_count()) break;` dropped every indirect buffer at its first packet (no draws, no fences: the
+  black screen), Medir got 0 dwords at a buffer's start, and the miss/check loops' end (read_count() - dwords * 4)
+  underflowed there.
+- Fix: the hook is `int TrySkipSegment(reader, remaining_bytes)` (0 decode as always, 1 handled with the reader at the
+  draw, 2 a packet failed: the loop breaks); the loop passes ib_bytes - read_offset(); the decode loops run to a read
+  offset target. Switch-flag syntax rc=0 (SDK and FH1-nx), host suites pass. Needs a build.
+- Memory patch part 1 (the user: "yes", 2026-11-06), from ~/Port/nfsmw-sdk.patch: `switch_guest_window_2mb` (SDK
+  memory_switch.cpp, default false; on in the staged toml) makes RexGmInit ask virtmemFindAslr for 2 MB more and round
+  the base up to 2 MB (RexGmSetAlignedBase). FH1-nx's 4 MB physical fault-commit chunks and 2 MB-aligned commits can
+  then get 2 MB block mappings. Parts 2 (2 MB commit granule) and 3 (the 4 KB physical phase and the raw view offset)
+  not taken: layout changes FH1-nx's SDK code depends on. Syntax rc=0. Needs the build.
+
+### 2026-11-06: fh1nx-segs2 built and staged (the stage B fix + the 2 MB window)
+
+- NRO 98.4 MB, the same 22 self-branch functions as segs1, both TexturaDk key slots stored; switch_guest_window_2mb
+  and the segments report in the binary. ELF .local/elf/fh1nx-segs2.elf; staged as fh1nx.nro and fh1nx-segs2.nro
+  (SHA-256 f5a5589ef30e264a...). fh1nx-prev.nro is menu1 again (the last build that ran; segs1 showed the black
+  screen; its ELF stays in .local/elf). Staged toml: fh1_saltar_segmentos = true, switch_guest_window_2mb = true.
+
+### 2026-11-06: segs2 on the console (logs .local/sessions/2026-11-06-segs2, 16:19-16:43)
+
+- It starts (the black-screen fix works). Stage B ran 27 s (intro, ~16 replacements a frame, keys 0.02 ms), its check
+  passed 462 of 463, then one difference turned it off: register 0x01C5 (stored 637C, decode 6382) = CP_RB_WPTR, the
+  ring write pointer the CPU moves on every kick, i.e. another thread during the check's decode: a false alarm. Fixed:
+  the check compares only registers a stored segment can write (fh1nx::segmentos::Comparable: from 0x2000 up, plus
+  SCRATCH_REG0-7, WAIT_UNTIL, COHER_*; host test RED -> GREEN). Stage B never ran in a race this session.
+- The freeze at 16:42: the SDK's debug overlay chord LS+RS (both sticks clicked, likely by accident) at 16:42:25.396,
+  then 206 "image check read-back" memory blocks and "the GPU does not finish" (watchdog in swap/present). Fixed for
+  the next build: pad_chord_debug_overlay = "" in app/fh1_switch_defaults.toml.
+- The menu: L+R+Minus fired once (16:39:13): the debounce works.
+- FPS by draws (stage B off, 2 MB window on) 1,500-2,000 / 2,000-2,400 / 2,400-2,800 / 2,800-3,200 / 3,200+: 23.7 /
+  20.2 / 18.0 / 17.3 / 15.4 against menu1 21.9 / 19.5 / 18.6 / 15.8 / 14.5 and race1c 21.7 / 20.1 / 17.3 / 16.3 /
+  14.2; recording a draw 7.5-8.1 us against 8.3-8.7. But CPU a frame in 12-20 FPS windows: command thread 49.3 ms
+  (menu1 43.8), main 29.8 (26.1), render 19.6 (20.6): no clear CPU gain from switch_guest_window_2mb; the scenes
+  differ, so inconclusive. A same-scene A/B is needed (it is read once at startup: two sessions).
+
+### 2026-11-06: fh1nx-segs3 staged (the check compares only writable registers; the LS+RS overlay chord off)
+
+- Same 22 self-branch functions as segs2, both TexturaDk key slots stored, the chord default in the binary. ELF
+  .local/elf/fh1nx-segs3.elf; staged as fh1nx.nro and fh1nx-segs3.nro; fh1nx-prev.nro is menu1; segs2 NRO in .local/elf.
+
+### 2026-11-06: segs3 on the console (logs .local/sessions/2026-11-06-segs3, 17:39-17:48)
+
+- No stall; stage B stayed on all session: 131,117 checks, 0 differences. Per frame in play: 1,000-1,400 segments
+  replaced, 150-230k dwords not decoded (of ~1 M), ~300 decoded and stored, 500-870 refused (0xFF tails, 0x55, 0x5A,
+  0x3B, 0x46, 0x3C), keys 1.5-2.5 ms.
+- But much slower: 1,500-2,000 draws 15.8 FPS (segs2 23.7), 2,000-2,400 12.5 (20.2); command thread 61.9 ms a frame
+  in 10-18 FPS windows. Its samples: _malloc_r 10.8 %, _free_r 6.5 %, TrySkipSegment 9.2 %, introsort 4.3 %: the
+  walker's std::vector of sources at every segment start (~4,000 a frame), and ~300 captures + stores a frame of
+  segments that never repeat (constants change every frame), sorted, stored and evicted (8192 clears).
+- Fixed, not built: Medir keeps its sources in a fixed array (kMaxFuentes 16, more refused 0xFD; test RED -> GREEN);
+  a segment is captured only on its second sighting (VistoAntes, a 16k direct-mapped key table; test RED -> GREEN;
+  first sightings decoded as always, "seen once" in the report); fh1_saltar_segmentos_verificar default 1024.
+- Honest ceiling: ~20 % of the decoded dwords are replaced, so the saving is ~4-5 ms of decode minus ~2 ms of keys:
+  a few ms at best. The next session decides whether stage B stays.
+
+### 2026-11-06: fh1nx-segs4 staged (stage B without the walker allocation, capture on the second sighting, checks 1 in 1024)
+
+- Same 22 self-branch functions as segs3, both TexturaDk key slots stored. ELF .local/elf/fh1nx-segs4.elf; staged as
+  fh1nx.nro and fh1nx-segs4.nro; fh1nx-prev.nro is menu1. Staged toml: stage B and the 2 MB window on.
+
+### 2026-11-06: the optimization review's batch (docs/optimization-review-2026-11-06.md; the user: everything but PGO)
+
+- segs4 on the console (logs .local/sessions/2026-11-06-segs4): stage B replaced ~2,000 segments a frame with 0
+  check differences, but stayed 1-2 FPS below segs2 in every draw bucket (keys ~2.5 ms a frame): dropped.
+- Item 5: staged toml pinyon_shift_gpu_fence_spin_us = 0.
+- Item 6 done: stage B deleted (FH1-nx: TrySkipSegment, VerificarSegmento, fh1_segmentos.h and its test, the census
+  script; SDK: the TrySkipSegment hook and loop changes) and the SDK's reuse census (gpu_reuse_census,
+  ReuseCensusPacket/Ib, its counters, its ExecutePacketExtras gate) and the unused CancelSkippedShaderLoad /
+  LaterTileKeepsRegister. The capture helpers EmpezarCaptura/TramosDeCaptura stay (the off-by-default buffer capture
+  uses them). Staged toml lines for both removed. Syntax rc=0 for both files.
+- Item 4, the XMA decoder (segs2 profile, "XMA Decoder" thread pc samples): XmaContext::Work 17 %, of which 14.5 %
+  is its first instruction (the is_allocated load), plus WorkerThreadMain 5 %: the worker visits all 320 contexts
+  (~18 KB apart, a cache and TLB miss each) every pass and repeats while any did work. SDK `xma_worker_kicked_only`
+  (default false): a kicked-contexts mask (kicked_[10], set after Enable() in the kick handler, exchanged by the
+  worker), so only kicked contexts are visited; Enable() is only called by a kick and Work() does nothing for a
+  context that is not enabled, so the same contexts decode. SDK `xma_lean_clears` (default false): the 8 KB payload
+  buffer and the 4 KB packet are zeroed only where read (8 bytes past the copied packets for BitStream::Peek's 64-bit
+  load; the packet's bytes plus FFmpeg's 64 bytes of input padding); decoded_frame_'s clear stays (a stereo frame
+  without a second channel writes half of it). Both on in the staged toml. Syntax rc=0.
+- Item 2, GPU copies: segs2 race windows have 16.5 copy-engine resolve copies a frame (site 2, the small ones the
+  game reads back: `se_lee`), 9 cube faces (one barrier pair per refresh, left as they are), 3 format blits,
+  3.5 read-backs; ~20 full barrier pairs; copies 5.9 ms of GPU, clears only 0.3 (the clear-repeat skip is on).
+  Staged toml `fh1_dk_copias_3d = true` (the existing path: those resolves drawn, exact texel loads).
+  New `fh1_dk_copias_seguidas_sin_barrera` (default false, on in the staged toml): Copiar3D skips the fragment
+  barrier after earlier copies when it reads none of their destinations and writes none of their sources (by memory
+  block and offset, so image swaps keep it right; at most 8 pending, ZCULL invalidation pending forces the barrier;
+  every clear and draw goes through AntesDe3D, which ends the run). Counted in the "per frame: ... copies on the 3D
+  engine (N right after others without a barrier)" line. Syntax rc=0.
+- Item 3, geometry freshness from the game's writes: not done. The store hashes only 1.47 MB a frame (4,766
+  lookups, 1,636 trusted without a check); Consultar's samples sit on two dependent loads (the slot, then the entry:
+  0x7b7178 1.0 %, 0x7b7194 0.6 % of the thread), the misses fh1_dk_geometria_anticipar already asks ahead for. A
+  write watch would remove the hash, not those misses.
+
+### 2026-11-09: the experimental tree dropped; draw budget found; four-core mode 3 written (not built)
+
+- The Nov 8 NRO staged as fh1nx.nro came from an experimental tree (FH1-nx-cache, sdk-fh1nx-cache) the user has
+  deleted: it ran worse than v0.2.0. Disregarded; the staged toml is back to its state before it (the "(Copy)" file,
+  minus the dead fh1_dk_memo_estado / fh1_saltar_segmentos lines). The next build overwrites that NRO;
+  fh1nx-prev.nro stays segs4.
+- The batch build (optimization review items 2, 4, 5, 6) was started and stopped by the user before it finished.
+- The user: stop the small optimizations, make real progress toward 30 FPS. Found in the Nov 6 GPU profiles
+  (130 frames): the 640-pitch "reflection" category (CategoriaDeDestino) is in 88 of them, 15 % of all draws on average,
+  200-1,100 in heavy frames, 1,974 of 4,096 in the worst; 1-3 ms of GPU but ~16 us of command thread each. The PC's
+  reflection-on-demand (fh1_reflejo_demanda.h; its fh1_recortes_carrera.cpp is gone) never reached the Switch renderer.
+  The game has 36 CDynamicRender*Control classes, among them HalfRateMirror, MaxCarsInMirror, CollidablesInMirror,
+  TilingScenario, CarLODThresholds, ParticleRateScale, HalfRateBloom; only 3 are set (graphics_hooks.cpp). Not yet
+  known: whether the 640 pass is the rear-view mirror or the road/water reflection; whether TilingScenario can pick
+  one tile.
+- Four-core mode, re-read (2026-11-03 logs, session means): mode 1 put only FMOD's mixer (82FB4AF8, 7.7 % of a core)
+  on core 3; the XMA Decoder (12 %) and 82E4B478 (14 -> 23 %) stayed on the game cores. 82E4B478 is the game's LZX
+  decompressor (lzx_decoder.cpp Decode, guest_native NativeDecode): the world streaming, not audio. (race-30fps-plan
+  calls 82FB4AF8 physics: it is FMOD's mixer.)
+- renut-nx's layout (docs/four-core-mode.md there; the user: follow it): every moved thread pinned to core 3 alone at
+  its own priority; its uam compile thread there at the lowest application priority so audio goes first; the XMA
+  Decoder moved back off core 3 after its first run (core 3 full, audio stuttered). Step 20 was already that layout
+  with only the mixer: little moved, still -6 %.
+- Written (syntax rc=0 for threading_switch.cpp and xthread.cpp): `switch_system_core_guest_entry` (one uint) replaced
+  by `switch_system_core_entries` (list, pinned at switch_system_core_mixer_priority; default "82FB4AF8") and new
+  `switch_system_core_background_entries` (pinned at 0x3B, the lowest; default "82E4B478", the LZX streaming thread).
+  Default mode stays 0; staged toml: switch_system_core = 1. A/B: the same route with 1 and with 0 (read at startup).
+  Watch: the "system core 3: idle" line, 82E4B478's CPU share (starved: late pop-in or longer loads), audio.
+- The rest of torchlight-nx's SDK patch (~/Port/torchlight-nx/switch/patches/nfsmw-sdk.patch, 2,557 lines, newer than
+  the ~/Port/nfsmw-sdk.patch part 1 came from), the user: implement it. Ported to sdk-fh1nx (syntax rc=0 for all 12
+  changed files; files that include xmemory.h checked without the stale PCH):
+  - command_processor: the ring reset race (InitializeRingBuffer from a game thread was overwritten by a running
+    ExecutePrimaryBuffer; a random startup hang). ring_reset_pending_, applied by the GPU thread.
+  - xboxkrnl_threading: KeTlsGetValue read straight from the PCR (no adapter, no host TLS lookup; torchlight: ~1 % of
+    its main thread, 23.2 M calls compared on PC, 0 differences).
+  - xmemory: AllocRange's top-down search skips groups of 64 used pages (`heap_busqueda_rapida`, on; same result by
+    construction; `heap_busqueda_verif` compares both); used_pages_per_group_ kept in AllocFixed, AllocRange,
+    Release, Restore (the only free/used transitions; Decommit keeps the reserve bit).
+  - Part 3, `switch_physical_phase` (new, init only, off): physical memory committed with a 4 KB phase
+    (GridDown/GridUp in guest_memory_switch.cpp, RexGmSetPhysicalPhase) and the raw physical view at +0x1FF000, so
+    the 0xE0000000 and raw views get 2 MB blocks; the 0xA0000000/0xC0000000 views lose theirs. Off until FH1's use of
+    those views is known (torchlight: 27 MB against 230 MB). Needs switch_guest_window_2mb.
+  - Input: a held key released between two polls no longer gives a phantom repeat (Switch and SDL drivers).
+  - Saves: delete-on-close applied after the host file closes (xfile.cpp); rename of an open file falls back to
+    copy + delete (host_path_entry.cpp); folders deleted through ListFiles, not std::filesystem::remove_all, which
+    lists wrongly on Horizon (content_manager.cpp, DeleteFolder).
+  - switch_perf: stacks 48 frames deep instead of 10 (+10 MB of sample buffer).
+  Not taken: the log flush thread and 64 KB buffer (sdk-fh1nx already has futari-nx's WriterFileSink: its own thread,
+  flush only wakes it); the block cache's read-ahead and unlocked disk read (FH1's block cache, sa2_io_cache_mb, is
+  off: it read more than it saved in a racing game; no I/O stall in FH1's logs); RexChrono timings (their reader is
+  torchlight's long-frame log); the kernel memory block report (FH1 never hit 0xCE01); switch_apm's boost check (FH1's
+  switch_apm has no memory clock watcher); Vulkan, glslang HLSL, the presenter's app output, the IssueDraw skip and
+  the achievements dialog (torchlight's renderer and UI); codegen non_argument_as_local_keep, XGetLanguage from
+  user_language, the 2 MB window and 2 MB commits (already in).
+
+### 2026-11-09: native Direct3D layer started (docs/d3d-native-plan.md)
+
+- The user: "make the Direct3D layer native right now". Plan written: the ring keeps order, display lists (64-78 % of
+  drawn draws) become pre-resolved deko3d draws compiled once per (list, inherited context), fixup slots read live, no
+  per-run check (generation bumped by the paths that write lists). Immediate draws second, the split last.
+- Phase 0 needs no build: segs4 with the census (lean) and gpu_d3d_census_skip_visible 0 vs 3 in the same race gives
+  the Switch ceiling (Pinyon's Odin ceiling was 3 ms with a 9 ms decoder; ours is about 28).
+
+### 2026-11-09: GPU display lists written (fh1_dk_listas_gpu; docs/d3d-native-plan.md), building
+
+- The user: no measuring first, build it. The cheaper-per-draw route is what failed before (list compiler, stage B,
+  the deleted tree's state memo); this one records a display list's draws as host command words once
+  (dkCmdBufBeginCaptureCmds) and replays them (dkCmdBufReplayCmds) on later runs with the same bytes and inherited
+  state: no decode, no draw preparation.
+- Processor (app/src/fh1_dk_graphics.cpp): nested buffers only (depth >= 1), untiled or first tile, not while dumping
+  or tracing. Fingerprint = XXH3 of the words and their constant/shader sources; recorded on the second unchanged run;
+  up to 4 variants per list keyed by a hash of 0x2000-0x23FF and 0x4800-0x4927 minus what the list writes before its
+  first draw, the inherited shaders and the bins, plus the inherited values a shader literal's undo pushes. Effect =
+  the later-tile capture's (end register values, shaders, bins, EVENT_WRITE_EXT bytes, waits checked). Re-recorded
+  every fh1_dk_listas_refresco swaps (16); vetoed 600 swaps after 4 changes or 3 refusals; fh1_dk_listas_mb 32.
+- Renderer (src/renderer/fh1_dk_dibujos.cpp, end): fixed constant blocks outside the upload ring (bloques_fijos_);
+  a recording forgets the bound state but the pass, flushes inherited constants first, forces every list constant push
+  and a whole shared-block push; kept only if no upload ring space, work, pass, band clear, sky, read-back, shader
+  compile, GPU mark, shadow-map cycle, geometry release or copy happened during it. A replay re-resolves each texture
+  (same slot and sampler), checks the pass and the geometry store's release count, does the bands, the store's LRU,
+  the barrier flags and counters, then forces the pushed constants and the shared block at the next draw.
+- Report line "[fh1-dk] GPU lists a frame" every 600 swaps (runs, replayed, draws, words, recorded, refusal reasons).
+- Staged toml: fh1_dk_listas_gpu = 2. Not tested anywhere yet; 1 is the verify mode if the picture breaks.
+
+### 2026-11-09 (later): the build stopped; a list replay bug fixed; direct draws as GPU lists of one draw
+
+- The session crashed during the GPU-list build; its ninja kept running orphaned and a second one was started in the
+  same folder. Both were stopped at the final link: the NRO would have carried the bug below. No NRO was made.
+- Bug in the GPU lists (fixed): RenderDk::Reproducir never pushed the float constants written before the list (a car's
+  world matrix set before RunCommandBuffer): the words push only the list's own, so replayed draws read whatever was
+  last pushed. Reproducir now takes the register file and the producer's marks and pushes them outside the words,
+  as EmpezarGrabacion does.
+- Replays also check each recorded vertex/index range as a lookup would (AlmacenGeometria::Vigente: epoch, trust
+  interval, sample or hash); a changed range refuses the replay and the draw is made as usual
+  (`fh1_dk_listas_geometria`, default true; false = the first design, trusted up to fh1_dk_listas_refresco swaps).
+- The native shader bind (82411C80) was not written: Pinyon measured the guest-side replacement of direct calls as a
+  loss (+0.10 ms; a description costs the guest more than its own packets) and the SDK turns every description back
+  into register writes and IssueDraw, so the ~8 us of draw preparation stays either way.
+- Phase 3 written instead (`fh1_dk_directos_gpu`, 0/1 verify/2; staged 2): every draw outside a list that reaches
+  IssueDraw (PM4 or slice description) is keyed by XXH3 of 0x2000-0x23FF and 0x4800-0x4927, the shaders, the bins,
+  the tile pass and the untiled height; seen twice, recorded (EmpezarGrabacion/TerminarGrabacion around the normal
+  draw); after that replayed with Reproducir until fh1_dk_listas_refresco swaps. 3 refused recordings veto a key for
+  600 swaps. Report line "[fh1-dk] GPU direct draws a frame" next to the lists' (same fields; "no draw" = the draw was
+  skipped for a missing shader). Shares fh1_dk_listas_mb's budget (separate count), 16,384 keys.
+- Syntax rc=0 for fh1_dk_graphics.cpp, fh1_dk_dibujos.cpp, fh1_dk_geometria.cpp. Not built yet.
+- Faster list lookups: ContextoLista hashes the live register file in place (state, then constants, chained); the
+  6 KB context is copied only when the list writes context registers before its first draw (to zero them), and
+  CopiarContexto runs only when recording. Before: two 6 KB copies on every run of every list.
+- Bug fixed (first GPU-list code): a variant's key was made after the recording, with the bins and shaders at the
+  list's end, while lookups use the ones at entry: a list that loads a shader after its first draw could match a
+  variant recorded under another entry shader. GrabarLista now saves them at entry (EntradaLista).
+- Not done, by risk: an incremental (dirty-block) context hash. The SDK writes the register file directly in at least
+  five places that bypass Tocar (ExecuteDrawRecord's VGT draw registers, the split decoder's file, graphics_system's
+  MMIO write), and a missed write would replay the wrong draw. Syntax rc=0 again for fh1_dk_graphics.cpp.
+- Review fixes: a full direct-draw map (16,384 keys) now erases only the keys never recorded (draws that do not
+  repeat) before it would clear everything, so recordings survive; ClaveDirecto and ContextoLista share one hash
+  (HuellaContexto). Syntax rc=0.
+- First console run of the next build, before trusting mode 2: (1) the same paused race frame captured
+  (fh1_capture_every) with fh1_dk_listas_gpu / fh1_dk_directos_gpu at 0 and at 2, compared; (2) one run with both at
+  1 (verify): the "GPU lists" and "GPU direct draws" lines must show 0 differences. Verify compares command words
+  only: a stale constant (the bug fixed today) shows only in the capture.
+- Direct draws with a shader bind (and clip, wait, per-tile pending) off the PM4 path: Pinyon's DL-1.2 description
+  path turned on for every untiled, unpredicated call (`pinyon_shift_d3d_draw = 2`, `_scope = 1`, staged) and
+  extended to the auto-index call 0x82415F68 (DL-1.2 had only the indexed one): new mid-asm hooks
+  PinyonShiftD3dDrawStateMask1 at 0x8241601C (after its bind and per-tile state, r30 the mask) and
+  PinyonShiftD3dDrawExit1 at 0x82416374 (its exit), both read from its generated code; the marker path is shared
+  (D3dDrawMarkCall), the description gets the two-word auto-index draw (DescribeAutoIndexDraw, shared with the
+  slice). The SDK window already verifies and draws two-word descriptions. The game's bind still runs: the command
+  thread skips its packets and applies the captured loads. NEEDS CODEGEN (main-xex.toml changed). Syntax rc=0.
+- renut-nx's ImGui profiler ported (app/src/fh1_perfil.cpp, from renut-nx app/src/profiler/profiler_overlay.h): the
+  same window (256-frame graph, current and average values, renderer line, thread CPU tree) with FH1's series, all
+  fed once a frame from IssueSwap: frame (swap to swap), command thread CPU (its ThreadTickCount in the frame), GPU
+  frame (TiempoGpu since the last swap), frame limiter wait; the renderer line has draws a frame and how many were
+  replayed (lists + direct). Thread CPU from the SDK's switch_perf thread table (new RexSwitchPerfThreadCpu; guest
+  threads show as XThreadNNNN). Created in Fh1NxApp::OnCreateDialogs (main.cpp; pinyon_shift_app.cpp is not in the
+  Switch build). Toggle: `fh1_show_profiler` (live), the DEVELOPER page's PROFILER row. Staged on. Syntax rc=0 for
+  fh1_perfil.cpp, main.cpp, fh1_dk_graphics.cpp, fh1_menu.cpp, switch_perf.cpp.
+
+### 2026-11-10: the native-D3D build (fh1nx-native)
+
+- Codegen with the two new hooks (sdk-fh1nx rexglue 0.10.0.596, 271 s; the log check stops only on the old
+  0x82857B00 register_locals warning, present in every codegen since 11-04), tools/codegen_post.sh, then
+  out/nx-lto-novol (LTO + PGO use), built 00:07. 187 generated files differ from the 11-04 tree (the generator
+  rewrote 252; the post steps now processed them with the current tools, where the old tree kept files processed by
+  older ones); the other 481 kept their mtimes. One changed file (recomp.10) recompiled with -Wcoverage-mismatch
+  -Wmissing-profile: profile found, 0 mismatches. find_self_loops: the same 22 functions as segs4.
+- Staged: fh1nx.nro = fh1nx-native.nro; fh1nx-prev.nro = segs4 (unchanged); ELF .local/elf/fh1nx-native.elf.
+  Staged toml: fh1_dk_listas_gpu 2, fh1_dk_listas_geometria true, fh1_dk_directos_gpu 2, pinyon_shift_d3d_slice 2,
+  pinyon_shift_d3d_draw 2 / scope 1, fh1_show_profiler true, switch_system_core 1.
+- Not run anywhere yet. First run: the checks above (capture A/B at 0 vs 2, then verify mode 1).
+- First console run (logs 00:26 and 00:28, menus): picture broken (text missing, the screen flashing blue); the
+  player's bisect: fh1_dk_listas_gpu = 0 fixes everything (slice, DL-1.2 and the profiler stay on). In those runs
+  lists replayed 0-1 a frame with 0 draws, all 4 lists vetoed after refused recordings ("state"); direct draws
+  replayed 11-39 a frame. So not the replay of list draws: with lists > 0 the renderer also switches every draw to
+  the fixed constant blocks (bloques_fijos_, in-stream pushes, no fresh copy per work), which also gates direct-draw
+  replay (EmpezarGrabacion needs it): with lists 0 the direct draws are off too. Next: a run with lists = 1 (fixed
+  blocks and recording, no replay) splits fixed blocks/recording from the replay of draw-less lists.
+- Also from those logs (fixed in the SDK, next build): the decoder declined every DL-1.2 auto-index description
+  (6,904 of 11,461 markers) because it read any flag as a refusal; now only kFlagDeclined/kFlagOverflow.
+- Staged toml: fh1_dk_listas_gpu = 0.
+- ROOT CAUSE (lists = 1 also broke the picture and crashed: logs 009 GPU fault at 00:58:09; 010 "overflow command
+  memory" x3 in 11 ms, works up to 19 MB of commands, then abort in Nucleo::EsperarValla from the ImGui drawer's
+  TerminarTrabajo, the queue already faulted). deko3d 0.5.0 source (dk_cmdbuf.cpp): CmdBuf::beginCapture calls
+  clear(), which drops every command recorded since the last FinishList (the work's draws, pushes and binds so far),
+  and endCapture leaves the buffer with no memory (the next command calls the add-mem callback: the overflow blocks).
+  Every recording (lists, and the direct draws, which share EmpezarGrabacion and were 37 replays a frame) erased the
+  work in progress. The bisect hit lists because lists > 0 also enables the fixed blocks the direct draws need.
+- Fix: captures run on a command buffer of their own (Nucleo::EmpezarCaptura/TerminarCaptura; comandos() returns it
+  while capturing), the words replayed into the work's buffer. A recording cut by a work's end (CortarCaptura) puts
+  its words into the closing work and resumes capturing once the next work is open (AsegurarTrabajo), so a draw that
+  holds comandos() in a local keeps writing into a capture; TerminarGrabacion refuses it (kListaTrabajo). Syntax rc=0
+  (fh1_dk_dibujos.cpp, fh1_dk_destinos.cpp, fh1_dk_nucleo.cpp, d3d_draw_path.cpp). Not built yet.
+- Review fix: a full barrier inside a capture made it lose words (deko3d splits the command stream at a
+  DkBarrier_Full, even while capturing, and endCapture then counts only the words after the split; the caller copied
+  that many from the start). Reachable: AntesDe3D's barrier after a copy-engine transfer, a texture upload in
+  ResolverTextura. Every full barrier that can run inside a recording now goes through RenderDk::BarreraCompleta:
+  while capturing it puts the words so far into the work, emits the barrier there and restarts the capture; the
+  recording is refused (grabacion_partida_ -> kListaCopia). Sites: BarreraTransferencia, AntesDe3D, Dibujar's GPU
+  mark, MarcarProgreso, MarcarPasoBarrera, MarcarTransferencia (CerrarTrabajo's runs after the cut). Dibujar takes
+  its cmd after AsegurarTrabajo and the texture work: nothing after that changes the work. Syntax rc=0.
+- Staged toml for the next build's first run: fh1_dk_listas_gpu = 1, fh1_dk_directos_gpu = 1 (verify), then 2.
+- Built 01:32 (11 steps, no codegen): fh1nx-capfix (capture on its own buffer, BarreraCompleta, the decoder's
+  auto-index fix). Staged as fh1nx.nro and fh1nx-capfix.nro; fh1nx-native.nro kept; prev = segs4. ELF
+  .local/elf/fh1nx-capfix.elf. Self-loops: the same as segs4. Staged toml: lists 1, direct 1 (verify).
+- First run of fh1nx-capfix (log 06:33, verify modes, into a race): the capture fix holds: no GPU fault, no overflow
+  command memory; lists verify 64,557 compared, 0 differences; direct draws 198,395 compared, 6 differences, all at
+  word 135 of a 457-word draw, a GPU address 12E5xxxx moving by ~0x2000 (a geometry store block re-admitted: a replay
+  refuses a released block through serie(); every ring use refuses a recording). FPS fell 13.2 -> 0.4 (frames of
+  2.5-4.6 s, GPU 42 ms): my review fix's erase_if left the direct map just under 16,384 (verify records nearly every
+  key) and rescanned all of it at every new key. Fixed: after erasing the unrecorded keys, clear everything if more
+  than 8,192 remain. Verify mode also costs ~35 ms a frame of recording by design (lists 21, direct 12.5).
+- Built fh1nx-mapfix (the direct map's hysteresis); staged as fh1nx.nro; toml lists 2, direct 2. Self-loops as segs4.
+
+### 2026-11-10: mapfix on the console: the GPU lists and direct draws are a net loss (logs ~/Port/logs, runs 1-3)
+- Runs 1-2 (lists 2, direct 2, slice 2, DL-1.2 2): races 9-13 FPS. Run 3 (default toml, no native D3D): 19-24 FPS.
+- The command thread paid 20-40 ms a frame for them: list recordings 12-20 ms (105-165 recorded a frame, as many as
+  replayed: the context key changes every frame), lookups 4-8 ms each for lists and direct draws (a 4.5 KB register
+  hash a draw), for 15-25 % of the draws replayed. GPU time also rose 37 -> 40-48 ms a frame (fixed constant blocks).
+- Run 3 baseline: command thread 70-80 % of its core, GPU 37 ms a frame: both near the limit.
+- renut-nx (docs/d3d-full-replacement.md) measured the same: record transports and caches lost or tied on the console
+  (47.2 vs 45.0 us a draw; the prover no gain); its wins were moving work to other cores (decoder split, deferred
+  recording). Staged toml: lists 0, direct 0; slice and DL-1.2 left on for their own A/B against run 3.
+
+### 2026-11-10: review before the next build (lists 0, direct 0, slice 2, DL-1.2 2; logs ~/Port/logs fh1nx_002)
+- **The GPU is the limit in every race bucket** (windows with the reflection cube, medians; race2b and segs4 the same):
+  1000-1500 draws GPU 37.6 ms + 4.3 gap = 23.9 FPS (ring waits 13.9 ms for the GPU, command thread 23-30 ms);
+  1500-2000: 39.1 + 5.4; 2000-2600: 42.7 + 8.4; 2600+: 48.6 + 10.3 (command thread 50-64 ms, 97-99 %).
+  GPU by part (light bucket): scene 20.3, without depth 6.9, copies 6.6 (49 a frame), reflection 1.2, clears 0.8.
+- The native D3D work could not reach 30: with a free CPU the light bucket is 24-25 FPS, the heavy one 20.
+- Found: (1) "0.00 swaps instead of copies": the resolve swap never fires in races; (2) the gap between works when
+  GPU-bound (3-4 ms, also in segs4) is the present work (blit + FXAA), not counted in "GPU frame"; (3) with the
+  profiler window open the presenter paints 37-60 times a second instead of once a game frame; (4) recording a draw
+  9.2-10.2 us against 7.8-8.6 on 2026-11-05/06 (state, vertices, constants): the PGO profile no longer matches
+  fh1_dk_dibujos.cpp; (5) EnviarParcial has no caller (one submit a frame; three works queue when GPU-bound: latency);
+  (6) PS n764 costs 2.25 ms on a 320x192 viewport; (7) later tiles still cost the decoder 7.1 ms a heavy frame.
+- No-build tests: fh1_antialiasing off (the present gap), fh1_show_profiler false in timing runs,
+  fh1_sombras_sin_vegetacion true (its GPU cost), one docked run (GPU 768 MHz: is it the limit).
+
+### 2026-11-10: dynamic resolution written (not built yet)
+- `fh1_dk_resolucion_dinamica` (on), `_min` (70 %), `_objetivo_ms` (30), `_fija` (test). The targets keep their size:
+  passes of the scene's pitch (categories scene / scene without depth) draw into their top left corner at the frame's
+  scale (pase_escala_ = MSAA twin scale x escala_dr_; viewport and scissor), each target remembers its scale
+  (ImagenDk::escala_dr) and every resolve from it stretches the corner to the full-size texture (Copiar3D's
+  `muestreo`: colour bilinear with the coordinates clamped inside the rectangle, depth nearest). No game shader
+  changes (vPos already divides by g_ResolutionScale). The target a resolve takes to a front buffer is marked
+  `sin_escala` (the final image and the HUD at 720p). Band clears scale with the target (edges rounded down, the last
+  band up). The depth swap and the lazy front buffer only at scale 1.
+- Controller (ResolucionDinamicaFotograma): one scale a frame, from the GPU time of the last whole-frame work drawn
+  at the current scale (profiled and split frames skipped): over target -> area x max(ratio, 0.8); more than 10 %
+  under -> area x min(1 + (ratio-1)/2, 1.06); steps of 1/32 of a side.
+- Also: the front buffers are a set of the last four swapped (the game alternates them; only for `sin_escala`: the
+  lazy front buffer still asks for the last one, so it still never fires, and with FXAA it would copy anyway); the
+  profiler shows "GPU between frames" (the gap TiempoGpu leaves out)
+  and the 3D resolution; a "[deko3d] dynamic resolution" report line.
+- Not in this build: the decoder on another core, one tile at the source, a hand-written PS n764, deleting the
+  lists code, colour resolves without a copy (targets are 1280x1280, textures 1280x720, formats differ).
+- /home/kaze/Downloads/optimising-functions.md (katamari's guest-function tracks): its gate needs the function on the
+  thread that limits the frame; FH1's game threads are 18-31 ms a frame, not the limit. Its PGO order applies: the
+  instrumented build comes after the code settles.
+
+### 2026-11-10: fixes after the review (written, syntax-checked, not built)
+- The profiler window was a dialog that always existed (created at start-up, hidden or not): any dialog puts the
+  presenter in its UI-thread paint mode with continuous repaints (37-60 presents a second for 24 game frames), in
+  every run since it was added, the "no native D3D" run too. Now fh1::perfil::Instalar / Desinstalar: the window
+  exists only while fh1_show_profiler is on (a cvar change callback creates it, it closes itself).
+- Staged toml: gpu_d3d_shader_cache 0 (mode 1: 794,216 loads looked up in 600 swaps, none cacheable).
+- Still to do from the review: one work less in flight when GPU-bound (wait for work N-2 before recording N: about
+  40 ms less input lag), deleting the lists / direct-draw code, the later tiles' 7 ms of decoding, the decoder on
+  another core, a fresh PGO profile (recording a draw 9.2-10.2 us against 7.8-8.6).
+
+### 2026-11-10: the command thread split and two works in flight (written, syntax-checked, not built)
+- **gpu_record_thread for the deko3d backend** (command-thread-plan.md section C; on in the staged toml).
+  SDK (sdk-fh1nx): `IdentifyShaderOnDecoder` / `SupportsDecoderShaderIdentity` / `OnIdentifiedShaderLoaded` (a load's
+  Shader named on the decoder from the microcode as it is then; the record carries the pointer, mark
+  `kIdentifiedLoad`; pixel shader repeats elided, vertex loads always recorded), also for IM_LOAD_IMMEDIATE (no copy of
+  the microcode); the later-tile load skip now also with the split when the backend identifies on the decoder
+  (FlushSkippedShaderLoads records through LoadGuestShader); `SkipMode`, `InLaterTile` and EVENT_WRITE_ZPD read the
+  decoder's registers; EVENT_WRITE_ZPD no longer waits for the recorder (the count written is the fixed fake one);
+  `DrawRecord::tiling_pass` and `DrawTilingPass()`.
+  FH1: `SupportsRecordThread` (not with the GPU lists, the direct draws or the later-tile capture); LoadShader's
+  identification is `IdentificarShader` (decoder-only state: ultimos_cargados_, cache_cargados_, shaders_, cargas_);
+  IssueDraw / IssueCopy read `DrawTilingPass()`; WriteRegistersHost stores through WriteRegistersHostBase (no double
+  swap); the decoder takes `fh1_hilo_decodificador_nucleo` (-1) and the recorder pins itself to
+  `fh1_hilo_comandos_nucleo` at its first swap; L3 + R3 dumps are ignored with the split.
+  To read in the first log: "GPU commands: decoding and recording on separate threads", "Recorder thread on core 1",
+  the "[fh1-dk] decoder per frame ... waits for the recorder" count (MEM_WRITE, COND_WRITE and REG_TO_MEM still wait),
+  and the two threads in rex_profile ("GPU Commands" is the decoder, "GPU Recorder" the rest).
+- `fh1_dk_trabajos_en_vuelo` (2): recording work N waits for work N-2 (Nucleo::EmpezarTrabajo, `en_vuelo`).
+- Not retried: replacing later tiles by an effect taken in the first tile (dropped 2026-11-05, "step 1") and the
+  segment cache (2026-11-06): both lost on the console.
+
+### 2026-11-10: the GPU lists and direct draws removed (syntax-checked, not built)
+- Gone (about 900 lines): fh1_dk_listas_gpu / _mb / _refresco / _geometria and fh1_dk_directos_gpu; the command
+  processor's EjecutarListaGpu, GrabarLista, the list context and variants, DibujoDirectoGpu / TerminarDirecto, their
+  hooks in ExecuteIndirectBuffer, LoadShader and IssueDraw and their report lines; the renderer's EmpezarGrabacion /
+  TerminarGrabacion / Reproducir / CortarCaptura, ListaGrabada, the recording notes inside Dibujar, the fixed constant
+  blocks, the forced pushes (EmpujarSucias and EmpujarCompartidas are back to their plain form: two branches less a
+  register in the push loop), Nucleo's capture buffer and CrearBloqueFijo, AlmacenGeometria::Vigente; the profiler's
+  "replayed" count. BarreraCompleta stays as a plain full barrier. The later-tile buffer capture
+  (fh1_saltar_buffers_mosaico, off) stays. gpu_record_thread now only needs that capture off.
+- PS n764 (2.25 ms on a 320x192 viewport) is not rewritten: it is a 16-tap root-mean-square of each 4x4 block of the
+  1280x720 float scene, so every texel of that texture is read once (7.4 MB): bound by memory, and bilinear taps
+  would average values, not squares. The dynamic resolution scales it with the scene.
+- Left for after the big build: a fresh PGO profile (.local/build_pgo_gen.sh, one play session, then the final build).
+- 2026-11-10 22:12: built (LTO + PGO, 20 min, exit 0, no new warnings in the changed files). Self-loops: the same 22
+  functions as mapfix. Staged as fh1nx.nro and fh1nx-split.nro; fh1nx-prev.nro stays segs4, mapfix kept. ELF
+  .local/elf/fh1nx-split.elf. Staged toml: gpu_record_thread on, dynamic resolution on (70 %, 30 ms, follows the
+  CPU), 2 works in flight, profiler on, gpu_d3d_shader_cache 0.
+
+### 2026-11-10: fh1nx-split on the console (logs ~/Port/logs fh1nx_001, 15 min, profiler open)
+- Ran: "decoding and recording on separate threads", "Recorder thread on core 1: pinned", 0.0 waits for the recorder,
+  no hang. Decoder 63-70 % of a core (PacketWriteRegistersFromMem 32 %: the constant runs, guest memory), recorder
+  63-70 % (Dibujar 26 %, Consultar 10 %, single register writes ~27 %).
+- By draw bucket against segs4: 1000-1500 24.0 / 24.1 FPS, 1500-2000 21.6 / 22.0, 2000-2600 20.4 / 18.8,
+  2600+ 18.5 / 15.0. GPU busy 4-5 ms less (dynamic resolution, at its 70 % floor almost all the time).
+- What held the light scenes: GPU idle between works 10-13 ms a frame. The profiler window (open in this run) made
+  the presenter repaint at 60 Hz (60-65 presents a second for 19-26 frames); each present acquires a swapchain image
+  and puts its fence wait in the GPU queue the game uses. Fix: ImGuiDialog::RepaintsContinuously (SDK), false for the
+  profiler: with only overlays open the drawer paints with the guest's frames.
+- Dynamic resolution at 70 % saves only the scene passes' raster: the post passes read the full-size resolved
+  textures (stretched back), so PS n764 (2.41 ms) and n715 (2.30) cost the same.
+- Also: Deko3dCommandProcessor::WriteRegister stores state registers (0x2000 on) itself, without the base class
+  (no side effects there, no state hash with fh1_sin_hash_estado).
+- Dynamic resolution's "drawn whole" was per target (sin_escala, set for good once a resolve from it reached a front
+  buffer). FH1 draws the scene (pass 35: 885 draws, 10.3 ms), the n764 downsample and its other passes into the same
+  EDRAM target (base 0, 1280 pitch), so likely its biggest pass was never scaled. Now per resolve segment: each
+  target counts its resolves in the frame (res_cuenta) and learns the ordinal of the first one that reaches a front
+  buffer (res_final); only the passes after resolve res_final - 1 are drawn whole. A "[deko3d] dynamic resolution:
+  the final image is target base ... resolve N" line names it when it changes (16 at most). Syntax rc=0.
+
+### 2026-11-10: review fixes (ponytail review 1-5; syntax rc=0, not built)
+1+2. EmpezarPase: an image bound with content at another scale has its clear redone whole at the new scale when
+   nothing was drawn since that clear (borrado_previo_, borrado_pendiente), else the pass keeps that image's scale
+   (no depth test against a depth drawn at another scale, no partial clear leaving the old frame outside the corner).
+   Counted: "passes kept a bound image's scale" / "had images at two scales" in the dynamic resolution line. The
+   controller no longer empties borrado_previo_ at a scale change (its draw count check covers it).
+3. The command threads' CPU a frame is the busier of the recorder (this thread) and the decoder (its handle from
+   SetupContext, svcGetInfo ThreadTickCount): fed to the dynamic resolution target (DestinosNativos::CpuComandos)
+   and to the profiler ("Command threads CPU").
+4. Removed: the IB depth counter, AlmacenGeometria::serie, BarreraCompleta (dkCmdBufBarrier at its callers).
+5. Shader-load counters relaxed atomics (one writer); later-tile skips counted by the decoder only.
+
+### 2026-11-10: CPU review of the split run
+- Light scenes (1000-1500 draws): command threads ~20 ms a frame, game main 53 % / render 36 % of a core, flat
+  profiles: not the limit. Heavy scenes (2600+): the recorder needs 33-47 ms a frame: the next limit after the GPU.
+- Decoder: PacketWriteRegistersFromMem's wide compare 32 % (samples on the guest load: cache misses). Added: the run's
+  lines prefetched at once before the compare (sdk-fh1nx, up to 2 KB). Later tiles still cost the decoder 9.2-9.6 ms
+  a frame (9 buffers, ~230k dwords, 17 % of the stream).
+- Recorder: Dibujar 26 %, single register writes ~18 % (fast path written), Consultar 10 %, memcpy 6 %, runs 6 %.
+- 2026-11-10 23:36: built (exit 0, 21 min; only the SDK's old warnings). Self-loops: the same 22. Staged as fh1nx.nro
+  and fh1nx-present.nro (the present fix, per-resolve scaling, review fixes 1-5, register fast path, decoder
+  prefetch); fh1nx-split.nro and fh1nx-prev.nro (segs4) kept. ELF .local/elf/fh1nx-present.elf. Toml unchanged.
+
+### 2026-11-11: fh1nx-present on the console (logs ~/Port/logs fh1nx_002, 23:41-00:05)
+- Presents 1.05 a game frame (were 60-65 a second): the overlay fix works. GPU idle between works 2-6 ms in most
+  windows (was 10-14); the windows still at 8-14 ms are the heavy ones, where the command threads need 30-45 ms.
+- By bucket against fh1nx-split: 1500-2000 draws 25.0 / 21.6 FPS, 2000-2600 22.1 / 20.4, 2600+ 20.0 / 18.5.
+- Two dynamic resolution faults: (a) ~30 passes a frame "kept a bound image's scale": the clean test was "nothing
+  drawn anywhere since the clear" (almost never true), so GPU work at 70 % rose to 34-40 ms; (b) the final image's
+  resolve ordinal flipped 0 / 1 (16 lines in the first 20 s, menus; the cap hid the rest).
+- Fixed (syntax rc=0, not built): ImagenDk::limpio_hasta (rows a full-width clear left, reset by any pass on it, a
+  swap or a restore; band clears add up) and ImagenDk::Limpia(); res_finales / res_finales_previos: the ordinals that
+  were final in the last 300-600 frames all drawn whole; "N final-image resolves learned in the interval" in the
+  report. A restore by copy sets the target's scale to 1 (its content is the texture's whole size).
+- Copies 4.6-11.5 ms a frame at 70 % (6 before), read-backs 3.0-3.5 a frame (0.6 before; the game's) with 7 full
+  barrier pairs; the copy time does not follow the read-backs. Not explained yet.
+- The player (2026-11-11): the HUD was drawn at the lower resolution too. Cause: the final segment's target held the
+  scene's content drawn at 70 % and not cleared since, so the pass kept 70 % ("kept a bound image's scale"), also
+  through the broken clean test. Added RenderDk::EscalarContenido: a colour target's smaller content is stretched up
+  in place (3D copy of the used corner to a scratch image of its format, then the stretching copy back over the target)
+  and the pass draws at the larger scale; depth targets still keep their scale. Counted as "targets stretched up in
+  place" in the dynamic resolution line. Syntax rc=0.
+- Review fixes (2026-11-11): EmpezarPase decides the scale first (only a depth or a larger kept image can change it),
+  then stretches the colour targets (a target stretched and then drawn small held a full picture under a small one);
+  the final-image ordinals are kept 60-120 frames (was 300-600: a menu's held a race's scene at full size up to 20 s);
+  the scratch image is only as tall as the rows in use; a no-op clear call removed. Syntax rc=0.
+
+### 2026-11-11: FSR 1 (written, syntax-checked, GLSL validated with glslang; not built)
+- src/renderer/fh1_dk_fsr1.h: AMD FSR 1's EASU and RCAS (ffx_fsr1.h v1.20210629, 32-bit paths, MIT, the approximate
+  reciprocals bit for bit), EASU taking a rectangle of valid texels (each gather kept inside: resolve bands, the
+  scaled corner).
+- fh1_escalado = "fsr" (default) | "bilinear", live: Copiar3D's colour stretches up of 640 texels or wider (the scene
+  and its full-size passes) go through EASU; the output pass upscales 720p to 1080p docked through EASU.
+- fh1_nitidez 0-100 (70 default), live: RCAS on the 1:1 handheld output when FXAA is off; stops =
+  2 (1 - n/100) + 1.5 (scale - 0.7), clamped 0-2 (70: 1.05 at full resolution, 0.6 at the 70 % floor).
+- Settings menu PERFORMANCE: DYNAMIC RESOLUTION (70 % / 85 % / OFF = fh1_dk_resolucion_min), UPSCALER, SHARPNESS.
+- MSAA (2x/4x) not started: docs/msaa-plan.md, 4-6 days and +3-10 ms of GPU handheld by its estimate.
+- Review fixes (2026-11-11): the docked EASU moved to the presenter (fh1_dk_presentador.cpp kFsEasu, used when the
+  screen is larger than the game's picture and fh1_escalado = fsr): PintarSalida's output is the 720p guest output
+  image, so its EASU variant could never run (deleted). RCAS skips docked (it ran before the presenter's upscale).
+  The 3D copies share one uniform block (kGlslCopia + ShaderDeCopia). All changed shaders validated with glslang;
+  syntax rc=0.
+- fh1_fsr (bool, default true, live): false turns all of FSR 1 off (EscaladoFsr false, Nitidez 0) whatever
+  fh1_escalado and fh1_nitidez say. Menu PERFORMANCE: "FSR 1" ON / OFF replaces the UPSCALER row; SHARPNESS is now
+  "FSR 1 SHARPNESS". fh1_escalado stays a toml setting. Syntax rc=0.
+- 2026-11-11 01:06: built (exit 0, 21 min, no warnings in the changed files). Self-loops: the same 22. Staged as
+  fh1nx.nro and fh1nx-fsr.nro (dynamic resolution fixes, in-place stretch for the HUD, review fixes, FSR 1 with
+  fh1_fsr); fh1nx-present.nro, fh1nx-split.nro and fh1nx-prev.nro (segs4) kept. ELF .local/elf/fh1nx-fsr.elf.
+
+### 2026-11-11: even frame pacing (written, syntax rc=0, not built)
+- fh1_limite_fps gains "smooth" (staged) and "20". Both lock the presents to the panel: the swap interval (0 until
+  now: present at once) is 2 or 3 refreshes (fh1::ajustes::IntervaloPantalla, set by LimitarRitmo, applied by the
+  presenter before each acquire: Presentacion::Intervalo), and the cap's wait ends 1.5 ms before that many
+  refreshes so the panel sets the cadence. smooth (RitmoSuave): 2 while the frames fit, 3 from 4 frames over 34 ms
+  among the last 30, back to 2 after 120 frames at 20 with at most 6 of the last 120 over 31 ms. A frame's time:
+  from the last swap's release to the next swap (fin_espera_ns_). Menu: FRAME RATE LIMIT gains SMOOTH 30 / 20 and 20.
+  Log: "[fh1-dk] frame pacing: each frame shown for N refreshes" every 600 swaps. The dynamic resolution keeps its
+  30 ms target in 20 mode (so the return to 30 is measured at the same resolution).
+- The player meant an emulator's "Enhance frame pacing" (no cap): fh1_ritmo_uniforme (bool, live; staged true):
+  LimitarRitmo holds a frame until fin_espera_ns_ + the 75th percentile of the last 30 frames' own times (late
+  frames go at once), with the 30/60 caps (not with smooth/20, which are even). The frames' times are recorded in
+  LimitarRitmo for both (trabajos_ms_). Menu: FRAME PACING EVEN / OFF. Log: "frame pacing: even ..., frames held N
+  ms each on average". Staged toml back to fh1_limite_fps = "30". Syntax rc=0.
+
+### 2026-11-11: GitHub main's contributor commits (Mark: 0532bd0 "Initial baseline", 44465db "fix(physics) ...")
+- Pushed straight to main on top of v0.2.0 (6ea42f4, this branch's base). Applied into the working tree (no commit):
+  the 7 reference docs at the repo root (katamari, nfsmw, renut, sa2, switchwaker), .gitignore lines (*.pfs0, *.bin,
+  *.nfsspv, *.log, /logs/, fh1nx.toml: none of them untrack a tracked file), kLadoSombrasDibujos for destino_sombras,
+  the reverb_test stubs, fh1_fisica_nativo.h's pinyon_shift_pch.h include. The lazy front buffer's "any of the last
+  front buffers" (their RegistrarFrontalSwap / EsFrontalSwap statics) merged by hand as our frontales_ set in
+  Copiar's frontal condition (the only conflicting hunk). Syntax rc=0.
+- Not taken: tools/switch/build_title.sh (hard-wires /usr/bin/cmake and /usr/bin/ninja, which this machine does not
+  have), tools/gen_native_physics.py (writes app/src/fh1_cinematica_inc.h, which is not in the commit and nothing
+  includes, from fixed line numbers 26636-28153 of v0.2.0's generated pinyon_shift_recomp.156.cpp, which codegen has
+  changed since; it also swaps the game's atan2 for a float one, not exact): the "suspension kinematics" fix is not
+  active in their commit either.
+
+### 2026-11-11: fh1nx-fsr on the console (logs ~/Port/logs fh1nx_001, 01:39-02:05): dynamic resolution not applied
+- GPU 36-51 ms a frame in races "at 70 %"; ~130 passes a frame "kept a bound image's scale", 0 targets stretched:
+  the scene passes stayed at full size. Cause (most likely, logged next time): ImagenDk::Limpia compared the cleared
+  rows with alto_usado, which one full-screen pass raises to the target's 1280 rows, while the game's band clears stop
+  at 720: no target was ever clean, so every dirty image at 100 % held its pass at 100 %.
+- Fixed (syntax rc=0, not built): Limpia caps the rows at 720 (the picture); colour targets are stretched in place
+  both ways (EscalarContenido down too), only a depth target can hold a pass's scale; the first 16 passes that keep
+  a scale are logged with the target's rows in use, rows clean and pending clear.
+- Shrinking resolves (3 a race frame, the 2D engine's linear blit with a full barrier pair each) now on the 3D
+  engine through the stretching copy with separate x/y factors (Copiar3D's muestreo_y), with the exponent bias; the
+  blit stays when the source corner is not whole or fh1_dk_copias_3d is off.
+- Review fix 1 (2026-11-11): the even pacing moved to the presenter on its own GPU queue. Dispositivo has a second
+  queue (cola_salida_: the presenter's and the UI drawer's cores, ConfigNucleo::cola_salida; acquires and presents);
+  the renderer hands the presenter the fence of the work that wrote the guest output image
+  (ContextoSalidaDeko3d::PonerValla, Nucleo::UltimaValla); the presenter waits for its previous copy before
+  consuming a newer image (the writer is the other queue), CPU-waits the frame's fence and holds it to the last
+  present + the 75th percentile of the last 30 finishing intervals (PresentadorDeko3d::Ritmo), then GPU-waits it on its
+  queue (EsperarEnSalida), copies and presents. fh1_ritmo_uniforme is now defined in fh1_ajustes_graficos.cpp
+  (RitmoUniforme(), off while smooth/20 lock the panel). Also: the swapchain acquire's wait no longer sits in the
+  game's queue. The outdated comment in EmpezarPase trimmed. Syntax rc=0.
+- 2026-11-11 02:43: built (exit 0, 18 min, no warnings in the changed files). Self-loops: the same 22. Staged as
+  fh1nx.nro and fh1nx-pacing.nro (dynamic resolution's clean-row fix and both-way stretch, shrinking resolves on the 3D
+  engine, presenter-side even pacing on its own queue, smooth / 20 caps, the GitHub contributor's merged parts);
+  fh1nx-fsr.nro, fh1nx-present.nro, fh1nx-split.nro and fh1nx-prev.nro (segs4) kept. ELF .local/elf/fh1nx-pacing.elf.
+- Logs of fh1nx-pacing (2026-11-11 06:15): dynamic resolution really scales now (0 passes kept a bound image's
+  scale), GPU 44-53 ms a race frame at 70 %. Scene 13-21 ms (was 15-25 at full size: geometry and per-draw bound),
+  copies 17-19 ms (was 4-7) for the same ~47 copies a frame: every large colour resolve of a scaled pass took FSR 1's
+  EASU (12 gathers a pixel), intermediates the next scaled pass samples smaller again. Fix: EASU only for the resolves
+  the final image's passes sample (Resuelta::leida_final, marked in ResolverTextura while pase_final_, for 120
+  frames; EscalarContenido's stretch inside a final pass too); every other stretch bilinear. The DR report line counts
+  stretches per frame by kind. Next GPU targets in the profile: PS n764 (2 draws, 2.4 ms, 3 KB scratch: the exposure
+  chain over a 224x134 viewport), the final composite n715 (2 x 1.17 ms at full size), vertex shaders with scratch.
+  Syntax rc=0.
+- Shaders (2026-11-11): the staged register caps made two shaders spill. Host uam (thirdparty build): PS n764 65 GPRs
+  uncapped, 40 + 3 KB scratch a warp capped (2.35 ms for a 224x134 draw; 1.39 ms for 320x192 uncapped on 11-05); VS
+  E793A9827BEEFBA3 39 uncapped, 32 + 1 KB capped. Staged toml keeps only 8802B4783316FF24:32 (42 -> 32, no spill).
+  New pass `arrsel` (tools/deko3d_glsl_opt.py): a local `vec3 _A[2]` indexed at run time (408 shaders, 595 reads and
+  10 writes) as selects; scratch on the host uam 407 -> 0 of them, code -5.9 %, GPRs +0.5 on average (PS 5268B553
+  6656 B / 1 KB scratch -> 6144 B / none). glsl_p3 = glsl_p2 + arrsel (deko3d2 and wrapped_out; all compile, --check).
+  Package out/switch/shaders_p3/deko3d_glsl.bin (the tool reproduces shaders_p2 byte for byte from glsl_p2); DKSH
+  cache out/switch/dksh_p3/shadercache_dksh.bin (10,613 of 10,613, 144 s). Staged; p2's kept as *.p2 beside them.
+  The final composite PS n715 (2 x 1.17 ms, 1.02 with 1x1 textures) is ALU work at full size: left as it is.
+- 2026-11-11 06:57: built (exit 0, 17 min; the first try ran out of space in /tmp during LTO, the rebuild used
+  TMPDIR=out/tmp). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-easu.nro (EASU only for what the final image
+  samples, the stretch counts in the DR line) with the p3 shader package and cache and the toml's one register cap;
+  fh1nx-pacing.nro and the p2 shader files (*.p2) kept. ELF .local/elf/fh1nx-easu.elf.
+
+### 2026-11-11: fh1nx-easu on the console: shaders_p3 broke the image; dynamic resolution costs more than it saves
+- User: with the p3 shader package the area around the car is overexposed ("lit on fire"); with dynamic resolution
+  off the race GPU frame is ~37 ms against ~50 on. Staged shaders back to p2 (deko3d_glsl.bin and
+  shadercache_dksh.bin = the *.p2 files; p3's kept as *.p3-broken). arrsel taken out of PASSES (the function stays;
+  the pacing build had EASU everywhere and no such image, so arrsel is the suspect). No log of this run.
+- Why DR lost (pacing log against the 11-10 baseline): scene 20.3 -> 13-21 ms, without depth 6.9 -> 4-6, but copies
+  6.6 -> 17-19 (EASU on every stretch, fixed in fh1nx-easu) and clears 0.8 -> 3-5. The clears: EmpezarPase redid a
+  whole clear on every clean target bound at another scale, down as well as up. FH1 draws its scene (70 %) and final
+  image (100 %) into the same targets, so each frame paid full-size clears at both switches. Fix: ImagenDk::
+  limpio_escala, the fraction of each side the clean rows were cleared over (BorradoDeBanda: the target's scale;
+  BorrarFilas from row 0 and the new-target zeroing: 1); the clear is redone only when the pass's scale is larger.
+  The DR line counts the ones left ("whole clears redone a frame for a larger scale"). Syntax rc=0. Not built.
+- Log fh1nx_001 (fh1nx-easu, p2 shaders, 2026-11-11 15:32): at ~2000 draws a frame the GPU frame is 39.6-40.6 ms with
+  DR on (70 %) and 35.1-36.5 off (32-34 in lighter stretches): DR now costs ~4.5 ms (was ~13; the EASU fix took the
+  rest). Stretches per frame: 5.0 with FSR 1, 22 bilinear. Copies 45-46 and game clears 43 a frame either way. The
+  per-category GPU times are only on the profiler overlay, not in the log. The clear fix above is still unbuilt.
+- Even frame pacing (fh1_ritmo_uniforme): races held frames 9.5-14 ms each on average (the log's "frames held"); the
+  user felt the input delay and a lower frame rate (presents spaced by the 75th percentile, slower than the game: the
+  mailbox dropped the extra frames). Ritmo now targets the median interval less 1 ms and holds at most a quarter of
+  it. Syntax rc=0. Not built.
+- 2026-11-11 17:00: built (exit 0, 20 min). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu1.nro (read-backs at close, cube faces direct, Z-cull counters, rows in use by viewport, DR clear fix, median pacing, settings rows, 48 kHz); p2 shaders; fh1nx-easu.nro kept. ELF .local/elf/fh1nx-gpu1.elf.
+
+### 2026-11-11 evening: fh1nx-gpu1 console log, decisions (autonomous session until 19:30)
+- Log (fh1nx_001, many settings toggled): races ~2000 draws GPU 36-44 ms, 21-26 FPS (GPU-bound); free roam 3200-4500 draws 14-17 FPS with GPU 40-46 ms: CPU-bound (357 % of 400 %, recorder 74 %, decoder 70 %, game 52 %, FMOD 39 % at 48 kHz). Inside draws 28-35 ms; ~7-8 ms a frame outside (copies 47, clears 45).
+- fh1_dk_cubo_directo works: 9 cube faces a frame by the 3D engine, cube copy-engine transfers 0.
+- fh1_dk_lecturas_al_cerrar did NOT batch: 3.5 full barriers before a transfer and 2.5 after (one per read-back): the game resolves into the same small textures again within the frame, so AntesDeEscribirResuelta flushed each one. Fix: each read-back's rectangle is first copied by the 3D engine into a per-slot RGBA8 scratch image (instantaneas_, reused after the slot's fence) and the copy-engine copy reads the scratch at CerrarTrabajo.
+- Z-cull counters: only the first u64 changed (~1.2 M x 2^32 a frame): deko3d writes four 32-bit counters in a row. Now read as u32 at 0/4/8/12.
+- DR line: the 3-18 'bilinear stretches' at 100 % were the shrinking resolves (muestreo_y set, one axis below 1); no longer counted. Passes that keep a depth target's old scale (thousands an interval while DR is on) left as they are: DR is off by default.
+- CPU (free roam, recorder): Dibujar 18 %, register writes ~30 % (WriteRegister 71, Tocar 48, WriteRegistersHostBase 43, ExecuteRecordBatch 20 of 636 samples), AlmacenGeometria::Consultar 7.5 %; decoder: PacketWriteRegistersFromMem 33 %. track_register_state_ is already off; the cost is the count of single writes (kRecordOne). Next CPU item: merge consecutive single register writes into runs in the SDK's recorder format (not done: too wide for this session).
+- Not changed: the vertex input table (fh1_dk_tabla_entradas; the per-layout variants compiled on the console), the blend skip (constant 900), the profiler overlay (already draws once a game frame).
+- 2026-11-11 17:51: built (exit 0, 17 min). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu2.nro (read-back snapshots, Z-cull as u32, stretch count fix); fh1nx-gpu1.nro kept. ELF .local/elf/fh1nx-gpu2.elf.
+- PS 5268 (n1264) still spills (1 KB scratch) and costs 0.7-2.9 ms a frame. Its array vec3 _184[2]: only [0] is written, the index is uint(_848.w), a component computed from a reflection cube lookup, so bright reflections make it 2 or more (past the array): p2 reads whatever local memory holds there. arrsel mapped every index past 0 to [1] = 0, a zero cube direction for the second lookup: the likely cause of the overexposure around the car with shaders_p3. No exact rewrite without knowing the hardware's out-of-bounds read; left spilling.
+- Staged toml: switch_system_core_xma = true (the XMA decoder, ~20 % of a core, on core 3, which free roam left ~47 % idle while cores 0-2 were full). Not a code change: fh1nx-gpu2 stays the build.
+- Review fix: LeerResuelta's snapshot Copiar3D reserves upload space, which can start another work when the ring is full; the read-back was then recorded for the closed slot (its CPU read could come before the copy). It is now dropped that once (the game keeps the previous value, as when the slot has no room). Building as fh1nx-gpu3.
+- 2026-11-11 18:13: built fh1nx-gpu3 (exit 0). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu3.nro; gpu1 and gpu2 kept. ELF .local/elf/fh1nx-gpu3.elf.
+
+### 2026-11-11: black vertex spikes under the AI cars (user: present before all the optimisations)
+- Log: '[deko3d] vertices past the end of their buffer: clipped' (cause 11) and 2,893 draws rejected by cause 12 ('vertices outside memory': a range starting past the fetch constant's size).
+- The deko3d renderer clipped each vertex binding to the fetch constant's size (since it was written). The SDK's GPU translators read guest memory at base + index * stride with no bounds check (dxbc_translator_fetch.cpp: 'Bound checking is not done'), which is how Pinyon Shift draws FH1 right on the PC. Clipped, Maxwell's vertex fetch returned 0 past the buffer: those vertices at the model's origin, black spikes under the cars; draws whose range started past the size were not drawn at all.
+- Fix: fh1_dk_vertices_tras_tamano (on): the binding's range is what the indices need, read from guest memory (physical-memory bound and kMaxVerticesPorDibujo kept); false = clipped as before. The census line counts the bindings read past their size. Syntax rc=0. Building as fh1nx-gpu4.
+- 18:56: built fh1nx-gpu4 (exit 0). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu4.nro; gpu3 kept. ELF .local/elf/fh1nx-gpu4.elf.
+
+### 2026-11-11 night: fh1nx-gpu4 on the console (log ~/Port/logs fh1nx_001, 19:57-20:02): bright world, spikes remain
+- User: the world is overly bright; the black lines under the AI cars still come at random.
+- Log: vertex bindings read past their size 0.0 a frame (the gpu4 fix ran only at a load: cause 11 and 12 gone); cube faces by the 3D engine 9 a frame; read-backs to the guest 9-1124 per 10 s; no geometry disagreement; 0 slot changes for a full ring.
+- Bright world: the exposure is GPU-side (1FCA6000, R32F, entry 3.3); the CPU read-backs (13DC7000 64x36 RGBA8) are not its input, and the snapshot path copies raw texels. No code fault found in the snapshots, the direct cube faces or the viewport-bounded rows. The staged toml turns all three off (fh1_dk_cubo_directo, fh1_dk_lecturas_al_cerrar, fh1_dk_area_util_viewport = false: no build needed); if the picture is right, they go back one at a time. Backup of the gpu4 toml: fh1nx.toml.gpu4.
+- Spikes, the lead: AlmacenGeometria rechecks a stored range by a sample (1 line in 8 plus the first and last) and trusts a stable one up to 4 frames. A buffer the game rewrites a few 64-byte lines at a time (tyre marks, a shadow strip) is missed for up to ~12 frames, and its indices and vertices (separate ranges) disagree: lines to old or zero vertices. Test in the staged toml: fh1_dk_geometria_muestreo = false, fh1_dk_geometria_intervalo_max = 1 (everything hashed whole every frame; CPU cost).
+- Fix written (syntax rc=0, not built): Entrada::dinamica_hasta, a range seen changing is hashed whole and never trusted for 120 frames after its last change (a window, so a range loaded once is not hashed every frame for good). The geometry line counts these checks.
+
+### 2026-11-11 night: the test on gpu4, and the spike cause
+- User: with the toml test the world looks right (fh1_dk_cubo_directo, fh1_dk_lecturas_al_cerrar, fh1_dk_area_util_viewport off); the black lines under the AI cars remain, about half a second each, even with the geometry store hashing everything whole every frame. So the store's sample and trust are not the cause.
+- The three now default to false in the code (which of them brightened the world is not known; their gains were small). Staged toml: they stay false, geometry settings back to normal (intervalo 4, sampling on).
+- Spike cause: g_sincronizaciones_anillo (fh1_nativo_peticion.h), the counter that makes DedupeVertices and AlmacenGeometria forget what they copied/checked when the game may have rewritten memory, was declared and read but never incremented anywhere. So within one work a vertex or index range the game rewrote after a fence was bound from its first copy (dedupe), or taken as checked (the store's epoch): stale geometry for the rest of the work, the half-second lines.
+- Fix: Deko3dCommandProcessor::FlushCpuVisibleResults (the SDK calls it before every guest-visible write: EVENT_WRITE_SHD/EXT, INTERRUPT, MEM_WRITE, REG_TO_MEM, COND_WRITE, the ring buffer end; with gpu_record_thread on the recorder, in order with the draws) and scratch registers written back to memory (WriteRegister) increment it. fh1_dk_olvidar_en_vallas (true; false = as before). The census line after "MB of vertices not copied" gives the syncs a frame: if it costs CPU (fewer repeats kept), the next step is to forget only ranges the game can write (not the store's stable ones).
+- Also kept: AlmacenGeometria::dinamica_hasta (a range seen changing is hashed whole for 120 frames).
+- Syntax rc=0 (fh1_dk_graphics.cpp, fh1_dk_dibujos.cpp, fh1_dk_destinos.cpp, fh1_dk_geometria.cpp). Not built: asking first.
+- The check (user asked): fh1_dk_comprobar_copias (false; diagnostic). DedupeVertices' paranoid mode: XXH3 of the guest bytes kept with each copy and compared at each reuse (bindings and the fetch-window raw copies); a mismatch is copied again, counted ("stale copies caught in total" in the census line) and logged, the first 40 ("stale vertex copy": guest address, bytes, binding, VS, PS, frame, work). AlmacenGeometria::Comprobar: a range taken as checked in this epoch is hashed whole and compared ("ranges taken as checked in the frame whose bytes had changed" in the geometry line).
+- Staged toml for test 1: fh1_dk_olvidar_en_vallas = false, fh1_dk_comprobar_copias = true. Test 2: the fix on, the check off.
+- Building fh1nx-gpu5 (out/nx-lto-novol, out/tmp/build_gpu5.sh; log out/tmp/build_gpu5.log).
+- 2026-11-11 21:02: built fh1nx-gpu5 (exit 0, 21 min). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu5.nro; gpu4 kept. ELF .local/elf/fh1nx-gpu5.elf. Staged toml = test 1.
+
+### 2026-11-11 late: gpu5 test 1 (log ~/Port/logs fh1nx_001, 21:16-21:19): the lines remain
+- User: the black lines still show up with fh1_dk_comprobar_copias on (every reused copy checked and replaced when stale). Log: 24 stale copies in the whole run, all guest 13C0E000 (32,000 bytes, memory window slot 89, depth-only VS 1818B7F12239DCB2 / 72EA19C439EEB7B5 / 37E6CF3437CCE9CF); the geometry store had 0 ranges taken as checked whose bytes had changed. So neither the dedupe nor the store is the cause; the never-incremented sync counter was a real gap (fixed, kept on) but not this one. ~60 guest syncs a frame.
+- Next lead (written, syntax rc=0, not built): the memory window (SSBO 15, vfetchMemory/vfetchBound) copied each slot at its fetch constant's size, while its bound is the whole upload ring: indices past the size read the next copies in the ring (other draws' data, different every frame). The gpu4 fix covered only vertex bindings. Now each window copy grows to (vmax + 1) x stride (stride from the slot's binding or its bound input: EntradaVerticesDk::zancadas_atadas from AtadosFh1), up to 4 MB past the size. Census line: window copies grown / left; the first 20 logged with slot, sizes, indices, stride, VS. Not known yet whether the AI cars' draws use the window.
+- If that is not it: a frame dump at the moment of the lines (gpu_record_thread = false, L3 + R3), replayed on the PC: lines there too = the game's own data; clean = the renderer.
+- Staged toml: fix on, check off.
+- 2026-11-11 21:41: built fh1nx-gpu6 (exit 0, 18 min; the memory window fix). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu6.nro; gpu5 kept. ELF .local/elf/fh1nx-gpu6.elf. Staged toml: fence fix on, check off.
+
+### 2026-11-11 late: gpu6 on the console and six L3 + R3 dumps (logs ~/Port/logs/logs fh1nx_001/002, captures in .local/dumps/lines-2026-11-11)
+- User: the black lines remain with gpu6. The window growth fired 150-570 times a frame, always slot 95, stride 16 (from the vfetch), the declared size about a quarter of (vmax + 1) x 16: those shaders (VS 26553D84D46A9E6C, 9B0381570310532D) read one 16-byte entry per 4 vertices, so they never read past their copy. Reverted (code removed; it only cost copies).
+- Dumps 16122 and 17020 show it: a thin black line along the ground from under the AI car (the PT Cruiser) sideways. The PC replay of 17020 (Pinyon Shift, out/pc, the same guest memory and packets) draws the car with only its small shadow: no line. So the game data is right and the console renderer draws one draw wrong. The shape (a sliver from under the car to one side) fits a world-space shadow vertex read as zero.
+- Next test (staged toml, no build): pinyon_shift_d3d_slice = 1 and pinyon_shift_d3d_draw = 1 (verify: the game's packets are drawn, the descriptions compared and mismatches logged). The console draws most calls from those descriptions; the PC replay drew the packets. Lines gone = a description bug, with the mismatching registers in the log.
+
+### 2026-11-11 late: the line found in dump 17020 (offline)
+- Cars/DropShadow (6 draws): one static 10-vertex mesh at 13809B8C (all positions 0, UVs) and fixed indices; each corner's world position is c_DisplaceDropShadow[vertex index] = c4..c13 (HLSL: a0 = floor(r0.x + 0.5), r0.x the vertex index). One corner from the wrong constants = a thin line from under the car to another point: the console's picture. vmin is 0 for the colour draws and the shared block pushes it; constants c4..c13 come from type-0 writes of 0x4000 x80/x128 (Direct3D's dirty-block flush) before the previous draw, nothing before the shadow draw itself.
+- The PC replay (packets) is right. The console skipped those packets and drew from DL-1.2 / DL-2.1 descriptions built from the device's constant shadow by dirty masks (4 registers a bit). With every renderer cache ruled out, the descriptions are the remaining difference: staged toml pinyon_shift_d3d_draw = 0 and pinyon_shift_d3d_slice = 0. Not proven on the console yet.
+- Building fh1nx-gpu7: the gpu6 window growth removed (it only cost copies).
+- 2026-11-11 22:45: built fh1nx-gpu7 (exit 0, 21 min). Self-loops: the same 22. Staged as fh1nx.nro and fh1nx-gpu7.nro; gpu6 kept. ELF .local/elf/fh1nx-gpu7.elf. Staged toml: DL-1.2 and DL-2.1 off.
+
+### 2026-11-11 23:00: gpu7 on the console: the lines remain with DL-1.2 / DL-2.1 off (log has no DL lines)
+- So the descriptions are not it, nor the decoder/recorder split (the dump session ran gpu_record_thread = false and still showed the lines).
+- Projection of dump 17020's constants through each DropShadow draw's VP: the PT Cruiser's corners c4..c8 fall under the car; c15 and c19 (vsCameraPos, w ~0) fall at the left screen edge (3, 350): the line runs from under the car to the left edge, so a corner read register 15 or 19 (vertex index 11 or 15, impossible for a 10-vertex mesh) or c4..c8 held a stale camera-like value on the GPU.
+- Checked and right: the optimised GLSL (vs_05334518A789E132 / vs_B0CD06EAA9E53F77: gl_VertexID + g_UboShared.v[65].w, clamp, c[4 + index]); deko3d sets VertexIdBase per indexed draw and resets it (draw.mme); PushConstants reselects its block every call; the shared block (vmin) is pushed every draw.
+- Next: the frame replay NRO (tools/switch/replay, built from the current src/renderer; EscaladoFsr stub added) running frame 17020 in Ryujinx (DOTNET_ROOT=~/.dotnet), to see whether the line reproduces in our renderer and bisect it with replay/flags.txt.
+- 23:11: the Ryujinx replay run crashed the session; the user runs it on the console. Staged in .local/sd/switch/fh1-nx: fh1replay.nro (22:59 build) and replay/ with frame.fh1frame (= dump 17020) and the game's current deko3d_glsl.bin / fh1_shaders.nfsspv. No flags.txt. Look for the line in replay/front.bin (tools/fh1_compare_front.py --decode).
+
+### 2026-11-11 23:30: console replay of dump 17020 (logs ~/Port/logs/replay): no line
+- The console replay (same renderer, same packets and memory) draws the PT Cruiser with only its small shadow: no black slivers. The live capture shows two (from the shadow to x ~245 and to x ~900, y ~405). Last run: 1188 draws, rejections only cause 6 (empty copy rectangles); 27-30 ms GPU.
+- So the renderer draws this frame's data right; the live line needs something the replay does not have: the game's settings (the replay ran its defaults), state from earlier, different frames (an "unchanged, skip" path is right when every frame is the same), or guest memory changing while the frame is drawn.
+- Next (no build): replay/flags.txt = the game's fh1nx.toml settings (63 lines, fh1_dk_perfil_gpu_s left out). Line there = a setting; still clean = cross-frame state or timing, to be chased in the live game.
+- The replay picture is darker than the PC replay (exposure from earlier frames' GPU data; one frame has none): not this bug.
+
+### 2026-11-11 23:50: REVERTED to the state before the 17:26 prompt (user asked)
+- Back to fh1nx-gpu1 (built 17:00): staged fh1nx.nro = fh1nx-gpu1.nro; staged fh1nx.toml as it was at 17:26.
+- Source restored from the session's edit backups as of 17:26: src/renderer/fh1_dk_dibujos.cpp, fh1_dk_destinos.cpp, fh1_dk_render.h, fh1_dk_geometria.cpp/.h, app/src/fh1_dk_graphics.cpp/.h. Gone with it: gpu2/gpu3 (read-back snapshots, Z-cull as u32, stretch count, review fix), gpu4 (vertex ranges past their size), the three brightness defaults set back to true (cubo_directo, lecturas_al_cerrar), the fence sync counter, the copy check, AlmacenGeometria::dinamica_hasta.
+- Ryujinx: the ConstantBufferUpdater.cs patch and its rebuilt Ryujinx.Graphics.Gpu.dll undone.
+- Kept: these notes (the findings above still hold as findings), the gpu2-gpu7 NROs and ELFs, tools/switch/replay (its EscaladoFsr stub is still needed by the 17:26 renderer).
+- Everything replaced is in .local/revert-2026-11-11-gpu7 (sources at their paths, the gpu7 staged NRO, the Ryujinx diff and DLL, the replay staging).
+
+### 2026-11-11 23:55: REVERTED further, to fh1nx-easu (the build before gpu1; user asked)
+- Staged fh1nx.nro = fh1nx-easu, repacked from .local/elf/fh1nx-easu.elf with elf2nro (same size as the original, 98,035,909 bytes); staged fh1nx.toml as built for easu (06:42); shaders stay p2 (the files easu ran with in the 15:32 log; p3 is the broken one).
+- Source restored to the easu build (the edit backups of 06:29, after its last code change): src/renderer/fh1_dk_render.h, fh1_dk_destinos.cpp, fh1_dk_dibujos.cpp, fh1_dk_presentador.cpp, fh1_dk_texturas.cpp, app/src/fh1_menu_filas.h, app/src/fh1_frecuencia_mezcla.cpp, app/fh1_switch.toml. Gone: everything in gpu1 (read-backs at close, cube faces direct, Z-cull counters, viewport rows, DR clear fix, median pacing, the settings rows, 48 kHz default).
+- Kept: tools/deko3d_glsl_opt.py with arrsel out of PASSES (put back would rebuild the broken p3 shaders if the package is regenerated).
+- The PGO-gen build started before this was stopped by the user. The gpu1 NRO and the replaced files: .local/revert-2026-11-11-gpu1 (gpu7's: .local/revert-2026-11-11-gpu7).
+- 2026-11-12: staged toml for the easu test: fh1_ritmo_uniforme, fh1_dk_resolucion_dinamica and fh1_fsr = false (the user: neither pacing nor DR saved anything). Toml only; the code paths stay.
+
+### 2026-11-12: fh1nx-easu on the console, pacing / DR / FSR off (log ~/Port/logs fh1nx_001, 00:06-00:21)
+- FPS by draws (the renderer's "last 10 s" lines): 1000-1500 25.8 (GPU 33.9 ms), 1500-2000 23.8 (39.6), 2000-2600 21.4 (41.9), 2600-3200 19.3 (40.3), 3200+ 15.7 (47.9). fh1nx-present (11-10): 1500-2000 25.0, 2000-2600 22.1, 2600+ 20.0: easu about 1 FPS lower.
+- Up to ~2600 draws the GPU sets the frame rate (GPU ms ~ frame time): scene 18.6-22.9 ms, scene without depth 8.6, copies 5.8-5.9, clears 1.3, idle 3.7-6.4. At 3200+ the CPU does (GPU idle 16 ms a frame, recording a draw 7.3 us).
+
+### 2026-11-12: 30 FPS push, round 1 (autonomous; the user: research, then optimise and build without asking)
+- The easu log (summary only; ~/Port/logs was cleared before the per-shader profile was read) puts the GPU at 34-42 ms a frame up to 2,600 draws (the limit there) and the CPU at 3,200+. The per-shader picture comes from the saved 11-05/11-06 sessions (48 + 35 profiled frames).
+- Found: PS n54 (032DEA5937773AFF) is the cars' headlight pool on the road (SkipShadowMapUnlessCockpit's "projected pool", lights on before 08:02 and after 18:50): one FULL-SCREEN triangle per light, 1.6 ms each, 5 of them in the 11-06 frame (8 ms). Its output is exp2(-cookie * colour * ramp(|L| / range) * att), blend src * dst: exactly 1 (no change) outside the light's frustum (cookie fetch 1 clamps to a black border, ramp fetch 2 is k_16 256x1 clamped with a 0 last texel; dump 7101).
+- fh1_dk_recorte_faros (true): RectanguloFaro (fh1_dk_dibujos.cpp) inverts the shader's own view/light math, projects the frustum's 8 corners (near c5.w, far 1 / c6.y, cookie half-widths +2 %) through the guest viewport and cuts the draw's scissor to it (+2 px); off screen = not drawn. Falls back to full screen unless: cookie border black, ramp's last texel 0 (read from guest memory), blend 0x00080008, scale 1, no window offset, every corner in front of the camera. Checked offline against the shader math (scratchpad faro_test.py): 0 lit samples outside the rectangle; dump 7101's three lights face the camera (fall back); chase-camera lights draw 9-46 % of the screen. Report line "[deko3d] headlight pools".
+- Also ranked from the profiles (not changed this round): n1836 2.2 ms/frame in 157 small draws; n764 (a 16-tap RMS downsample to 320x192, 2 draws) 2.2 ms, far above its texel count: a stall, not ALU; depth-only 2.1 ms in 580 draws; n715 1.6 ms; n3486 (the XDK's clear quads, ~10 a frame) ~1 ms.
+- Staged toml (allowed by the 30 FPS plan's constraints: draw distance, LOD, traffic, crowds): AI car best LOD 3 (was 2), car LOD distances 6/10/20 (8/13/25), crowd 0.35 (0.5), crowd sprites 0.45 (0.6), traffic LOD 0.45 (0.6), grass 0.45 (0.6). Pacing, DR and FSR stay off. The easu test toml: .local/revert-2026-11-11-gpu1/fh1nx.toml.easu-test.
+- Building fh1nx-faros (out/tmp/build_faros.sh).
+- 2026-11-12 07:14: built fh1nx-faros (exit 0, 18 min, no warnings in the changed files). Self-loops: the same 22. Staged as fh1nx.nro (only; the SD folder holds the build to run). ELF .local/elf/fh1nx-faros.elf.
+- Next round (needs this build's log): the "[deko3d] headlight pools" line (passes cut, Mpx saved) and FPS by draws against easu (1000-1500 25.8, 1500-2000 23.8, 2000-2600 21.4, 2600-3200 19.3, 3200+ 15.7); then the XDK clear quads (n3486) as real clears, and the n764 stall.
+
+### 2026-11-12: fh1nx-faros on the console (log 16:23-16:34, .local/sessions/2026-11-12-faros), round 2
+- No headlight pool ran (a day session: no "[deko3d] headlight pools" line, PS n54 absent from the profile): the cut is untested.
+- FPS by draws (easu in brackets): <1000 27.4, 1000-1500 25.8 (25.8), 1500-2000 24.1 (23.8), 2000-2600 22.3 (21.4),
+  2600-3200 19.7 (19.3), 3200+ 17.6 (15.7). GPU ms a frame ~ 25 + 7.7 per 1000 draws: ~25 ms of every race frame is fixed
+  (copies ~6, clears 1-5, post 4-6, full-screen passes in the scene, reflection ~2).
+- The barriered draw-by-draw profile sums to the pipelined frame (30.2 against 30.6 ms): little overlap between draws.
+  Top PS per race frame: n1836 2.95 ms (opaque, one DXT texture), n715 2.25 (final composite: ALU, ~300 lane-cycles a pixel,
+  ~260 instructions), depth-only 2.07, n597 1.71, n764 1.41, n1194 1.17, n3486 (XDK clear quads) 1.12.
+- The 64 KB VS n3498 is eight runtime vertex-format switches (one branch each per vertex): not the cost.
+- CPU: at ~23 FPS decoder 60-70 %, recorder 60-75 %, game main 50-60 %, render 40 %, three shared cores at 330-355 % of 400:
+  at 30 FPS this needs ~25 % more than there is. Decoder: 34 % PacketWriteRegistersFromMem (guest constant loads, already
+  prefetched), 16 % the ExecuteIndirectBuffer loop. Recorder: Dibujar 22 %, AlmacenGeometria::Consultar 9 %, WriteRegister 9 %.
+- "draws with early Z" was never counted (dibujos_z_temprana_ never incremented): fixed.
+- GPU idle between frames 1-8 ms (about 3 on average) while GPU-bound, with the ring waiting for the GPU too: two works in
+  flight leave bubbles. Staged fh1_dk_trabajos_en_vuelo = 3 (one frame more input lag; 2 to go back).
+- Race dump 17020: the main scene's depth is z400, the depth pre-pass's z000 (resolved to 1DAC5000 for the shadow mask):
+  the pre-pass never gates the scene. The 4 shadow cascades are depth copies 1040x1040 -> 1024x1024 (never a swap: sizes
+  differ); the XDK clear quads (VS n2184: 7-float vertices, xyz + RGBA; PS n3486 writes the colour) are 4x MSAA rectangles
+  into 1x twins: converting them to hardware clears (and then the cascades to swaps) is parked, too risky blind.
+- New (Pinyon Shift's map of TrackSettings, sub_82D505C0): fh1_area_pantalla_escena (screenAreaDistances mainScene +1260)
+  and fh1_area_pantalla_reflejos (cubeMap +1264, mirror +1268); the depth pass's +1272 left alone (shadow mask). Staged 0.7
+  and 0.5. Log line "[recortes] ... screenAreaDistances". Pinyon saw nothing change when doubling mainScene; the cut's effect
+  on draws is unmeasured.
+- Building fh1nx-recortes (out/tmp/build_recortes.sh). Previous toml: .local/revert-2026-11-11-gpu1/fh1nx.toml.faros.
+- 2026-11-12 17:16: built fh1nx-recortes (exit 0, 17 min, no warnings in the changed files; self-loops the same 22). Staged as fh1nx.nro; ELF .local/elf/fh1nx-recortes.elf.
+
+### 2026-11-12: fh1nx-recortes on the console (logs .local/sessions/2026-11-12-recortes)
+- Player: frame times stuttery, races 15-17 FPS. Log: a first race at 1,200-2,500 draws ran 24-26 FPS (1,500-2,000
+  draws 25.5 against faros 24.1; 2,000-2,600 21.9 against 22.3); from 18:45:47 a race at 3,200-4,000 draws ran 15-17
+  (GPU 45-49 ms busy and 15-18 ms idle a frame: CPU-starved, not GPU-bound). Trabajos 3 removed the idle only at
+  medium load (0.5-5 ms).
+- Heavy race, last profile window (16.8 FPS, CPU 331 %): recorder 73 % (30 % waiting for batches), decoder 68 %
+  (33 % waiting: 17 % asleep in WAIT_REG_MEM inside a display list, 11 % waiting for the ring), main 53 %, render 37 %.
+  Later-tile time 11.5 ms of the decoder a frame (11-12 buffers, ~280,000 dwords).
+- Cause found: with gpu_record_thread, EVENT_WRITE_SHD's fence word is stored by the recorder, in order, so a
+  WAIT_REG_MEM later in the stream on that word stops the decoder until the recorder drains: the two threads take
+  turns and the GPU starves. FlushCpuVisibleResults is a no-op on deko3d.
+- Fix (sdk-fh1nx command_processor, `gpu_wait_sees_pending_fences`, on): the decoder keeps the fence words it has
+  decoded but the recorder has not stored (address -> word, write number; the recorder removes its own entry after
+  the store) and WAIT_REG_MEM on memory reads that word first. The recorder still stores it in order, so the CPU
+  sees nothing earlier. New line every 10 s: "WAIT_REG_MEM, last 10 s: N on memory (M on a fence still queued for
+  the recorder), stopped the decoder ... ms in all; K memory writes waited for the recorder to drain" (RecordSync
+  after MEM_WRITE / COND_WRITE / REG_TO_MEM).
+- Heavy frames' GPU profiles: a depth-only pass (color none, Z 4000000000010500) of 800-1,100 draws next to the
+  main pass's 700-1,100: 1.3-2.2 ms of GPU but ~10 us of the recorder (and the decoder) each. Colorado's
+  TrackSettings: depthPassRadius 100000, screenAreaDistances depth 60. New `fh1_area_pantalla_profundidad` (+1272),
+  staged 0.5. Risk: a small object missing from that depth takes the shadow-mask value behind it.
+- Not done: the later-tile walk (11.5 ms of the decoder in heavy frames), copies 7-8 ms of GPU, a fresh PGO.
+- 30 FPS in the heavy race needs the GPU at 33 ms from 47: not reachable from these cuts. Expected from this build:
+  the heavy race's 15-18 ms of GPU idle mostly gone (about 20-21 FPS there), medium races unchanged or slightly up.
+- Building fh1nx-espera (out/tmp/build_espera.sh). Previous toml: .local/revert-2026-11-11-gpu1/fh1nx.toml.recortes;
+  previous NRO: .local/old-builds/fh1nx-recortes.nro.
+
+### 2026-11-13: the ultimate-base rebase scrapped and deleted
+- ~/Port/fh1-nx-ultimate (builds 1-8) is deleted by the user's order: late streaming, no FPS gain (GPU-bound as
+  here), no collisions with CPU cars and objects, input delay. Its logs: .local/sessions/2026-11-12-ultimate1 to
+  2026-11-13-ultimate5.
+- The user restarts from release 0.2.0 (the most stable), keeping the current code. Staged: out/release/v0.2.0's NRO,
+  toml and shader files (checksums verified). fh1nx-recortes and its toml stay in .local/old-builds; fh1nx-espera was
+  interrupted at step 25/27 and never built.
+- **Code reset to 0.2.0 (the user's choice, 2026-11-13).** Everything after the v0.2.0 build is parked on the branch
+  `post-0.2.0-wip` in both repositories (FH1-nx 734b43c, sdk-fh1nx d868f5fc; local, not pushed). The working trees
+  are back at what 0.2.0 was built from: FH1-nx `settings-menu` at 6ea42f4 (v0.2.0 plus the installer-page commit)
+  and sdk-fh1nx `fh1-nx-switch` at 85384aa2, with FFmpeg's local changes from October untouched. Only this file is
+  kept at its current text. The sections above from 2026-11-05 on describe the parked work, not this tree.
+- Next: changes come back from `post-0.2.0-wip` one at a time (`git diff 6ea42f4 post-0.2.0-wip -- <path>`), each
+  with its toml key, each compared with 0.2.0 on the console. The generated code and out/ folders are still those
+  of the parked tree: the first build from here needs the codegen and a full rebuild.
+
+### 2026-11-13: the settings menu back on the 0.2.0 tree (not built yet)
+- From `post-0.2.0-wip`, the menu only: app/src/fh1_menu.{h,cpp}, fh1_menu_filas.h, pinyon's settings_menu.cpp (the
+  Switch pages) and host_platform.cpp (the settings file's replace on Horizon), main.cpp's wiring, CMake, the chord in
+  fh1_switch_defaults.toml (L + R + Minus; the debug overlay chord off), `fh1_menu_combo` in fh1_switch.toml, the
+  host test (tools/tests, passes) and the menu's two superpowers documents.
+- Rows: PERFORMANCE = FRAME RATE LIMIT (30 / 60 / UNLIMITED), ANTI-ALIASING, AI CAR DETAIL, AI PHYSICS, TREE SHADOWS;
+  DEVELOPER = SHADOW MINIMUM, GPU PROFILE EVERY. Left out by the user's order: FRAME PACING and DYNAMIC RESOLUTION.
+  Left out because 0.2.0 has no code for them: FSR 1 and its sharpness, RACE DETAIL, the "smooth" and "20" limits,
+  REGISTER CAP A/B, and the PROFILER window (fh1_perfil, which also needs the SDK's RepaintsContinuously).
+- No SDK change. Needs: codegen, a full build, a console test of the menu (open by chord and from the pause menu,
+  change a row, check fh1nx.toml keeps its comments).
+
+### 2026-11-13: the profiler window and race detail back on the 0.2.0 tree (not built yet)
+- Profiler window (DEVELOPER > PROFILER, `fh1_show_profiler`): app/src/fh1_perfil.{h,cpp}, main.cpp's
+  OnCreateDialogs, CMake, and the call in IssueSwap. This tree does not measure the GPU's time between frames or the
+  command threads' CPU, so those two lines show "n/a" (AlSwap takes -1 for them) and the resolution line is always
+  1280x720. SDK (sdk-fh1nx, uncommitted): `RexSwitchPerfThreadCpu` in switch_perf.cpp and
+  `ImGuiDialog::RepaintsContinuously` (imgui_dialog.h, imgui_drawer.cpp), so the window costs no extra presents.
+- Race detail (PERFORMANCE > RACE DETAIL): `fh1_publico_cantidad`, `fh1_publico_sprites_distancia`,
+  `fh1_trafico_lod_distancia`, `fh1_hierba_distancia` in pinyon's graphics_hooks.cpp (the controls scaled as the game
+  loads them, the grass distances by wrapping sub_82D505C0). Default -1, the game's own: REDUCED in the menu sets
+  0.5 / 0.6 / 0.6 / 0.6 and needs a restart. The 2026-11-12 screen-area cuts (`fh1_area_pantalla_*`) are not ported.
+- Host test passes. Needs: codegen, a full build, a console test.
+
+### 2026-11-13: v0.2.0 on the console again (logs .local/sessions/2026-11-13-v020, 18:22-18:27), the 20 FPS target
+- Four-core mode on by the user's order: `switch_system_core = 1` in fh1_switch_defaults.toml (next build) and in the
+  staged fh1nx.toml (v0.2.0 reads it: audio and FMOD's mixer on core 3). The 2026-11-03 A/B had it 6 % slower: recheck.
+- FPS by draws (frame / GPU busy / rest, ms): 2,000+ 18.8 (53 / 45 / 8), 2,500+ 16.3 (61 / 52 / 10), 3,000+ 14.4
+  (69 / 56 / 14), 3,500+ 13.9 (72 / 59 / 13). 20 FPS is a 50 ms frame: no bucket above 2,000 draws has it.
+- GPU a race frame: scene 22-34 ms, "scene without depth" 15-19 (a night race; in race1c 13 ms of that pass was PS
+  n54, the headlight pools, 8 full-screen draws of 1.6 ms), copies 4.5-7.5, clears 0.2-5.4; GPU idle between works
+  1-18.5 ms (10-18 in the heaviest windows: waiting for the command thread).
+- CPU in the race: the one command thread 86 % of core 1 (about 55 ms of CPU in a 67 ms frame), main 44 %, render
+  35 %, FMOD's mixer 23 % and XMA 20 % on the game cores.
+- Candidates, all on `post-0.2.0-wip`, by measured size: the headlight cut (`fh1_dk_recorte_faros`, never tested at
+  night); the command thread split (`gpu_record_thread`: 2,600+ draws 15.0 -> 18.5 FPS on 2026-11-10) with its
+  unbuilt fence fix (`gpu_wait_sees_pending_fences`); race detail REDUCED and the AI-car LOD cuts (faros: 3,200+
+  draws 15.7 -> 17.6 with the stronger values); the later-tile skip (9-11 ms of the command thread a frame).
+
+### 2026-11-13: fh1nx-veinte built and staged (the 20 FPS build on the 0.2.0 tree)
+- In it, each with its key: the settings menu, the profiler window, race detail; the headlight cut
+  (`fh1_dk_recorte_faros`, fh1_dk_dibujos.cpp + its report line); the command thread split (`gpu_record_thread`,
+  built-in default false) with decoder shader identity, DrawTilingPass, the decoder's counts and the pending-fence fix
+  (`gpu_wait_sees_pending_fences`). SDK: command_processor.{h,cpp} and ring_buffer.{h,cpp} taken whole from
+  `post-0.2.0-wip` (so also the ring reset fix, the IB prefetch, the fast bin mask); d3d_draw_path.cpp only the
+  record's tiling pass. App: fh1_dk_graphics.{h,cpp} from the branch minus pacing ("smooth", "20", even pacing) and
+  the dynamic resolution feed. Not ported: works in flight (`fh1_dk_trabajos_en_vuelo`), FSR 1, dynamic resolution,
+  the DL-1.2 auto-index hooks, the screen-area cuts. The later-tile skip is 0.2.0's own (`gpu_skip_later_tiles` 3).
+- Codegen with 0.2.0's config (208 s), codegen_post (8 min), LTO + PGO-use build in out/nx-lto-novol (27 min),
+  exit 0 at the first try. Self-loops: the same 22 recompiled functions. The PGO profile is the old one.
+- Staged: fh1nx.nro (ELF .local/elf/fh1nx-veinte.elf) with the toml's new last section: split on, fence fix on,
+  headlight cut on, race detail 0.5 / 0.6 / 0.6 / 0.6, AI cars LOD 3 and 6 / 10 / 20, profiler window, log and stack
+  profile on, `switch_system_core = 1`. v0.2.0's NRO: out/release/v0.2.0.
+- Console test: menu by chord and from pause; a night race for the "[deko3d] headlight pools" line; the log's
+  "decoding and recording on separate threads" and "waits for the recorder"; FPS by draws against
+  .local/sessions/2026-11-13-v020 (2,000+ 18.8, 2,500+ 16.3, 3,000+ 14.4, 3,500+ 13.9).
+- 2026-11-13 19:55, for the next build (not built): the screen-area cuts (`fh1_area_pantalla_escena`, `_reflejos`,
+  `_profundidad`; default -1, the game's) back in graphics_hooks.cpp, which now equals the parked branch's file. The
+  depth pass's cut is the candidate for the 800-1,100 depth-only draws of a heavy race frame.
+
+### 2026-11-13: fh1nx-veinte2 built and staged (veinte + more in the log and the profiler window)
+- Every report (10 s): "[deko3d] frame time percentiles" (mean, p50/p90/p95/p99, share over 40/45/50/55/66.7/100 ms:
+  a stable 20 FPS is p95 <= 50 ms), "[deko3d] draws per frame by pass" (with the scene's depth-only draws),
+  "[fh1-dk] command threads" (decoder and recorder CPU a frame, mean and longest, the limiter's wait, one or two
+  threads). At start: "[fh1-dk] settings:" with 34 performance settings as read.
+- Profiler window: "GPU between frames" measured (DestinosNativos::HuecoGpuMs), the decoder's and recorder's CPU,
+  the share of frames over 50 ms in the last report.
+- Also compiled in: the screen-area cuts (default -1). Staged toml: `fh1_dk_perfil_gpu_s = 20` added.
+- veinte itself was never run on the console; this build replaces it. ELF .local/elf/fh1nx-veinte2.elf.
+
+### 2026-11-13/14: fh1nx-veinte2 on the console (logs .local/sessions/2026-11-13-veinte2, 22:16-23:00, 261 windows)
+- 44 minutes, no hang, the split ran ("decoding and recording on separate threads", 0.0 waits for the recorder, 0
+  WAIT_REG_MEM on a queued fence). Headlight cut: 75,923 passes cut, 8,369 left whole, 80 % of their pixels not
+  drawn; "scene without depth" 15-19 ms -> 5.5-6.7 ms.
+- FPS by draws (v0.2.0 in brackets): 2,000+ 20.8 (18.8), 2,500+ 18.3 (16.3), 3,000+ 16.8 (14.4), 3,500+ 15.3 (13.9).
+  p95 frame time 66 / 73 / 78 / 80 ms; frames over 50 ms 34 / 65 / 82 / 97 %. Not 20 FPS yet above 2,500 draws.
+- At 3,000+ draws: frame 59.5 ms = GPU busy 48.1 (scene 30.1, without depth 6.3, copies 5.4, clears 2.8) + idle 11.6;
+  the ring never waits for the GPU. Decoder 35-37 ms and recorder 34-38 ms of CPU a frame, each 41-45 % waiting:
+  the command threads are not the limit any more.
+- The limit is total CPU on cores 0-2: main 67 % (18 % waiting in samples), decoder 60, recorder 57, render 42,
+  XMA 17, the 82C0C8C8 workers 16, 82BAF5C8 14, LZX 8.5 = ~295 of 300 %. Core 3 (mixer 25 %) is 20-25 % idle.
+  The decoder sleeps in WAIT_REG_MEM on memory ~180 ms a second (waiting for the game's threads).
+- Main thread samples: physics (82D0-82D4, 82DB) 38 % plus simde_mm_vmsum3fp128 6.6 % (out of line, 1,996 call sites,
+  double accumulation), sub_82D145B8 5.2 %, box planes 4.2 % (118 M calls in the session).
+- Draws a frame at 3,500+: scene 2,987 of which 996 depth-only (PS "n0": 3.2 ms of GPU for 956 draws, so their cost
+  is CPU), reflection 412, without depth 303. GPU profile, heavy frames: the scene pass 26.6 ms for 2,552 draws;
+  PS n1836 2.7 ms, n715 2.3, n764 1.4, n1194 1.2, n54 (headlights) now 1.0.
+- Round 3, settings only (same NRO): fh1_area_pantalla_escena 0.7, _reflejos 0.5, _profundidad 0.5; race detail
+  0.35 / 0.45 / 0.45 / 0.45; fh1_fisica_ia_factor 3.0 (was 2.0: a third fewer physics steps, yours included).
+- Candidates after it: the XMA decoder or the LZX thread on core 3; the later tiles (6-9 ms of the decoder);
+  PacketWriteRegistersFromMem (31 % of the decoder).
+
+### 2026-11-14: "optimise the physics instead of chopping it" (the user); fh1nx-veinte3 building
+- fh1_fisica_ia_factor back to 2.0 in the staged toml (3.0 was never run).
+- Where the physics time is (veinte2, every window under 21 FPS, 6,606 samples of the main thread 8255AE10):
+  physics 36 % of the thread, flat: simde_mm_vmsum3fp128 4.3 % (112 bytes, already tight; 1,996 call sites),
+  sub_82D145B8 3.8 %, box planes sub_82D123D0 3.1 % (already a native), then 82D2F348 1.6, 82D2D730 1.5, 82D36DF8
+  1.4, 82D2D0B0 1.3, 82D42198 1.0, 82D14DD8 0.95, 82D210F8 0.8, 82D2BD90 0.8 and a tail under 0.7 each. 16 of the 19
+  hottest are already in the generator's hot lists (register locals, fixed FP mode, single precision); 6 have
+  hand natives. In sub_82D145B8, 635 of 1,003 samples are loads and stores (the context spilled around its three
+  calls to the box planes), not arithmetic.
+- So there is no single slow function left: physics is about 17 ms of main-thread work in a heavy frame, and a
+  faster step means a native for sub_82D145B8 with its box-plane calls inline (est. 2-3 ms a frame, guard-verified
+  on the console as the other six were), then the next four functions at 1.3-1.6 % each.
+- Found on the way: the main thread is busy or runnable 82 % of the time but gets 67 % of a core: about 8 ms a
+  frame waiting for a core behind the command threads (0x2C, 41-45 % idle) and the render thread (same 0x3A).
+- In veinte3: `switch_guest_priority_entries` takes a priority per entry ("8255AE10:2B"); the physics hook
+  sub_82D3A528 takes its lock and counts cars only with `fh1_fisica_censo` (it ran for every car update).
+- 2026-11-14: fh1nx-veinte3 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte3.elf. Staged toml: the round-3 cuts
+  (area 0.7 / 0.5 / 0.5, race detail 0.35 / 0.45), physics factor 2.0, `switch_guest_priority_entries =
+  "8255AE10:2B,825A6320,82FB4AF8"`. Not run yet.
+- The user asked for a full hand-written physics replacement: not deliverable as one job (2,404 functions, 1.5 MB in
+  82D00000-82D4FFFF; 12 functions are half the time, 45 are 80 %). Agreed route: the hot set in cost order, each with
+  the host harness (tools/reverb_test/fisica_test.cpp, extract.py) and the console guard, starting with sub_82D145B8.
+
+### 2026-11-14: the first new physics native, sub_82D145B8 (box contact); fh1nx-veinte4 building
+- The function (about 150 guest instructions): a body's point through the box's matrix, sub_82D123D0 onto the box's
+  planes, two four-lane tests, and only with a contact two virtual calls on the collector (its vtable +4 and +8).
+  Called only indirectly. Until the calls it writes nothing but its own frame.
+- Native (fh1_fisica_nativo.h ChoqueCaja, PlanosDe): the tests without a frame, a context or a call; no contact
+  returns at once (r3 = the planes' result), a contact hands the whole call to the copy, so the collector's calls
+  are never reproduced by hand. Declines unless O and r1 are 16-byte aligned and in fixed FP mode.
+- Host test (tools/reverb_test, ProbarChoque): 300,000 cases, 54,079 contacts, sides 0/1/2/other about even, NaN
+  and infinity inputs: 0 differing against the copy (its collector calls counted). Host time 217 -> 149 ns a call.
+- Console check: on the first 512 calls and 1 in 4,096 the copy runs and 32 bytes below its frame are watched
+  (sub_82D123D0 kept native during it): touched there with "no contact" from the native turns the native off.
+  Blind spot: a collector callee that writes nothing below its r1. Log line "[fisica] box contact ...".
+- Next by cost: 82D2F348 1.6 %, 82D2D730 1.5, 82D36DF8 1.4, 82D2D0B0 1.3, 82D42198 1.0, 82D14DD8 0.95.
+- 2026-11-14: fh1nx-veinte4 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte4.elf. Not run yet (veinte3 was never run).
+
+### 2026-11-14: fh1nx-veinte4 crashed twice about 30 s in (logs .local/sessions/2026-11-14-veinte4); veinte5 building
+- rex_crash.log: pc image+0x4c27b20, `ldr x3, [x3]` in the TexturaDk hash-node allocator (`_M_allocate_node ...
+  constprop.0`), called from PrepararTextura's `texturas_[clave ^ 0x9E37...]` (fh1_dk_texturas.cpp:797) on the
+  recorder thread, right after "creating a memory block: image chunk 4". The call site passes sp+0x2d0 without
+  storing the key or its address there.
+- The same GCC 16.1 LTO + PGO miscompile as ct1 on 2026-11-05; its fix (a named key, `clave_cubo`) was on
+  `post-0.2.0-wip` and is applied now. Not the physics native, not the priority change: veinte2 and veinte3 had the
+  same source there, and this build's layout tripped it. After the build: check that the call stores the key.
+- The run used the console's own fh1nx.toml, not the staged one: fh1_fisica_ia_factor 4.0, race detail 0.5, no
+  screen-area cuts, no per-thread priority (main at 0x3A). So round 3 and the priority change are still untested.
+- 2026-11-14 00:28: fh1nx-veinte5 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte5.elf. Disassembly checked:
+  the TexturaDk lookup is a standalone `operator[](const key&)` (0x7c7fd0) and the cube's call stores its key
+  (`eor x2, x2, x3; str x2, [sp, #488]; add x1, sp, #0x1e8`) before it. Not run yet.
+
+### 2026-11-14: fh1nx-veinte5 on the console (logs .local/sessions/2026-11-14-veinte5, 00:35-00:50, 90 windows)
+- No crash (the named-key fix). The staged toml was used: area cuts logged ("screenAreaDistances mainScene 350 ->
+  245, cubeMap 70 -> 35, mirror 8 -> 4, depth 60 -> 30"), main thread at 0x2B. The log's 07:07 "Stall" lines are the
+  console waking from sleep.
+- Box contact native: 24.8 M calls, 24.7 M native, 54,608 contacts handed to the copy, 6,565 verified, 0 differences,
+  0 contacts the check could not confirm.
+- FPS by draws (veinte2 in brackets): 2,000+ 20.1 (20.8), 2,500+ 17.5 (18.3), 3,000+ 15.5 (16.8), 3,500+ 13.9 (15.3):
+  no gain. GPU busy is lower (41.1 / 45.9 / 49.8 ms against 43.5 / 48.1 / 52.0) but its idle between works grew
+  (16.2 / 18.8 / 22.1 ms against 11.4 / 11.6 / 12.1).
+- Threads in windows under 17.5 FPS (veinte2 in brackets), CPU and share of samples waiting: main 47 % CPU, 55 %
+  waiting (51, 37); render 37, 50 (36, 54); decoder 60, 35 (65, 36); recorder 61, 42 (65, 39). The priority change did
+  what it was for (main no longer queues for a core) and the frame did not get shorter: every stage of the
+  pipeline now waits a third to a half of the time while the GPU idles 19 ms a frame.
+- What they wait on: the render thread 825A6320 in the title's D3D fence wait (sub_829F04A8 -> WaitForGpuWrite, 17 %
+  of its samples) and an event wait in sub_823E91C0 (24 %); the decoder in WAIT_REG_MEM (18 %) and on an empty ring
+  (11 %); the recorder on an empty queue (36 %); main on the step gate's event (sub_82465EB8, 46 %).
+  The fence word is stored by the recorder (EVENT_WRITE_SHD, in order), so the game's render thread is released by
+  the recorder's progress: a hand-off chain render -> decoder -> recorder -> render, each hop with its wake-up
+  latency, is the suspect for the idle GPU. Not proven: veinte6 adds the numbers.
+- veinte6 (building): "[fh1-dk] the game's fence waits, a frame" (checks, blocks, ms) in the 10 s report; staged
+  toml `gpu_log_long_wait_reg_mem_ms = 2` (each long WAIT_REG_MEM with its address and compare).
+- 2026-11-14 07:32: fh1nx-veinte6 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte6.elf; the cube lookup still stores its key (str x2, [sp, #488] before the call). Not run yet.
+
+### 2026-11-14: fh1nx-veinte6 on the console (logs .local/sessions/2026-11-14-veinte6, 07:40-07:58): the hand-off found
+- Fence waits of the game's render thread, a frame: 2,000+ draws 7.7 blocks, 5.5 ms; 2,500+ 11.8, 7.3 ms; 3,000+ 15.6,
+  9.9 ms; 3,500+ 15.9, 11.1 ms (0.65-0.75 ms each).
+- 29,238 WAIT_REG_MEM of 2 ms or more in 17 minutes; 26,637 of them on memory 1FCA4002 == 4 (0 -> 4), the rest on
+  1FCA4002 == 0, 1FCA4006 and 1FCA4016.
+- Pinyon Shift's DESKTOP_RENDERER_BACKLOG.md DR-0.2 / DR-1.2 names it: 0x1FCA4000 is the GPU scratch register
+  write-back area. D3D's InsertCallback writes the CPU mask, the callback and its context to scratch registers that
+  write back, waits (WAIT_REG_MEM) for the write-backs, raises INTERRUPT and waits for the handler to clear the mask.
+  FH1 runs one per tile of its predicated tiling (callback 0x829F5948 queues the next tile's replay, which a worker
+  writes to the ring) and one for the frame-end timestamp (0x82586398). With gpu_record_thread the write-backs and
+  the interrupt are the recorder's, in order: at each callback the decoder sleeps until the recorder has recorded
+  everything before it, so the next tile's buffers (walked by the decoder, almost nothing for the recorder) and the
+  fences behind them wait too. Pinyon's static analysis: neither callback frees memory earlier draws read. On its PC
+  the change did not move the frame (recorder and GPU bound it); here the recorder waits 42 % and the GPU idles
+  16-22 ms.
+- veinte7 (building): `gpu_decode_time_callbacks` (SDK, default false; true in the staged toml): the decoder stores
+  scratch write-backs and dispatches INTERRUPT callbacks when it reaches them; the recorder's WriteRegister skips
+  those stores (an older handshake's value would land over a newer one). Fences stay the recorder's. Report line
+  "[fh1-dk] D3D callbacks at decode time". `gpu_log_long_wait_reg_mem_ms` back to 0.
+- 2026-11-14 08:23: fh1nx-veinte7 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte7.elf; the cube lookup stores its key. Not run yet.
+
+### 2026-11-14: veinte7 stalls at start (logs .local/sessions/2026-11-14-veinte7, two runs, no frame ever shown)
+- "Stall: 20.8 s since the last title frame", no "last 10 s" line, step gate swap_raises 0. rex_profile at the stall: the
+  decoder asleep in WAIT_REG_MEM (WaitUntil), the recorder idle on an empty queue, the render thread in
+  WaitForGpuWrite for the fence, main in sub_823F4B30's sleep. A deadlock: the decoder waits for a scratch write-back
+  that nobody stores.
+- Cause (mine): gpu_decode_time_callbacks stored the write-back in PacketWriteRegister (single writes) and removed it
+  from the recorder's WriteRegister, but register RUNS that cover the scratch registers
+  (PacketWriteRegistersFromMem -> RecordRegisterRun -> the recorder) never passed through the decoder's store.
+- Fix: PacketWriteRegistersFromMem sends a run over SCRATCH_REG0-7 through PacketWriteRegister one register at a time
+  when the option is on. veinte8 building. If it stalls again, the next suspect is a write-back that is not a register
+  write at all (MEM_WRITE / REG_TO_MEM) or the callback's handler waiting on the recorder.
+- 2026-11-14: fh1nx-veinte8 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte8.elf; cube lookup still stores its key. Not run yet.
+
+### 2026-11-14 veinte8 run (logs in .local/sessions/2026-11-14-veinte8)
+- No stall over 22 min; `gpu_decode_time_callbacks` works. Game fence waits per frame: 3-6 blocked, 2-6 ms (veinte5: ~16, 10 ms).
+- FPS by draws (10 s windows) 2000+/2500+/3000+/3500+: 19.2/17.8/16.9/15.8 (veinte5 20.1/17.5/15.5/13.9). Heavy window: 3463 draws, frame 68 ms, GPU 47 ms, idle 21 ms.
+- Nothing is at 100 % alone, but CPU total 335 % of 400: cores 0-2 saturated (~300 %), core 3 ~35 %. Decoder 52 %, recorder 51 %, 8255AE10 48 %, 825A6320 42 %.
+- Decoder: PacketWriteRegistersFromMem 33 %, ExecuteIndirectBuffer 19 %, Type3 12 %, Type0 7 %, RecordRegisterRun 6.5 % (guest-memory bound).
+- Next test (config only): `fh1_hilo_decodificador_nucleo = 3` staged in fh1nx.toml (decoder to core 3).
+
+### 2026-11-14 MSAA ported (fh1_msaa, off by default), written, syntax-checked, NOT built or run
+Written from docs/msaa-plan.md and renut-nx's deko3d bits (plume_deko3d.cpp: 2DMS images + the tile-size fix that
+fh1_dk_nucleo.cpp already had, `dkMultisampleStateSetLocations(&ms, nullptr, 0)` for the standard sample positions,
+which deko3d does not set by default). renut's resolve uses dkCmdBufResolveImage; here the resolves are 3D-engine copies
+with sampler2DMS shaders (average of the samples, or the one the resolve's sample select names; depth sample 0), which
+reuse Copiar3D's offsets/scale/format conversion and its barriers, so there is no scratch image.
+- `fh1_msaa` (0/2/4, kInitOnly, default 0 = nothing changes): a pass whose RB_SURFACE_INFO says 2x/4x is drawn with
+  min(game, fh1_msaa) samples. Pass keys carry the samples in bits 14-15 (colour, depth and the claves[]); targets are
+  `DkImageType_2DMS`, 720 rows (not the pitch's 1280), colour compression as fh1_dk_compresion_color.
+- `FijarMuestras(n)`: the multisample state is bound after EmpezarPase's bind, before clears of an MS target, and back
+  to 1x in Copiar3D and the output pass; forgotten at each work start (ms_actual_ = 0xFF).
+- Resolves: Copiar (colour) and CopiarProfundidad read MS targets through Copiar3D only (no shrink blit, no copy engine,
+  no lazy front buffer, no depth swap for MS); a failure is "Rechazar(33)".
+- The 4x rectangle clears (scene depth cleared with a half-pitch rect): the twin is the MS image of twice the pitch if it
+  exists, else the 1x one as before.
+- Report line "[deko3d] MSAA (fh1_msaa = N), in total: ..." and "fh1_msaa" in the settings line.
+- To test: build, `fh1_msaa = 2` in fh1nx.toml. Expect: smoother edges, ~45-75 MB more images, GPU time up. Watch for
+  the scene not cleared (smears), black/missing scene depth, "Rechazar 33" in the log, shadows/sun mask regressions.
+
+### 2026-11-14 after the veinte8 run: why 20 FPS does not come from one more fix
+- Decoder on core 3 (`fh1_hilo_decodificador_nucleo = 3`, tested by the user): video AND audio stutters. Not worth it; staged toml back to -1.
+- The cores are the limit: CPU total 335-339 % of 400, cores 0-2 at ~300 % (saturated), core 3 ~35 %. Per-frame core time in a heavy window
+  (3463 draws, 68 ms): decoder 40 ms, recorder 41, main thread 33, render thread 29, game workers ~44, XMA 9 = ~196 of ~204 ms (3 cores).
+  Everything waits for a core, so no single stage is "the" bottleneck; to hold 50 ms the same work needs ~150 ms: about 25 % less CPU.
+- Flat profiles: recorder Dibujar's samples are spread over 40 lines (none above 5 %); decoder is guest-memory bound (PacketWriteRegistersFromMem 33 %).
+  Worker 82C0C8C8: 40 % in sub_823E6F88 (a big VMX function, animation/skin?); 82E4B478: 38 % NativeDecode (LZX, streaming); 82BAF5C8: FMOD (13 % of a core on a game core).
+- The sim step gate holds the step raise ~80 % of the time (held_ms ~8000 / 10 s): the simulation is ahead of the swaps by 2 steps, so rendering paces it, not the other way round.
+- GPU in the same window: 47 ms busy (scene 30.8, scene without depth 8.6: the game's tone map with LUT is 2 draws of 1.2 ms, 1280x360 each; one 64-register pixel shader costs 1.4 ms on 61k pixels).
+- Free config options with small gain: `switch_system_core_xma = true` (XMA decoder to core 3, ~13 % of a core off cores 0-2; audio risk).
+- Biggest lever, not taken (the target is stock clocks): CPU 1020 MHz -> the official boost mode 1785 MHz (RexSwitchApmCpuBoost(1), in for the movies as fh1_video_cpu_boost).
+- Added for the next build (SDK, off by default): `switch_log_waits = true` logs every 10 s, per thread, the objects it waited on
+  ("[waits] Guest 825A6320: ... handle H (object G, type T): n waits, X ms, longest Y ms"), to see what the render and main threads wait for.
+- MSAA (fh1_msaa) is written too (see above); neither is built yet.
+- Staged fh1nx.toml: `pinyon_shift_d3d_draw = 2`, `pinyon_shift_d3d_draw_scope = 1` (DL-1.2 on the Switch for the first time; hot, back to 0 if it breaks). Expect little: its draws are only those outside tiling/predication.
+
+- 2026-11-14 19:06: fh1nx-veinte9 built (exit 0, 20 min) and staged; ELF .local/elf/fh1nx-veinte9.elf; same 22 self-branch functions, the cube lookup still stores its key (`str x2, [sp, #504]`). Adds: `fh1_msaa` + the ANTI-ALIASING row (OFF/FXAA/2X MSAA/4X MSAA, restart for MSAA), `switch_log_waits` ([waits] lines). Staged fh1nx.toml: switch_log_waits = true, fh1_msaa = 0, pinyon_shift_d3d_draw = 2 / scope 1 (test). Not run yet.
+
+### 2026-11-14 live MSAA (written after veinte9, syntax-checked, NOT built)
+- `fh1_msaa` is kHotReload: its change callback stores the value in `g_msaa_pedido`; `RenderDk::AplicarMsaaPedido()` takes it at the end of a Swap (`msaa_` changes only there, so a frame never mixes counts): the multisampled targets are destroyed (images freed after the GPU is done with the slot), the pass state and `claves_pase_previo_` reset, the multisampled copy shaders compiled on first use (`CompilarCopiasMs`). 1x targets stay (the scene's 1280-pitch 1x images are unused while MSAA is on: ~25 MB). `MuestrasDeSuperficie` is a member using `msaa_`; the multisample state is untouched until MSAA was ever on (`ms_usado_`).
+- The menu row (OFF / FXAA / 2X MSAA / 4X MSAA) no longer shows the restart note (NeedsRestart reads the lifecycle). Log line on a switch: "[deko3d] MSAA 1x -> 2x at frame N: K multisampled targets dropped".
+
+### 2026-11-14 port 65 (event waits on an address) from renut_nx_ultimate_base; port 48 skipped
+- Port 65: `address_event_core.h` copied; `threading_posix.cpp`: PosixConditionBase::Wait and InterruptWaiters virtual, PosixCondition<Event> gets Signal/Wait/InterruptWaiters on the address core (Switch only), cvar `thread_event_address_wait` (kInitOnly, default true; false = the condition variable as before); `threading_switch.cpp/.h`: RexSwitchWaitIfEqual / RexSwitchWakeAddress (svcWaitForAddress / svcSignalToAddress). Syntax-checked, not built. Base: sasrt's race had the main thread 5.6 % in the event mutex, -> 0.0 %. Here the event handshakes (render thread / decoder / recorder / game) are the wait chain; the profile shows PosixEvent::Set mutex waits at only ~0.3-0.8 %, so the gain may be small: the point is wake latency.
+- Port 48 (guest clock short read) NOT ported: FH1's clock is ShiftGlue's (pause support, try-lock path), the base's is a lock-free rewrite (ports 46/48/57) that would need merging with `guest_time_paused_`; in the veinte8 heavy-window profile UpdateGuestClock is 0.4 % of the render thread (steady_clock::now 1.4 % is other callers), so there is nothing to win.
+
+### 2026-11-14 menu: audio quality, reflection rate, cheats; D3D draw counters (written, syntax-checked, NOT built)
+- AUDIO page: `AUDIO QUALITY` 24 KHZ / 48 KHZ (`fh1_audio_mezcla_hz`, kInitOnly: the menu shows the restart note). PERFORMANCE page: `REFLECTION RATE` FULL / 1/2 / 1/4 / 1/8 (`pinyon_shift_fh1_env_map_rate`, hot: 1.0 / 0.5 / 0.25 / 0.125; the Switch default is 0.25). Both documented in app/fh1_switch.toml.
+- Cheats: Pinyon Shift's trainer was already compiled in (cheats.cpp, the hooks, the modded profile in pinyon_shift_app.cpp, CreateTrainerMenu); only the Switch menu left it out. Now a CHEATS page on the Switch (the TRAINER toggle = `pinyon_shift_cheats`, restart: plays the separate `user-modded` profile, a copy of the player's made at the first start), and the root menu's TRAINER row (credits, time scale, time of day, day length, free camera, collectibles, any car in any event, wristband) shows once cheats are on. Untested on the console; the generated code was not checked for every cheat hook (PinyonShiftAnyCarEventRestriction, ObserveSimulationDelta, ObserveSaveDecrypted are in it).
+- D3D draw counters: the app side (d3d_draw.cpp, every 600 frames) and the decoder side (d3d_draw_path.cpp, every 600 swaps) already counted; added monotonic `d3d_draw_drawn_` / `d3d_draw_skipped_` / `d3d_draw_slice_drawn_` to the SDK command processor and a 10 s line "[fh1-dk] D3D draw path (...), a frame: N draws issued from a description (P % of M draws), S slice draws, K PM4 packets skipped" (printed when pinyon_shift_d3d_draw or _slice is on).
+
+### 2026-11-14 frame dump on the Capture button (written, syntax-checked, NOT built)
+- `fh1_volcado_disparo` (kInitOnly): "captura" (default) dumps the next frame on a short press of the Switch's Capture button, "palancas" keeps L3 + R3. SDK: the applet hook counts AppletHookType_OnCaptureButtonShortPressed (`RexSwitchCaptureButtonPresses`), `RexSwitchWantCaptureButton(true)` (appletSetRequiresCaptureButtonShortPressedMessage) asked for once, the first time the dump code runs: with that message on, the system takes no screenshot for a short press. The dump is still off with gpu_record_thread (as before), so with the staged toml nothing is asked and the system's screenshots work.
+
+### 2026-11-14 review fixes (all 8; written, syntax-checked, NOT built)
+1. Capture button handed back to the system after the 8th dump (`RexSwitchWantCaptureButton(false)`).
+2. `gpu_decode_time_max_lag` (16 published batches, kRequiresRestart, 0 = off): `RecordLagGuard()` before a decode-time write-back and before an interrupt waits while the recorder is more than that behind (uses record_done_/record_sync_waiters_ as RecordSync does). The 10 s "D3D callbacks at decode time" line adds "the recorder was at most N batches behind (limit L), the decoder waited W times": if W is large the limit costs the speed-up, raise it.
+3. Host stress test `sdk-fh1nx/tests/test_address_event.cpp` (the base's, Linux futex instead of WaitOnAddress, 2000 rounds): `g++ -O2 -std=c++20 tests/test_address_event.cpp -o /tmp/t -pthread`; 4 runs of ~32 s, ALL OK (ping-pong 200k round trips, K waiters released by K Sets, manual Set+Reset, 1000 interrupts, three random mixes: 0 violations, successes <= Sets).
+4. `switch_log_waits` read at every wait (hot), not into a static.
+5. CHEATS page note: the first start copies the save and can take a while.
+6. `shortcut:` comment on the 720-row multisampled targets; Copiar logs once if a multisampled resolve asks for a row past it.
+7. `SoltarGemelos1x()`: at the end of the Swap after a multisampled target was made, its single-sample twin (same base, format, pitch) is freed (~25 MB for the scene's) unless a resolve without a copy holds its image.
+8. `switch_log_waits_threads` ("Guest 8255AE10,Guest 825A6320,GPU"): only those threads log their waits.
+
+- 2026-11-14 21:01: fh1nx-veinte10 built (exit 0, 19 min) and staged; ELF .local/elf/fh1nx-veinte10.elf; same 22 self-branch functions, the cube lookup stores its key (`str x2, [sp, #504]`). Adds over veinte9: live MSAA (menu row, no restart), port 65 (event waits on an address), audio quality + reflection rate rows, CHEATS page, Capture-button frame dump, D3D draw counters, the review fixes (recorder-lag guard `gpu_decode_time_max_lag`, wait log limited to the render/main/GPU threads, 1x twin freeing). Staged fh1nx.toml carries the matching keys (switch_log_waits, thread_event_address_wait, pinyon_shift_d3d_draw 2 / scope 1, gpu_decode_time_max_lag 16). Not run yet.
+
+### 2026-11-14 black lines under the AI cars: the new dumps (logs/captures, copied to .local/dumps/lines-2026-11-14)
+- Six dumps (2605, 3022, 3087, 3585, 4841, 5054): only 3087 shows the lines (front buffer frame_3087.bin): thick dark wedges from the white Dodge Durango (a car new in that frame, 67-72 m away) to the bottom left, more from the blue car and the player's. Their darkness is the normal shadow's (luma 15-30). They are already in the HDR scene resolve (1C4E1000), so a scene pass draws them, not post-processing.
+- PC replay of the same dump (out/pc, Intel Vulkan): NO lines: the game's data for the frame is right; the console's live rendering differs (as with 17020 in November).
+- Checked in the dump, all sane and identical in kind to the clean frames: the 30 DropShadow draws (c0-c19: camera c15 (-806,73,-3348), corners c4-c13 10-70 m from it; indices 0-9 only, vmin 0/1; mesh at 1372AEAC 200 bytes, positions 0), the skid-mark quads (9844 indices into a 9000-vertex pool, no quad longer than 3 m, the same pool in 3022), the shadow cascades (no streaks), the occlusion boxes. So not those inputs.
+- Hypothesis written (needs a build): the UBO blocks the GPU holds drift from the register file for some draws (dirty marks / by-difference push). `fh1_dk_verificar_constantes` (default on): before each draw the first 32 registers of the VS and PS blocks are compared with the register file the draw reads; a difference is pushed and counted: "stale shader constants repaired" lines (first 24, with VS/PS hashes) and a report line. If the lines go away and the count is not 0, that was it; if the count stays 0 and the lines remain, the constants are excluded.
+- No-build test for the user: `fh1_dk_saltar_vs = "05334518A789E132,B0CD06EAA9E53F77"` (the DropShadow vertex shaders; skipped draws are logged once): lines gone = DropShadow draws; lines stay = another pass.
+- tools/fh1_dropshadow_draws.py prints the DropShadow draws of a dump (constants, vertex fetch, indices).
+
+- 2026-11-14 23:35: fh1nx-veinte11 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte11.elf. Adds fh1_dk_verificar_constantes (on): "stale shader constants repaired" lines and a report line. The staged toml has the commented fh1_dk_saltar_vs DropShadow test. Not run yet.
+
+### 2026-11-15 veinte11 session (logs .local/sessions/2026-11-15-veinte11, 23:37-23:40, gpu_record_thread=false, D3D draw mode 2): constants check found nothing
+- No "stale shader constants repaired" line and no report line: the dirty-mark / by-difference constant pushes did not drift (in that run); that hypothesis is out. The log has no "skipped (fh1_dk_saltar_vs)" line either: the DropShadow skip test was not active in that session (or the user's earlier run's log is gone). The DropShadow VS hashes are right: Cars/DropShadow's containers are 05334518A789E132 (33 dwords, the 30-index draws), B0CD06EAA9E53F77 (72 dwords, the 12-index draws) and 75682B888915B284 (27 dwords, a plain position VS, unused in 3087).
+- The depth resolve (9DAC5000) differs between 3087 (lines) and 3022 (clean) in long wedges from the cars (.local/dumps/lines-2026-11-14/depth_diff_3087_vs_3022.png): the black things WRITE DEPTH, so they are opaque geometry (stretched triangles of the cars: the shadow mask 1CE2D000 differs only at the new Durango and a few dots, so they are not shadows). Wedges radiating from each car toward the camera = vertices with w near 0 or far outside, like a bad instance/bone matrix.
+- Why the replays are clean: the dump holds only the pages the CPU mirror read; memory a vertex shader reads itself through the memory window (SSBO 15, vfetchMemory: slots 89/90/94/95 with 32,000 bytes ...) is NOT in the dump, so a replay (PC or console) reads zeros there. The skid-mark pool and the DropShadow inputs in the dump are fine.
+- Written (syntax rc=0, not built): the dump now records those ranges (`DestinosNativos::RangosVentana`, `RenderDk::RangosVentana`, called from the draw path when a dump is recording). A new lines dump then lets the PC replay show whether the game's window data is the cause (lines on the PC = the game's data; clean = how the console reads/copies the window).
+
+- 2026-11-15 00:09: fh1nx-veinte12 built (exit 0) and staged; ELF .local/elf/fh1nx-veinte12.elf. The frame dump records the memory-window ranges (RangosVentana). Not run yet. To take a dump: gpu_record_thread = false, Capture button while the black lines show.
+
+### 2026-11-15 frame ring and background dump writer (written, syntax-checked, NOT built)
+- Why: the black lines show for a split second and a dump froze the game for seconds (90 MB written on the GPU thread, plus
+  the resolved textures), so a dump could not be taken in time or repeated.
+- SDK `Fh1FrameDump`: builds the dump in memory (`Bytes`), `set_sink` hands it over instead of writing the file,
+  `set_light` skips the texture ranges and caps the GPU ranges at 48 MB, no front buffer.
+- App: `EscribirAparte`/`Escritor` (one writer thread, priority 0x3B, joined at ShutdownContext) writes every file of a
+  dump and of `Capturar`. A press now dumps the very next frame (it began at the swap after, one frame later before).
+- `fh1_volcado_anillo = N` (needs gpu_record_thread = false; kInitOnly): `volcado_` is always a light dump in progress;
+  each frame's dump and front buffer go to a ring (N frames, `fh1_volcado_anillo_mb` cap 96). The Capture button writes
+  the ring (`captures/anillo<K>_frame_<N>.fh1frame/.bin`, `anillo<K>_ramp.bin`) and, the first press only (and only with
+  320 MB free), a full dump of the next frame (textures, `frame_<N>.*`). Later-tile skipping is off while it runs.
+- `tools/fh1_dump_merge.py light full out`: the ring frame's geometry with the full dump's textures, for the PC replay
+  (tested on the old dumps; the merged file parses).
+- Staged toml: `fh1_volcado_anillo = 12`. Sizes of the light frames are unknown until the first run (log lines
+  "ring frame N: dump X KB, front buffer Y KB"); the first 12 are logged.
+- 2026-11-15 08:56: fh1nx-veinte13 built (exit 0, same 22 self-branch functions) and staged; ELF .local/elf/fh1nx-veinte13.elf. Frame ring + background dump writer; not run yet. Staged toml: fh1_volcado_anillo = 12, gpu_record_thread = false. Press Capture after the lines show; copy captures/ and the log to ~/Port/logs.
+
+### 2026-11-15 veinte13 crashed: std::bad_alloc in the ring (fixed in source, syntax-checked, NOT built)
+- Two runs (logs in .local/sessions/2026-11-15-veinte13) died within ~40 s of starting, no Capture press: `Fh1FrameDump::End`
+  threw std::bad_alloc building a light frame. In a race a light frame is 16-22 MB (13 MB of blocks, 3 MB packets) because
+  the static vertex/window pages are copied again every frame; the ring (96 MB cap, plus ~30 MB while building) took the
+  last of the process's memory.
+- Fix: (1) `Fh1DumpPartsSink`: the light dump hands over head/blocks/tail without building a file blob; (2) the ring keeps
+  pages, sharing a page that did not change since a kept frame (`paginas_vistas_`); the earlier measurement says only
+  0.06-0.4 MB per frame changes; (3) front buffer kept at a quarter of the pixels; (4) the ring shrinks while less than
+  200 MB is free; (5) `bad_alloc` while a dump is built turns the dumps off instead of ending the game; (6) the writer
+  writes the ring file from the shared pages (no blob) and the full dump's blob is reserved exactly (no doubling).
+- The ring logs the free memory at start, per ring frame (first 12) and with the press, to size it properly.
+- 2026-11-15 review fixes (all 5; syntax-checked, NOT built): (1) a dump that runs out of memory while recording a draw,
+  a copy or its window ranges is given up (`ApagarVolcados`), and a ring frame is not started with under 200 MB free;
+  (2) the ring's per-frame screen read is off by default (`fh1_volcado_anillo_pantalla`), and "ring cost per frame" logs
+  the dump closing and the screen read every 120 frames (veinte13 ran at ~5 FPS with the ring: 200 ms a frame);
+  (3) the page store and the file writer moved to `app/src/fh1_anillo.h`, tested on the host
+  (`tools/tests/anillo_test.cpp`: g++ -O1 -std=c++20 -I app/src tools/tests/anillo_test.cpp; ALL OK); (4) a light frame cut at
+  the 48 MB range limit says TRUNCATED in its log line; (5) `kMaxVolcados` is one constant.
+- 2026-11-15 10:06: fh1nx-veinte14 built (exit 0, same 22 self-branch functions) and staged; ELF .local/elf/fh1nx-veinte14.elf. Ring page sharing, memory guards, review fixes; not run yet. Staged toml: fh1_volcado_anillo = 12, screens off.
+- 2026-11-15 veinte14 run (.local/sessions/2026-11-15-veinte14, 8 Capture presses): the ring never recorded a frame and no full dump was made: `MemoriaLibre()` read svcGetInfo (total - used) = 3 MB at start, because libnx gives the process its whole heap up front (all of it "used"). Fixed in source (syntax-checked, NOT built): `MemoriaLibre()` = `fake_heap_end - sbrk(0)` + `mallinfo().fordblks` (what malloc can still hand out); ring minimum 96 MB (was 200); the full dump still needs 320 MB. The startup/press/ring-frame log lines show the real figure.
+
+### 2026-11-15 black lines: hypothesis = the geometry store shows an old vertex buffer (no build)
+- The user's view: the lines are 3D, so the deko3d renderer. `fh1_dk_geometria.h`'s store trusts a stable vertex range for up to
+  `fh1_dk_geometria_intervalo_max` = 4 frames without checking it and rechecks the rest by 1 line in `fh1_dk_geometria_fases` = 8
+  (documented limit: "a range the game rewrites now and then can show its previous vertices for up to this many frames").
+  An AI car's vertex buffer rewritten in place would show stretched old geometry for a few frames = the split second.
+  The 2026-10-29 note said "no defects seen"; the lines are older than that and were never checked against it.
+- Test 1 (toml only, staged): `fh1_dk_geometria_mb = 0` (store off), ring off. Lines gone = the store. Test 2 if so:
+  store on with `fh1_dk_geometria_muestreo = false` and `fh1_dk_geometria_intervalo_max = 1` (exact hash every frame):
+  gone = the shortcuts, still there = something else in the store. Lines still there with it off = not the store
+  (next suspects: the window copies' address-only dedupe `dedupe_` in Dibujar, the later-tile skip).
+- Test 1 (geometry store off) did NOT change the lines (user, 2026-11-15): the store is not the cause. Test 2 (toml only): the AI-car hacks off - `fh1_coches_ia_lod_min`/`_lod_cerca`/`_lejos`/`_muy_lejos` (forced lower detail and nearer switches for cars other than yours) and `fh1_fisica_ia_factor` (AI physics in double steps) - because the lines show under CPU cars only; store back on. If gone: put them back one at a time (LOD first).
+- Test 2 (AI car LOD/physics off) did NOT change the lines either: the user says the lines existed long before those optimizations;
+  both lines are back in the staged toml. Looked at the lines dump again: the 11 box draws (24 indices, 96 B) are identical in the
+  lines frame 3087 and the clean 3022 (they are the shadow cascades), so no signal there. In the console image a strip
+  crosses IN FRONT of the player's car body, so it is not a ground decal: it is depth-tested geometry or has no depth test.
+  Written (renderer syntax-checked, NOT built): `fh1_dk_saltar_primitiva` (+ `_indices_min/_max`, `_vs_palabras`), skip one primitive class
+  to bisect the lines by toml restarts, no capture needed. Next build = veinte15 with the ring's heap-based free-memory check.
+- 2026-11-15 18:09: fh1nx-veinte15 built (exit 0, same 22 self-branch functions) and staged; ELF .local/elf/fh1nx-veinte15.elf. Heap-based free memory for the ring, draw-class skip cvars (fh1_dk_saltar_primitiva...). Not run yet. Staged toml: ring off, skip commented.
+- 2026-11-15 veinte15 run (.local/sessions/2026-11-15-veinte15): fh1_dk_saltar_primitiva = 13 was active (31 VS skipped, all quads) and the lines STAYED: not quad lists (so not skid marks, sprites, particles). Next: 6 (triangle strips), staged.
+- 2026-11-15: skipping all strips (6) removes the whole scene, useless; the frame diff 3087 vs 3022 only shows more cars (+8 copies of car-part draws), no class. Back to capturing: staged toml has the ring on (veinte15 has the heap-based free-memory check); skip off. A captured lines frame + window data lets us bisect draw by draw on a replay.
+
+### 2026-11-15 veinte15 ring run (.local/sessions/2026-11-15-veinte15b): the ring works, the writing did not (fixed in source, syntax-checked, NOT built)
+- Ring: 1854 MB free at start (the heap-based check works), light frames 4-60 pages new per frame in menus, "closing the dump" 6-9 ms a
+  frame before the race and 25-29 ms in it (screen read off: 0). At the press: 12 frames (1751-1762), 55 MB in memory, 181 MB queued.
+- Problem 1: the full dump of the next frame ended with `out of memory (recording a draw, frame 1762) ... 815 MB free`: the dump's chunk vector
+  grew by doubling to a 64 MB buffer (a 128 MB block) on a fragmented heap; the guard turned the dumps off (no textures). Fix:
+  `EspejoCpu::CreateChunk` reserves the chunk exactly (and fails soft), `Fh1FrameDump::kChunkSize` 64 -> 16 MB.
+- Problem 2: of the 12 ring files only `anillo1_frame_1751.fh1frame` reached the card, cut at 4,993,024 of ~5.02 MB: the writer thread was at
+  priority 0x3B on the game's saturated cores and wrote ~5 MB in the 19 s before the game was closed. Fix: the writer pins itself to core 3
+  (the game leaves it nearly free) at normal priority and logs "dump files written: N MB in S s, nothing left to write" - close the game after it.
+- The file format reads back (the head, count and blocks parse up to the cut).
+- 2026-11-15 20:27: fh1nx-veinte16 built (exit 0, same 22 self-branch functions) and staged; ELF .local/elf/fh1nx-veinte16.elf. Dump writer on core 3, exact chunk reserve, 16 MB chunks, ring screens on. Not run yet. Staged toml: ring 12, screens on.
+- 2026-11-15 veinte16 first run: with fh1_volcado_anillo_pantalla = true the game was very slow and had a pink bloom around the car (the per-frame LeerImagen read-back closes the work and waits for the GPU, mid-state). Screens back off in the staged toml; no rebuild needed. The ring itself (veinte15b) did not show it.
+- 2026-11-15 veinte16 run (.local/sessions/2026-11-15-veinte16): 7 presses worked (each flushed 12 frames, ~240 MB queued), but the writer managed 52 MB in 2 min (4 KB fwrites through libnx's ~1 KB stdio buffer) and the queue grew to 1.3 GB -> out of memory at the 8th. Only anillo1_frame_968/969 complete (970 cut). PC replay of 968/969 (merged with 3087's textures, .local/dumps/ring-2026-11-15): ordinary race-start frames, NO lines. Fix (source, syntax-checked, NOT built): 1 MB setvbuf per file, and a press is ignored while >256 MB is still queued.
+- 2026-11-15 21:47: fh1nx-veinte17 built (exit 0, same 22 self-branch functions) and staged; ELF .local/elf/fh1nx-veinte17.elf. 1 MB write buffer + queue cap on top of veinte16. Not run yet. Staged toml: ring 12, screens off.
+
+### 2026-11-15 22:50 veinte17 run (.local/sessions/2026-11-15-veinte17): the capture works; the PC replay of the lines frame is clean
+- Writer: 12-15 MB/s, 8 presses, 8 ring sets (anillo1..8_, 95 frames) + the full dump frame_1570 (82 MB + 112 resolved textures), "dump files written: 1181 MB in 93.8 s", presses ignored while >256 MB queued. No out of memory.
+- Frame 1570 (the full dump after press 1; copied to .local/dumps/ring2-2026-11-15, console picture console_1570/frame_1570.png): THIN black lines from the white Durango's wheels along the road toward the horizon, and one under the player's car. PC replay of the same dump (window data included, same session textures): CLEAN (pc_1570/pc.png). So game data + packets are right; the console draws something wrong (as in the Nov 11 dumps 16122/17020).
+- Test staged (toml only): `fh1_dk_saltar_vs = "05334518A789E132,B0CD06EAA9E53F77"` = the Cars/DropShadow vertex shaders (their container hashes = the glsl file names; the skip matches `p.vs->shader->huella`). The earlier attempt of this test never ran (always commented). Ring off. Lines gone = the DropShadow draws; the fix is then in how the console feeds them (the VS reads c[4 + clamp(gl_VertexID + v[65].w)] and POSITION0 of a 10-vertex mesh).
+- 2026-11-15 23:10: DropShadow skip (both VS; 63 draws in frame 1570 use them, verified by microcode match) did NOT remove the lines. Crops of frame 1570: two long wedges from the SUV's rear wheel to an apex near the dark car ahead; a hairline from the player's bumper to the bottom edge. Next (toml): fh1_dk_saltar_primitiva = 4 (triangle lists, ~300 draws) at the starting grid, where the lines show steadily.
+- 2026-11-15 23:05: user asked to automate with the replay NRO in Ryujinx under an OOM cap. Cap works (systemd-run --user --scope MemoryHigh=4G MemoryMax=5G MemorySwapMax=0; no OOM). Ryujinx still cannot run the replay: 'the GPU does not finish: open work 3, frame 2' then InvalidMemoryRegionException (as on 2026-11-11). Plan instead: console replay of frame 1570 (has window data; the Nov 11 dump 17020 had none); if the lines reproduce there, add a batch bisect mode to the replay NRO (one launch = many skip variants, a front.bin each).
+- 2026-11-15 23:10: replay NRO batch mode written and built (tools/switch/replay: Anillo::saltos/info, main.cpp Lote); staged in .local/sd/switch/fh1-nx: fh1replay.nro + replay/{frame.fh1frame (= frame_1570), batch.txt (box 795,297,925,430 dark 0.4), flags.txt, deko3d_glsl.bin, fh1_shaders.nfsspv}. Not run yet. Docs: console-testing.md 'Batch mode'.
+
+### 2026-11-15 23:15 console replay + batch run (.local/sessions/2026-11-15-replay-batch)
+- The console replay of frame 1570 (same deko3d renderer, window data in the dump) REPRODUCES THE LINES (batch_base.png: the SUV's wedges and the hairline under the player's car). So the bug is reproducible offline and can be bisected by draw number.
+- Batch run: 76 runs; the score drifted run to run (the exposure adapts), so most ranges looked "smaller" and it ended in 24 false "found" single draws (2361-2384, all primitive 1 / 1 vertex). Real signals: skipping draws 1794-2092 left 269 dark pixels, 1196-1494 left 663 (the base 5213, the others ~3600-4000).
+- Fix (replay tool, rebuilt 23:15): the dark threshold is per run (dark x that run's box median), `keep` 0.6, the base is re-measured every 8 tests, every run's crop of the box goes to batch_crops.bin and every draw's primitive/count/shader hashes to batch_draws.txt.
+
+### 2026-11-15 23:30 second batch run (.local/sessions/2026-11-15-replay-batch2): the lines depend on state kept across runs
+- Contact sheet of the batch's crops (.local/dumps/ring2-2026-11-15/replay_batch/crops_sheet.png): run 13 (base) and 14 (draws 0-298 skipped) show the lines; from run 15 on NO run shows them, not even "base again" (nothing skipped; 3932, 3458, ... dark pixels). So skipping draws 299+ was not what removed them: something the renderer keeps across runs did.
+- Candidates: the geometry store (admits a range the 2nd time it sees it unchanged; trusts stable ranges up to 4 frames; full-hash checks for the first 20000), the async shader compile (cause 61: draws skipped until a variant is ready; 2221 rejected in run 0, 6 by run 11), per-frame resolved textures. This also explains the live "split second under CPU cars": a new car's ranges/variants are not in the store/cache for its first frames, and why the Nov 11 console replay (12 runs, then front.bin) was clean.
+- Test 1 earlier (store off in the live game) kept the lines, so if the store is involved it is the ring path (store miss) that is wrong, not the store hit. Next: flags.txt fh1_dk_geometria_mb=0 (staged): if the lines then persist in every run, the batch bisect works as designed.
+- 2026-11-15 23:55: third batch run (store off, .local/sessions/2026-11-15-replay-batch3): the lines come and go with the SAME inputs, every 3rd run (abs runs 14,20,23,...: slot 2 of kRanuras=3), also a black box once. Crops: .local/dumps/ring2-2026-11-15/replay_batch/crops_sheet3.png. Store on: lines only in the first runs (store admits ranges). Hypothesis: the upload-ring path (a miss) has a slot-dependent fault; the store hit path is immune. Replay experiments mode written+built (tools/switch/replay main.cpp Experimentos; replay/experiments.txt: base, wait (fh1_dk_esperar_cada_trabajo), nocache (fh1_dk_subida_con_cache=false), mb24, mb48, storeon). Staged; batch.txt renamed batch.txt.off.
+- 2026-11-16 00:05: experiments run 1 (.local/sessions/2026-11-15-replay-exp): every config shows the lines every 3rd run (base, wait, nocache, mb24 shifts the phase, mb48, storeon): not the upload ring, not a GPU hazard, not the cache flush. The artifact's shape varies with the run/launch (horizontal bars vs diagonal wedges): stale state. Next: experiments.txt with 24 single-flag toggles (constants by differences/dirty, vs_solo_posicion, tabla_entradas, enlace_parcial, z_temprana, aplazados, texturas_pool, ...).
+- 2026-11-16 00:40: experiments run 2 (25 single-flag toggles, .local/sessions/2026-11-16-replay-exp2): NO run showed the lines in any config (base clean), unlike run 1 (every 3rd run in 6 configs, same NRO and dump). Only fh1_nativo_ps_solo_alfa=false changed it: many thin dark bars in ~9/12 runs (probably legit vegetation shadows in the shadow pass; the toggles that are 'static const' in the draw path cannot change within a process, so only dynamic/creation-time flags had an effect). The replay's clocks line said CPU 1785 MHz this launch vs 1020 before. So the replay is only partly deterministic. Next: experiments with per-run rejection causes + whole pictures (base x4 in a row, same 4-flag default as run 1).
+- 2026-11-16 16:50: experiments run 3 (.local/sessions/2026-11-16-replay-exp3): with the first run's 4-flag default the fault shows EVERY 3rd RUN in four fresh renderers (X.X..X..X..X..X, identical), no rejection differences between runs (only cause 6, benign). The whole-picture diff of an X run vs a clean run (exp_full_0 vs _1) shows ONLY the lines: a fan of thin wedges that all converge on one point at the horizon near (790,315) (the road's vanishing point), to the SUV's wheels and under the player's car = a vertex at infinity / a far shared vertex. (The 25-flag default of run 2 suppressed it: some flag set explicitly to its default changes behavior; not chased.) Batch rebuilt: a test = worst of repeat=3 runs; box 800,430,900,560 (1365 dark px with the fault, ~30 without), keep=0.2; staged with flags.txt store off.
+- 2026-11-16 17:05: batch run 4 (.local/sessions/2026-11-16-replay-batch4): the normal-flow base showed NO lines in 3 consecutive runs (32 dark px) so nothing was searched, while 10 of 10 fresh renderers in experiments mode show them every 3rd run. Replay tool: the batch search now runs on a fresh renderer after the experiments' warm-up (Experimentos -> Lote), skipped in the normal flow when experiments.txt exists. Staged: experiments.txt (1 exp + same 5-flag default) + batch.txt (box 800,430,900,560 repeat=3 keep=0.2).
+- 2026-11-16 17:30: batch run 5 (.local/sessions/2026-11-16-replay-batch5): exp_results base '.XXXXXXXXXXX' with counts 20 2411 29 27 2475 29 32 2420 32 30 2478 30: the fault shows every 3rd run (idx 1,4,7,10). The search could not converge: with NOTHING skipped the bars at the top of the box shrank and left the box over ~27 runs (crops sheet batch5_sheet.png), i.e. the artifact evolves with the run count. Suspects: GPU read-backs written into guest memory 3 works late (EscribirLecturas; no overlap with vertex ranges in frame 1570, checked) and the texture cache's stable-texture rechecks (intervals doubling to 32 frames; sampled; per-frame budget). Staged experiments.txt: base (30 runs), lecturas_off, huellas_sin_muestreo, huellas_sin_presupuesto, base2; batch.txt.off.
+- 2026-11-16 18:10: experiments run 4 (.local/sessions/2026-11-16-replay-exp4, 30 runs each): base and base2 CLEAN in all 30 runs; lecturas_off (fh1_nativo_leer_resueltas_texels=0): the fault in 2 of every 3 runs, steady, no fading, two line sets (~3600 / ~2400 dark px); huellas_sin_muestreo / huellas_sin_presupuesto clean. (Earlier launches showed the lines with read-backs on; the cvar shim has no side effects on set, so a hidden launch-dependent variable remains.) Staged: batch search with read-backs off (keep 0.8, repeat 3, box 800,430,900,560) on a fresh renderer after the warm-up.
+- 2026-11-16 18:40: batch run 6 (.local/sessions/2026-11-16-replay-batch6): lecturas_off was CLEAN this launch (the base run 27 dark px), so nothing was searched. Lines launches: batch1-3, exp1, exp3, batch5, exp4 renderer #2 (lecturas_off); clean: exp2, batch4, exp4 #1/#3/#4/#5, batch6 both renderers. Next: A/B/A/B/A in one launch (5-flag default vs the same + 3 explicit default-valued flags) to tell settings from launch.
+- 2026-11-16 19:00: A/B/A/B/A (.local/sessions/2026-11-16-replay-ab): all five renderers CLEAN, with and without the 3 explicit flags => the fault depends on the launch, not on those settings. New hypothesis: a shader reads past the data copied for it (upload ring / window): the bytes there are what an earlier work or the system left (differs by launch, renderer, work slot; fades once the ring is filled by identical data). Test: new cvar fh1_dk_subida_veneno (fills the slot's upload ring with a byte at each work start; Nucleo::EmpezarTrabajo; replay NRO rebuilt). Staged: plain, poison FF/7F/3F/00, plain2.
+- 2026-11-16 19:30: live test 1 staged (toml only, NRO veinte17): fh1_dk_saltar_primitiva = 4 (triangle lists), ring off, store on. Send the log (the 'skipped (fh1_dk_saltar_vs)' lines name each skipped vertex shader) and whether the black lines still show at the starting grid. Replay: the poison experiments (fh1_dk_subida_veneno FF/7F/3F/00) were clean in every run; the replay is not reliable enough to search with.
+- 2026-11-16 17:50: live test 1 (skip type 4, .local/sessions/2026-11-16-live-prim4): 20 vertex shaders skipped (both DropShadow, plus type-4 draws of 9300-10122 indices) and the lines STILL SHOW. Strips in frame 1570: 2657 draws: indices 0-12: 343, 13-40: 613, 41-150: 586, 151-600: 601, 601-2500: 421, 2501+: 93. Live test 2 staged: strips with 151..2500 indices.
+- 2026-11-16 18:05: live test 2 (strips 151-2500, .local/sessions/2026-11-16-live-strip151): 100 vertex shaders skipped, lines STILL SHOW. Live test 3 staged: strips 0-150 indices.
+- 2026-11-16 18:30: LIVE TEST 3 (strips 0-150, .local/sessions/2026-11-16-live-strip0-150): THE LINES ARE GONE (156 vertex shaders skipped). The black lines are in the strips with 0-150 indices (1542 draws in frame 1570: 0-12: 343, 13-40: 613, 41-150: 586). Test 4 staged: strips 0-40.
+- 2026-11-16 18:50: LIVE TEST 4 (strips 0-40, 97 shaders, .local/sessions/2026-11-16-live-strip0-40): lines STILL SHOW => they are in the strips with 41-150 indices (586 draws; median 81). Test 5 staged: 41-81.
+- 2026-11-16 19:10: LIVE TEST 5 (strips 41-81): lines STILL SHOW (no log sent) => in the strips with 82-150 indices (294 draws). Test 6 staged: 82-100.
+- 2026-11-16 19:30: LIVE TEST 6 (strips 82-100): lines STILL SHOW => in the strips with 101-150 indices (146 draws). Test 7 staged.
+- 2026-11-16 19:50: LIVE TEST 7 (strips 101-124): lines STILL SHOW => in the strips with 125-150 indices (68 draws: 126:4 127:2 128:3 130:2 131:3 132:12 134:2 136:2 137:10 141:2 143:8 144:4 146:7 148:3 150:4). Test 8 staged: 125-136.
+- 2026-11-16 20:10: LIVE TEST 8 (strips 125-136): lines STILL SHOW => in the strips with 137-150 indices (38 draws: 137:10 141:2 143:8 144:4 146:7 148:3 150:4). Test 9 staged: 137-143.
+- 2026-11-17 09:00: LIVE TEST 9 (strips 137-143, 11 distinct shaders logged, .local/sessions/2026-11-17-live-strip137-143): lines STILL SHOW => in the strips with 144-150 indices (18 draws: 144:4 146:7 148:3 150:4). Test 10 staged: 144-146.
+- 2026-11-17 09:20: LIVE TEST 10 (strips 144-146): lines STILL SHOW => in the strips with 148 (3 draws) or 150 (4 draws) indices, if a single group makes them (a union of groups would also look like this; the final candidate must be confirmed alone). Test 11 staged: exactly 148.
+- 2026-11-17 09:40: LIVE TEST 11 (strips = 148): lines STILL SHOW => 150 (4 draws) or a union of groups. Test 12 staged: exactly 150.
+- 2026-11-17 10:10: LIVE TEST 12 (strips = 150): lines STILL SHOW and the user suspects the tires. Every single size slice of 0-150 left the lines, but skipping all of 0-150 removed them: a UNION of groups. Small strips come from VS families 207 (374 draws), 111 (242), 186 (192), 129, 156, 36 (68: sizes 17x16 24x4 29x8 34x4 35x4 70x16 93x16), 177 (68), 234 (52), 171 (40: 17x16 22x8 70x16) - the last four in multiples of 4 (4 wheels a car?). Test 13 staged: skip by container hash the 12 shaders of those four families (fh1_dk_saltar_vs): 210A8BA9AC4D2CFE B65AF16222C1C1DA 5581265768E9AF53 2288A1A8650841C4 97EF38FEC77203F2 6E099F7CC5089164 5FDCA86C32AFD380 19C99ED5497C744C 5EB4FF7C5DACFE55 89BA5887A4501D49 E011BD2DC5C6E916 48751B2160FAFA0B.
+- 2026-11-17 10:40: LIVE TEST 13 (12 shaders of the 36/171/177/234-word families, .local/sessions/2026-11-17-live-vs12): THE LINES ARE GONE (11 of the 12 seen skipped: sizes 6-1175). They are in these shaders. Test 14 staged: only the 234-word family (7 shaders: 6E099F7C 5FDCA86C 19C99ED5 5EB4FF7C 89BA5887 E011BD2D 48751B21). Then the 36/177/171 family (210A8BA9 B65AF162 55812657 2288A1A8 97EF38FE).
+- 2026-11-17 11:00: LIVE TEST 14 (7 shaders of the 234-word family, .local/sessions/2026-11-17-live-vs234): LINES GONE => in the 234-word family (draws in frame 1570: 5FDCA86C 16, 19C99ED5 16, 6E099F7C 8, 5EB4FF7C 4, 89BA5887 4, E011BD2D 2, 48751B21 2). Test 15 staged: 5FDCA86C + 19C99ED5 + 6E099F7C.
+- 2026-11-17 11:20: LIVE TEST 15 (5FDCA86C + 19C99ED5 + 6E099F7C): LINES GONE => in these 3 shaders (5FDCA86C: 16 draws of 6 indices PS D256566E; 19C99ED5: 16 draws of 6 indices PS 8BCB3928; 6E099F7C: 8 draws of 85 indices PS 7B1E976E). Test 16 staged: 5FDCA86C + 19C99ED5.
+- 2026-11-17 11:40: LIVE TEST 16 (5FDCA86C + 19C99ED5): lines STILL SHOW => 6E099F7CC5089164 (85-index strips, 8 draws in frame 1570, PS 7B1E976EB01819D3) is needed to make the lines. Test 17 staged: 6E099F7C alone.
+
+### 2026-11-17: THE BLACK LINES ARE THE SPINNING-TIRE BLUR DRAWS (live bisect, no replay)
+- Live tests 1-17 (toml only, skip by primitive/size/shader hash): quads, triangle lists, DropShadow, strips 151-2500: lines stay; all strips 0-150: gone; no single size slice: gone only with a union -> 12 shaders of 4 VS families (36/171/177/234 words; "wheels?", the user's idea): GONE -> the 234-word family (7 shaders) GONE -> 5FDCA86C+19C99ED5+6E099F7C GONE -> 5FDCA86C+19C99ED5 stays -> **6E099F7CC5089164 alone GONE** (test 17).
+- 6E099F7C (VS) + 7B1E976EB01819D3 (PS) are in media/shaders/Cars/shaders_v16.fxobj: the VS names tireDefConstants, tireDeformation, tireRotation, wheelMorph, vsUseMorph; the PS names blurTireSampler..4, blurRimTexBlendAmounts: the blurred spinning tire (wheelspin at the start grid). In frame 1570: 8 draws, 85 indices (16-bit strips, primitive restart on, reset index 65535, 11 restarts a strip; max index 2405 plus outliers 200/291/1875/2139/2176), VS constants sane, morph off (c127.x = 0). Frame 3087 (lines too) has no 85-index draws, but has other draws of the same 234-word family.
+- Not yet known: why the renderer draws them stretched. Diagnostic written (syntax-checked, NOT built): `fh1_dk_describir_vs` logs, per draw of the listed VS (24 first, then 1/200), the index/vertex range, restart, each vertex binding (fetch slot, address, declared bytes, stride, copied bytes, first bytes, non-finite/huge floats) and the attributes and VS constants. Staged toml has it on (skip off). Needs fh1nx-veinte18.
+
+### 2026-11-17: the black lines are fixed by skipping one vertex shader; everything since "fix black lines" reverted (the user's call)
+- Fix: `fh1_dk_saltar_vs = "6E099F7CC5089164"` (staged toml, tested settings; documented, commented, in app/fh1_switch.toml). That is the spinning-tire
+  blur vertex shader (shaders_v16.fxobj: tireDefConstants, tireDeformation, tireRotation, wheelMorph; its pixel shader 7B1E976E names blurTireSampler,
+  blurRimTexBlendAmounts). Skipped, the wheels are not drawn while blurred; the black lines are gone (live test 17). Root cause of the stretched geometry NOT found.
+- Reverted to the veinte10 state (the last build before the request): the constants verifier (fh1_dk_verificar_constantes), the frame dump's window ranges
+  (RangosVentana), the frame ring and its background writer / memory guards / fh1_anillo.h (+ its host test), the draw-class skip and describe cvars,
+  fh1_dk_subida_veneno, the replay NRO's batch/experiments modes, tools/fh1_dump_merge.py, and the SDK Fh1FrameDump changes (git checkout). Checked: every
+  fh1_/gpu_/switch_ setting defined in the source exists in the veinte10 ELF; the app, renderer, SDK dump file and the replay tool compile. Pre-request work is kept
+  (MSAA, port 65, audio/reflection/cheats rows, Capture-button dump, D3D counters, review fixes, decode-time lag guard).
+- Kept: .local/dumps (frames 1570, 3087, 3022, ring frames and PC replays), .local/sessions (all logs), docs notes above, the replay staging moved to
+  .local/replay-staging-2026-11-17. The staged NRO is still fh1nx-veinte17 (it has the removed code; the toml fix works with it): a build of the reverted source is next.
+- 2026-11-17: fh1_dk_saltar_vs now DEFAULTS to "6E099F7CC5089164" in the source (fh1_dk_dibujos.cpp); the tomls document it as the default ("" disables). Needs a build (veinte18) to take effect in a new NRO.
+- 2026-11-17 22:20: fh1nx-veinte18 built (exit 0, 21 min) and staged; ELF .local/elf/fh1nx-veinte18.elf; same 22 self-branch functions, the cube-lookup pattern (str x2, [sp, #504]) occurs 4 times in veinte10 and veinte18. = the veinte10 code (everything since the black-lines request reverted) + fh1_dk_saltar_vs defaulting to 6E099F7CC5089164 (the tire-blur VS: the black lines fix). Staged toml: the skip is the built-in default (the toml line is commented). Not run yet.
+
+**Defaults: 4x MSAA and 32 kHz audio (2026-11-16, source only, not built yet).** `fh1_msaa` now defaults to 4
+(`fh1_dk_destinos.cpp`; `fh1_antialiasing` stays "off"; `fh1_release.toml` no longer sets FXAA; the staged `fh1nx.toml`
+drops its `fxaa`/`msaa = 0` lines). `fh1_audio_mezcla_hz` defaults to 32000: the `sub_82F90A00` override accepts 32000 as
+well as 24000 and the AUDIO QUALITY row has a 32 KHZ entry. Not a plain default change: Pinyon Shift's native audio output
+only plays 48 kHz and 24 kHz (a 256-frame host block is 170.67 FMOD frames at 32 kHz; its whole-block counter, ring
+alignment and shadow compare need whole ones), so at 32 kHz it declines ("rate not 48000 or 24000") and the game's own
+XAudio2 converts the rate. Cost to check on the console: FMOD's mixing is about two thirds of the 48 kHz work (24 kHz was
+half) and the native output is off; compare the frame rate against veinte18.
+- 2026-11-16 22:41: fh1nx-veinte19 built (exit 0, 21 min) and staged (.local/sd/switch/fh1-nx/fh1nx.nro + fh1nx.toml); ELF .local/elf/fh1nx-veinte19.elf; same 22 self-branches in recompiled functions as veinte18. Defaults: 4x MSAA, FMOD at 32 kHz (native audio output declines, XAudio2 converts), tire-blur VS skipped. Not run on the console yet.
+
+### 2026-11-16: veinte19 on the console, and the performance round (written, syntax-checked, not built)
+Log archived in `.local/sessions/2026-11-16-veinte19` (137 windows). Reading, decisions and what comes next:
+[performance-round-2026-11-16.md](performance-round-2026-11-16.md). In short:
+- The command thread ran as ONE thread (`gpu_record_thread = false` left in the staged toml from the black-lines hunt):
+  98 % of core 1, 76 ms of a 78 ms frame at 4,000 draws. `gpu_record_thread = true` is now a built-in default
+  (`app/fh1_switch_defaults.toml`); the staged toml no longer turns it off; `fh1_dk_perfil_gpu_s` 20 -> 60.
+- The 32 kHz default (veinte19) made the native audio output decline: 1.81 % of the audio blocks without data in 99 of
+  137 windows (0.00 % in every earlier run). `fmod_output.cpp` now plays 32 kHz natively (`ReadBlockThird`: 512 FMOD
+  frames per three host blocks, cubic interpolation); PC check against a 3 kHz sine, worst error 0.0017.
+- SDK `xthread.cpp`: a guest thread moved to the system core keeps its priority there (the mixer's 0x2D was being
+  replaced by 0x3A from `switch_guest_priority_entries`); new `switch_system_core_entries` (off) for more threads on
+  core 3, with the reasons it is not set.
+- PGO profile is from 2026-11-05: a fresh one is the next step after this build is checked.
+- 2026-11-17 06:49: instrumented NRO (FH1_PGO=generate, no LTO, 24 min, exit 0, 59 self-branches / 22 in recompiled functions) of the
+  performance round's source (split on by default, native 32 kHz, mixer priority kept) staged as fh1nx.nro (110 MB; ELF
+  .local/elf/fh1nx-pgogen-r20.elf; veinte19 moved to .local/old-builds). Play it once (heavy race, free roam, menus, intro); it writes
+  pgo/fh1_pgo_<N>.stream next to the NRO every 2 min / on HOME / at exit. Then tools/pgo_merge.sh (the old pgo/*.gcda of 2026-11-05
+  must be moved aside first) and the release build with FH1_PGO=use. Not run yet.
+- 2026-11-17 16:50: instrumented build played on the console (15 min, 90 windows, 2,093 draws average in the last window, up to 4,498;
+  5 windows under 500 draws, 34 at 1,500-1,999, 20 at 2,000-2,499, the rest heavier). Archived in
+  `.local/sessions/2026-11-17-pgogen` (logs + pgo/fh1_pgo_1.stream, 7 MB). Checked: "decoding and recording on separate threads" with 4x
+  MSAA, no hang for the 15 minutes; the profiler's `audio:` line 0 requests without data in 73 of 73 windows (167,852 blocks); the
+  mixer "Guest 82FB4AF8" runs at priority 0x2D on core 3 (mask 0x8). NOT checked: the native 32 kHz path. The log's settings line
+  says `fh1_audio_mezcla_hz=48000` and there is no "[audio] FMOD mixes at 32000 Hz" line, so FMOD mixed at 48 kHz: the value comes
+  from the console's own fh1nx.toml (the staged one has the line commented; the AUDIO QUALITY row saves into the file on the SD).
+  The merged profile has therefore no counts for `ReadBlockThird` (cold in the release build). Old pgo/*.gcda (343 files, 2026-11-05) moved
+  to `.local/pgo-old-2026-11-05`; `tools/pgo_merge.sh` merged the stream: 345 .gcda files, 1 session. Next: the release build with
+  FH1_PGO=use (veinte20) once approved; no game or app code may change before it.
+- 2026-11-17 17:07: fh1nx-veinte20 built (LTO + the fresh PGO profile merged from `.local/sessions/2026-11-17-pgogen`, exit 0, 26 min; the objects
+  of fh1nx and fh1nx_recomp were deleted first because ninja does not track the .gcda files; `out/tmp/build_veinte20.sh`), same 59 self-branches / 22 in
+  recompiled functions as veinte19. NRO 98.0 MB staged as .local/sd/switch/fh1-nx/fh1nx.nro (cmp ok; copy in .local/old-builds/fh1nx-veinte20.nro),
+  ELF .local/elf/fh1nx-veinte20.elf; the instrumented NRO moved to .local/old-builds/fh1nx-pgogen-r20.nro. Same fh1nx.toml. Not run yet.
+  To check on the console: FPS by draws against veinte19 (the table in performance-round-2026-11-16.md: 21.1 / 18.5 / 15.5 / 13.5 FPS at
+  2,000 / 2,500 / 3,000 / 3,500 draws), command-thread CPU a frame (decoder, recorder), the recording of a draw (was 8.9-9.4 us), and at
+  32 kHz (no `fh1_audio_mezcla_hz = 48000` in the toml on the SD) the profiler's `audio:` line staying at 0 requests without data.
+- 2026-11-17 17:35: storage clean-up (free space on /home 4.4 -> 15 GB), nothing deleted that cannot be rebuilt or unpacked:
+  `out/codegen_tmp` (972 MB scratch of the 11-04 codegen run, outputs live in generated/) removed. Packed with zstd, each verified
+  (`zstd -t`, tar listing compared) before its original was removed: `.local/elf/*.elf|*.nro` older than veinte17 -> `*.zst`
+  (216 -> 71 MB each; `zstd -d x.elf.zst` or `zstd -dc x.elf.zst | aarch64-none-elf-nm ...`; veinte17-20 and the pgogen ELFs stay plain);
+  `.local/dumps` -> `.local/dumps.tar.zst` (3.1 GB -> 0.69 GB; `tar -I zstd -xf`); `.local/generated-before-bulk|before-nonarg|pgo2` ->
+  `.local/generated-*.tar.zst` (~25 MB each). Not touched: the sources, pgo/, out/nx-lto-novol, out/nx-pgo-gen, out/pc*, out/release,
+  out/switch, out/host, .local/sd, .local/sessions (4.1 GB of logs), .local/shaders, .local/tools, and everything outside FH1-nx.
+
+### 2026-11-17: the ultimate-base rebase, second attempt (the user's order; nothing built yet)
+Order: new branch, rebase fully off renut_nx_ultimate_base, graft the native renderer's unique features, codegen again, machine
+copies for everything per the base's docs/hand-and-machine-optimising-guide.md, keep every base default, account for the
+custom ReXGlue fork (Pinyon Shift / FH1-nx). Done in `~/Port/fh1-nx-ultimate` (branch `fh1`, a git worktree of
+`~/Port/renut_nx_ultimate_base`, base edddb73c; nothing pushed); this repository and sdk-fh1nx are untouched, their working
+trees are snapshotted on local branches `snapshot-veinte20-2026-11-17`. Plan, decisions and phase records:
+`~/Port/fh1-nx-ultimate/docs/fh1-rebase-plan.md`. The first attempt (2026-11-12/13, scrapped: late streaming, no FPS gain, no
+collisions with CPU cars, input delay) dropped ShiftGlue's generator keys; this one ports the hook features (context, lr) and the
+share_registers frame fix into the base's generator and records every ShiftGlue key's fate. Open decision for the build go-ahead:
+the base's `BLUR_FPCR_ONE_MODE` (flush mode for all guest float code) against the fork's IEEE `ppc_fixed_fp_mode`: the first
+suspect for the missing collisions. State at this entry: audits + final codegen (579 files) done, SDK merged (host build links),
+app grafted (every FH1 source passes -fsyntax-only), post-codegen and the Switch SDK build running; the machine-copy list is next.
+- 2026-11-17 22:20: `ultimate1` built (exit 0) in ~/Port/fh1-nx-ultimate (branch fh1): the base + FH1's game layer, the fork's SDK merged, all
+  six thousand machine copies in place, `BLUR_FPCR_ONE_MODE` OFF (the user's order), no LTO/PGO. Staged as `.local/sd/switch/fh1-nx/fh1nx.nro`
+  (103.6 MB; the veinte20 NRO is `.local/old-builds/fh1nx-veinte20.nro`; this one also `fh1nx-ultimate1.nro`; ELF `.local/elf/fh1nx-ultimate1.elf`),
+  the same `fh1nx.toml`. Not run yet. What to look for and the build record: ~/Port/fh1-nx-ultimate/docs/fh1-rebase-plan.md ("Build 1").
+- 2026-11-17 22:34: ultimate2 = ultimate1 + the global-lock owner diagnostic, staged with fh1nx.toml + critical_region_wait_log_ms = 3000 (previous toml: .local/old-builds/fh1nx-veinte20.toml).
+- 2026-11-17 23:14: ultimate4 staged: fixes the black screen (stray unlock in ObjectTable::LookupObject from the SDK merge); diagnostic toml still staged.
+- 2026-11-17 23:18: ultimate5 staged: the deadlock is gone (ultimate4 got to the XMediaFacade load); static facade names fixed (renut_SpeechFacade_default, renut_XMediaFacade_default).
+- 2026-11-17 23:27: ultimate6 staged: ultimate5 found the static XMedia module but then looked its entry points up in a library (merge left the base's symbol lookup); fixed in kernel_state.cpp.
+- 2026-11-18 02:37: ultimate8 staged (fixed-FP gate on: the hand natives run). ultimate7 = the user's run: no collisions with CPU cars/breakables, no speed-up (20-29 fps, CPU 400%).
+- 2026-11-18: ultimate rebase (attempt 2) parked by the user; staged NRO and toml back to veinte20.
+- 2026-11-18: SMAA ported from the ultimate base (fh1_dk_smaa.cpp, medium preset, whole frame incl. HUD) and made the default: `fh1_antialiasing = "smaa"`, `fh1_msaa = 0`; menu row OFF/FXAA/SMAA/2X/4X; the shaders compile with glslangValidator and the PC uam; per-copy GPU timing of Copiar3D (the profile's "3D engine copies" lines) in the same build. Details: docs/performance-round-2026-11-16.md.
+- 2026-11-18 03:27: veinte21 built (incremental LTO, 20 min) and staged: SMAA default (fh1_msaa 0) + per-copy GPU timing. Previous staged build: .local/old-builds/fh1nx-veinte20.nro.
+- 2026-11-18 06:17: veinte21 run archived (.local/sessions/2026-11-18-veinte21): SMAA works, +0.7-1.9 FPS over 4x MSAA by draws; copy timings in docs/performance-round-2026-11-16.md.
+- 2026-11-18: veinte22 written (SMAA depth mask + own GPU category, copies without barriers, partial submits fh1_dk_envio_parcial=500 in the staged toml, reserved GPU marks); building.
+- 2026-11-18 06:50: veinte22 built (18 min) and staged with fh1_dk_envio_parcial = 500 in fh1nx.toml. Previous: .local/old-builds/fh1nx-veinte21.nro.
+- 2026-11-18 15:50: veinte22 run archived and analysed (.local/sessions/2026-11-18-veinte22): partial submits cut GPU idle to ~1 ms but cost recorder CPU (+2.3 us/draw); machine CPU-bound at 350/400 %. See docs/performance-round-2026-11-16.md.
+- 2026-11-18 16:50: A/B of fh1_dk_envio_parcial done: 0 best; 500 and 1500 slower (kickoff cost on the recorder). Staged toml = 0. Next: per-draw CPU of decoder/recorder.
+- 2026-11-18: veinte23 written (recorder trims, decoder timing by packet class, SMAA pass timing, copy census); toml A/Bs core3a/b/c, dec2/dec0 prepared; building.
+- 2026-11-18: veinte23 part 2 written: tile-band copy merge (fh1_dk_copias_union), recorder register-run fast path; build restarted.
+- 2026-11-18 17:30: veinte23 built (17 min) and staged with the base toml (envio 0). Variants: .local/old-builds/fh1nx-veinte23-{core3a,core3b,core3c,dec2,dec0}.toml.
+- 2026-11-18 20:31: veinte23 rebuilt with the cntpct_el0 fix (23 min) and staged with the base toml.
+- 2026-11-18 21:20: veinte23b run analysed; next code (SMAA edge-only variant, copy source/dest diagnostics) written and syntax-checked, NOT built; tomls pf0/pf8k/pf16k added.
+- 2026-11-18: from the base: PGO options for the SDK libs (rexgpu-fh1 etc.) in app/CMakeLists.txt, XMA lock-free kick (SDK), forced-inline helpers + NEON setFromMask (SDK headers); also SMAA edge-only variant and copy source diagnostics written. NOT built yet (asks: instrumented PGO build).
+- 2026-11-18 21:50: instrumented PGO build (SDK libs included) built in 27 min: .local/sd/switch/fh1-nx/fh1nx-pgogen.nro; toml = veinte24-base (xma kick on).
+- 2026-11-19 07:07: fh1nx-veinte24 built (LTO + merged PGO profile from .local/sessions/2026-11-19-pgogen incl. SDK libs, exit 0, 30 min, 60 self-branches); staged as .local/sd/switch/fh1-nx/fh1nx.nro with toml = veinte24-base (xma kick on, envio 0); ELF .local/elf/fh1nx-veinte24.elf; pgogen NRO moved to old-builds. Not run yet.
+- 2026-11-19: veinte24 on the console = veinte23b within noise (see docs/performance-round-2026-11-16.md, 'veinte24 on the console'); user asked for blur-nx parity + NEON XMA. veinte25 (build started 16:51): SDK switch_system_core 3, XMA hint bitmask + fewer zero-fills; toml veinte25-base (core 3 mode). Logs archived .local/sessions/2026-11-19-veinte24-base.
+- 2026-11-19 17:10: veinte25 build STOPPED at the user's order ("do NOT build anything unless we have done ALL the optimizations to reach blur-nx's level"). Source changes made, syntax-checked, NOT built, NOT staged: SDK switch_system_core 3 (threading_switch.cpp/.h, xthread.cpp), XMA hint bitmask (xma/context.h, xma_decoder.cpp) and zero-fill trims (xma_context.cpp). Staged NRO/toml are still veinte24 + veinte24-base. Prepared: .local/old-builds/fh1nx-veinte25-base.toml (core 3 mode), out/tmp/build_veinte25.sh. Analysis: docs/performance-round-2026-11-16.md 'veinte24 on the console, and the blur-nx comparison'.
+- 2026-11-19: GPU micro-fix (copy-chain barrier elision with rects) in fh1_dk_destinos.cpp/fh1_dk_render.h, syntax-checked, not built (the build gate stands).
+- 2026-11-19 18:30: user accepted quality trade-offs. Staged fh1nx.toml = fh1nx-veinte24-cuts4.toml (draw cuts round 4) with the veinte24 NRO (no build). Test tomls vm1024/vm960 in .local/old-builds. Dynamic resolution not written (see performance-round doc). Source changes still unbuilt: core-3 mode, XMA hint, copy-chain rects.
+- 2026-11-19 19:20: dynamic resolution (blur-nx governor) written in fh1_dk_destinos.cpp/fh1_dk_render.h/fh1_dk_dibujos.cpp/fh1_dk_smaa.cpp, syntax rc 0. Tomls .local/old-builds/fh1nx-veinte25-dr{,-off,-fija75}.toml. veinte25 build NOT started: the auto-mode classifier denied it (the user's no-build gate); waiting for the user's go. Unbuilt in veinte25: core-3 mode, XMA hint+zero-fills, copy-chain barrier, DR.
+- 2026-11-19: review fixes 1-7 done (docs/performance-round-2026-11-16.md); veinte25 build started on the user's order ('fix all and add all nice to have then build').
+- 2026-11-19 17:40: fh1nx-veinte25 built (exit 0, 20 min, 60 self-branches) and staged as fh1nx.nro with toml fh1nx-veinte25-dr-fija75 (fixed 0.75, core-3 mode, cuts4). ELF .local/elf/fh1nx-veinte25.elf. Governor toml: fh1nx-veinte25-dr.toml; DR off: -dr-off.toml. Not run yet.
+- 2026-11-19 19:50: veinte25-dr log analysed (docs/performance-round-2026-11-16.md 'veinte25 on the console'): 27.6 FPS, bottleneck = the step gate (period (step+latency)/2). Added pinyon_shift_step_backpressure_lead + step diagnostics, live DR with menu row, marks 384. Tomls .local/old-builds/fh1nx-veinte26{,-lead2,-lead4,-gateoff}.toml. veinte26 build next.
+- 2026-11-19: veinte26 review fixes 1-5 done; veinte26 build started on the user's order ('fix all and with all the nice to have then build').
+- 2026-11-19 18:50: fh1nx-veinte26 built (exit 0, 18 min, 60 self-branches), staged with toml fh1nx-veinte26.toml (lead 3, DR 75 % budget 32, XMA on core 3, core-3 mode, cuts4). ELF .local/elf/fh1nx-veinte26.elf. A/B tomls: -lead2, -gateoff. Not run yet.
+- 2026-11-19: DR visual bugs fixed in source (smear = derived depth-bytes/exp-scaled images at the wrong scale; flash = small post-chain textures kept at guest size), syntax rc 0. veinte27 build NOT started: denied by the auto-mode classifier, waiting for the user's go. Script out/tmp/build_veinte27.sh not yet created (copy build_veinte26.sh with the name changed).
+- 2026-11-19: DR visual-fix review items 1-5 done in source (stretch copy on the 3D engine, cause-64 log, EscalaDelDestino + tests, shared derived-image helper); syntax rc 0, dr_test passes; veinte27 build not started (script out/tmp/build_veinte27.sh ready).
+- 2026-11-19: veinte26 log analysed; crash = deko3d abort on out of memory at image chunk 32 after MSAA 2x->4x (image heap only grew): fixed with chunk release + cap + soft failure; sampler interval cvar; step diag fix; frame histogram; tomls veinte27{,-nosample,-lag48,-prio2c}. veinte27 build NOT started (denied by the auto-mode classifier); out/tmp/build_veinte27.sh ready.
+- 2026-11-19: toml veinte27-d3d0 (DL-1.2 off A/B). veinte27 not built: the auto-mode classifier denied the build again; needs the user's explicit build order.
+- 2026-11-19: more micro work (docs: 'More micro-optimizations ... CPU-bound race'): overlay/log_waits off in tomls, fh1_hilo_decodificador_prioridad + veinte27-dec3 toml; base post-codegen passes surveyed, not run (PGO loss). veinte27 build still waiting for the user's explicit order.
+- 2026-11-19: veinte27 build started on the user's order ('go').
+- 2026-11-19 22:25: fh1nx-veinte27 built (exit 0, 20 min) and staged with fh1nx-veinte27.toml; review fixes (cap headroom for DR, warn spam, created-OK log, allocator test) go into the next build.
+- 2026-11-19 22:25: fh1nx-veinte27 built (exit 0, 20 min, 60 self-branches) and staged with fh1nx-veinte27.toml; the review fixes (cap headroom for DR, warn spam, created-OK log, allocator test) go into the next build.
+- 2026-11-19: image heap review fixes 1-6 done in source (headroom check, once-only warning, created-OK log, trozo header + test, histogram decimals, A/B table). veinte27 staged as built; these go into veinte28 (not built).
+- 2026-11-19: veinte28 build started on the user's order ('build').
+- 2026-11-19 22:48: fh1nx-veinte28 built (exit 0, 20 min, 60 self-branches) and staged with fh1nx-veinte27.toml (the base config); ELF .local/elf/fh1nx-veinte28.elf. Not run yet.
+
+## 2026-11-19 night: veinte28 log (crash 2 and the white flash), fixes in source for veinte29 (not built)
+- Crash 2: deko3d OOM abort making image chunk 24 (23 made = 736 MB; images in use 680 MB, textures 337 MB). The ceiling moves with the scene (veinte26 reached 30 chunks), so `fh1_dk_imagenes_max_mb` default is now 640 (soft failure, change waits for 96 MB of room) and the governor no longer churns the heap: 78 scale changes in 25 min recreated each 1280x1280 target 75-87 times and fragmented the free lists.
+- Governor: a step up after a step down waits 30 s (`espera_subir_s`, doubled to 240 s when a step down follows a step up within 20 s); other steps up still 4 s. Host test covers it (run_dr_test.sh passes).
+- White flash: SMAA was checked and ruled out (pass 1 writes edges + colour copy + mask depth for every pixel, LUTs are re-uploaded after recreation, descriptors are per-serie and freed behind the fence). Most likely cause: the game's exposure sees a black/odd frame at the change and overshoots (white geometry, brighter edges, then reverts). Guard: the CPU read-backs of the exposure textures (`LeerResuelta`) are frozen for 30 Swaps after each change, so the game keeps the pre-change exposure. NOT verified on the console: if the flash stays, the cause is on the GPU-side luminance chain (next step: hold the presented frame for 2 Swaps after a change, and keep the old scaled targets' content by a stretch copy).
+- Review round (same night): the exposure freeze countdown now runs at the top of GobernarResolucion (before the DR-off early return; it could stay frozen for good), logged when it ends; the back-off rule is `fh1::dr::NuevaEspera` with host asserts; the image cap is 704 MB (22 chunks, below the 23 that were made) with `fh1_nativo_texturas_mb_max` 384 in the base toml so targets keep about 300 MB.
+- White flash, concrete guard (cause still unproven): `fh1_dk_dr_mantener` (default 15 Swaps, live, 0 = off). After every scale change `Presentar` paints nothing and the screen keeps the last good picture (a front buffer still in its target is copied first), while the new targets, resolves and the game's exposure settle; the read-back freeze is at least mantener + 15 Swaps. Whatever the cause (black new targets, exposure overshoot, stale resolves), those frames are never shown. Cost: the picture stands still about 0.5 s at each change, and the governor now changes rarely (30 s+ before a step up after a step down). If the flash still shows after the hold, it lasts longer than 15 Swaps: raise `fh1_dk_dr_mantener` and read the "exposure read-backs run again" line. Found while reading: a new resolved texture (ObtenerResuelta) is not cleared at creation (it holds whatever the heap held until the resolve writes it); partial resolves would show that, but the full 1280x720 resolves overwrite it at once, so it was not changed.
+- 2026-11-19 late, the user confirms the flash is the DR only, not SMAA. Read in veinte28: no copy was refused (rejection causes only 6 = empty rectangle, as in the non-DR builds, and 4) and no image failed, so the flash is not a missing copy or a failed target. Not found by reading; a measurement is built in instead: the exposure read-backs recorded in the 30 Swaps after a change are not written to the game but their mean byte is logged next to the last value the game got ("exposure read-back ... mean byte X (the game keeps Y)"): if X is far from Y (0 or 255) the exposure input goes wild at the change (the theory); if X is close, the flash is elsewhere (GPU-side chain, the scene target itself). Also: a resolved texture of another scale is no longer parked (parked sets per visited scale were the heap growth).
+- veinte29 built 2026-11-20 (21 min, exit 0, PGO use, 60 self-branches as before) and staged in .local/sd/switch/fh1-nx (toml: textures 384 MB; copy .local/old-builds/fh1nx-veinte29.toml). Test: drive races with DR on, keep the log; read "exposure read-back ... mean byte X (the game keeps Y)" lines after each "dynamic resolution: A -> B" line, "the exposure read-backs run again", the image heap lines, and watch for the 0.5 s hold at each change.
+- veinte29 on the console (2026-11-20): the flash is gone (hold + freeze worked). New reports: the DR picture is shaky and blurry; a weird on-screen effect with AA off and DR OFF that in build 26 only showed with DR on (no log yet). Source changes for veinte30 (not built): (1) `fh1_dk_dr_nitidez` (0.6, live): the output pass sharpens a scaled source (4 neighbours of the source's own texels, clamped to their range; compiled variant 8 of the ramp shader; glslang-validated); (2) a step down needs 2 s since the last change (was 0.75 s): steps back to back with the 0.5 s hold each looked like a shake. Open: the DR-off effect. Suspects, to check in the log: images refused at the new caps (cap 704 MB, textures 384 MB: look for "the image heap is at its limit" and warning 65 / rejection causes 8, 10, 12), texture eviction at 384 MB, or the smear itself (check rejection cause 64 and the "copy between two scales" warning, which should not occur with DR off).
+- veinte30 built 2026-11-20 (21 min, exit 0, 60 self-branches) and staged in .local/sd/switch/fh1-nx; veinte29 stays in .local/old-builds. Test: DR picture sharpness/shake, and the DR-off effect (send the log).
+- veinte30 log (2026-11-20, archived .local/sessions/2026-11-20-veinte30; the user cycled the DR menu 50/70/75/85/90/OFF, then ran at 75 %): (1) CHURN, the shake: with DR on, textures that take turns at one address every frame (1CA95000: 640x360 scaled / 320x192; 1DAC5000: 1280x720 colour / depth scaled) were made and freed every frame, 6995 creations in 2 min against 10 in 20 s with DR off. Cause: veinte29 stopped parking a texture of another scale (to stop the heap growth), so those alternating pairs were never parked. Fixed: parking as before, and SoltarDestinosEscalados frees only the parked textures of scales left behind. (2) The first GPU time read after DR is switched on covered the whole time it was off (7130 ms a frame): the scale jumped to the floor. Fixed: the counters follow while off, a sample over 250 ms is dropped. (3) The exposure read-back lines show the game's input stable (63.8 kept, 63.8 seen; the 0.0 is a clear that the next resolve of the same address overwrites): the exposure theory is not what the flash was, the hold is what hid it. (4) At the 75 % floor the GPU was still 35-41 ms a frame (budget 32): the picture stays at 960x540; blur there is the resolution itself, the sharpening ran (ramp variant 8 compiled). (5) The DR-off effect is still unexplained: no warning, no refused copy, no heap limit in the log; AA was SMAA the whole run (only one "output antialiasing" line).
+- veinte31 built 2026-11-20 (18 min, exit 0) and staged in .local/sd/switch/fh1-nx; veinte30 stays in .local/old-builds. Test: DR shake (texture churn: count 'resolved texture at' lines with DR on), menu DR toggles not dropping to the floor, the DR-off effect (describe it).
+- veinte31 log, performance (user: the picture is good, the problem is the performance). Race windows at 75-81 % scale: 25 FPS at 1,600-2,500 draws, 23 at 2,500-3,000, 20 at 3,000+. A typical 2,000-draw window: frame 37.7 ms = GPU busy 31.7 (scene 14.6, scene without depth 4.9, copies 5.2, smaller 2.1, 320 1.2, SMAA 1.2, reflection 1.1, rest 1.2) + GPU idle between works 5.8; CPU decoder 18 ms and recorder 18 ms (not the limit); the game blocks 9.4 ms a frame on 20 fence waits (0.46 ms each); the governor sat at its 75 % floor with GPU 32-35 ms against a 32 ms budget, which ignores the idle gap. Source change for veinte32 (not built): `fh1::dr::PresupuestoEfectivo`: when frames miss 30 fps (frame > 34.5 ms) the GPU budget is 33 ms less the smoothed idle gap (never under 18 ms) = 27 ms here, so the governor goes below 75 % at once where the floor allows; it needs the menu floor at 50 or 70 % to have room (75 % leaves it stuck at the floor). Host test covers it. Not done: the 9.4 ms of fence waits (a game render-thread stall) and 5 full-frame copies a frame (5.2 ms): next targets.
+- 2026-11-20, going after the game's fence waits and the copies (veinte31 log). FENCES: the fence word the game polls (sub_823E91F0 and six loops; hook PinyonShiftGpuFenceWait, event-based after 20 us of spin) is written by the RECORDER (EVENT_WRITE_SHD stays the recorder's, command_processor.cpp:3274), so the 20 waits / 9.4 ms a frame are the render thread waiting for decoder + recorder to get through the stream, not for the GPU: one frame in flight, so period = game build + decode/record tail, with the GPU idle 5.8 ms meanwhile. Signalling it at decode time would be the fix and is a correctness risk (draws not yet recorded read guest memory the game may reuse); no safe change found. Profiler samples (rex_profile.log, symbolised with aarch64-none-elf-addr2line against out/nx-lto-novol/fh1nx): decoder = PacketWriteRegistersFromMem 32 % (the compare loops, guest words from another core's cache: memory-latency bound, already prefetched and vectorised) + ExecuteIndirectBuffer 27 % (packet loop); recorder = RenderDk::Dibujar 15.7 % (flat, no hot line), geometry store lookups 6 %, memcpy 5.6 %, line hashing 4.7 %, XXH3 4.4 %. No single hot spot left. COPIES: profiled frames average 43 3D-engine copies = 4 ms alone (barrier included): colour 1280x720 from the scene target 4 a frame (0.29 ms each), shadow depth 1024x1024 0.9 a frame (0.58), 520x520 1.8 (0.16), 512x512 0.9 (0.15), depth 1280x720 1 (0.29), colour 1280x720 from 1280x720 1 (0.37). A/B tomls in .local/old-builds (no build needed): fh1nx-veinte31-lag64.toml / lag0.toml (gpu_decode_time_max_lag 64 / unlimited: the recorder lagged up to 70 batches against the limit 16 and the decoder waited 56 times in 10 s) and fh1nx-veinte31-parcial1500.toml (partial submit every 1500 draws: idle 3.7 -> 2.0 ms at veinte22).
+- 2026-11-20 (the user: do whatever is best for performance and stability, reference blur-nx and renut-nx). veinte31 race windows (82 of them, 12-30 FPS): CPU total 335 % of 400; main sim 56 %, render thread 53 %, decoder 53 %, recorder 50 %, mixer 31 %, three guest worker threads 17 % each, XMA 14 %: no thread is saturated, but 8 active threads share cores 0-2 at about 85 % load, so queueing latency on the producer chain (sim -> render thread -> decoder -> recorder) is what the 9.4 ms fence waits and 5.8 ms GPU idle are made of. The render thread (825A6320) runs at priority 0x3A, below the sim (0x2B) and decoder/recorder (0x2C), a hair above the 0x3B workers. blur-nx findings checked: frames_ahead 2 = no gain (not ported); partial submits in pieces (port 164) = the same trade as fh1_dk_envio_parcial, already measured as not worth it here (docs above); fence completion waiting for memexport results (port 170, off) not relevant. Source changes for veinte32 (not built): the gap-aware DR budget (see above), DR menu choices 60 % and 65 % added and the default floor 70 % (staged toml too), since 2,000-draw scenes need about 65 % for 30 FPS. A/B tomls on the staged one (no build, one at a time or the combination): `fh1nx-veinte32-prio2c.toml` (render thread at 0x2C), `-lag48.toml` (decoder lag limit 48), `-prio2c-lag48.toml`. Removed: the partial-submit and lag-0 tomls (measured/unsafe).
+- 2026-11-20, the renut_nx_ultimate_base renderer read (github.com/ChanseyIsTheBest/renut_nx_ultimate_base; local clone ~/Port/renut_nx_ultimate_base, app/thirdparty/plume/plume_deko3d.cpp, app/src/renut_engine/gpu/). What it teaches FH1-nx: (1) deko3d makes its memory blocks with memalign in newlib's heap and ENDS THE PROCESS when one does not fit; renut's console had 577 MB free in 170,000 small pieces and no 32 MB one, so plume carves a GPU region from the heap's top for big blocks (banjo-nx, 2026-10-28) and its memory governor (port 58) looks at the heap room every 10 frames (O(1): fake_heap_end - sbrk(0), mallinfo only rarely: 7-21 ms under malloc's lock) and gives caches/targets/stacks back, stops DR steps up and steps down below 256/128 MB. FH1-nx has the same heap arrangement (sdk-fh1nx runtime_switch.cpp: the loader's ~3 GB heap, fake_heap_end), so the veinte26/28 aborts (chunk 32, chunk 24) are very likely heap exhaustion or fragmentation, not a fixed ceiling (30 chunks worked once, 23 failed once); the chunk release every 5 s under DR churn made holes small allocations then filled. (2) Port 79: keep emptied target blocks. (3) Its GPR cap, early-Z-off and tiled-cache items were measured SLOWER on the console (sasrt_gpu_gpr_cap: G-buffer pass 19.4 -> 23.7 ms): not tried here. (4) skip_inert_draws, stencil_noop, same_targets_kept, lean_barrier_skip: FH1-nx already has the first (fh1_nativo_saltar_invisibles); the others are small. Source for veinte32 (not built): `fh1_dk_trozo_vacio_trabajos` 1800 (was 150 works: chunks stay 60 s before release); a pre-check before every image chunk creation: O(1) top-of-heap room, mallinfo only when it is under chunk + 64 MB, and a SOFT failure (no abort, one log line) when top + malloc's free pieces are under chunk + 24 MB; every chunk creation logs "heap before image chunk N: X MB at the top" and each DR change line adds the top-of-heap MB, so the next crash or near miss says exhaustion vs fragmentation. If a crash comes anyway with room left: the next step is renut's region (a pre-reserved arena for the 32 MB chunks, DkMemBlockMaker.storage).
+- veinte32 built 2026-11-20 (20 min, exit 0) and staged with the performance toml (fh1nx-veinte32-prio2c-lag48: render thread 0x2C + decoder lag 48; the plain base is .local/old-builds/fh1nx-veinte32-base.toml). If the picture flickers or geometry goes missing: lag back to 16 first (base toml). Read in the log: 'heap before image chunk', 'dynamic resolution: ... MB at the top of the process heap', fence waits ms, GPU idle between works, FPS by draws.
+- 2026-11-20 (veinte32 on the console + Release 0.2.0, the same event, logs `.local/sessions/2026-11-20-veinte32` and `-release-0.2.0`; comparison written into docs/performance-history.md steps 25-26). Findings: (1) the staged prio2c + lag48 toml HURT: the game's fence waits 5.3 -> 13-16 ms a frame, the recorder lagged up to 98 batches (limit 48): back to the base toml (staged now; `fh1nx-veinte32-prio2c*.toml` and `-lag48.toml` stay in .local/old-builds as the bad ideas). (2) Matched event: 0.2.0 20.4 FPS, current 22.2 (DR mostly off, SMAA against 0.2.0's FXAA = +2.7 ms GPU), 25.0 with DR on; above 3,000 draws 14.2 -> 19.9. (3) THE CRASH: run 1 stopped silently about 4 s after the menu was cycled to DR OFF and closed (10:30:36); there is no rex_crash.log (the SDK's exception handler writes it, so no CPU exception), no failed block (image heap 372 MB, 513 MB free at the top of the process heap), no deko3d error line. Run 2 did the same menu cycle and ran 12 more minutes. Not identified. The suspect that changed that session is the lag-48 toml (the game told "reached" up to 48 batches before the recorder drew: guest memory reused under the recorder), and the toml is reverted. Run 2 ended 50 s after the event's results screen (the user quit), not a crash. (4) New report: shadows drawn on top of NPC driver models in cutscenes, and headlight light and bloom drawn over objects in front of them: occlusion lost. A draw-over needs the per-pixel depth test to pass where an occluder is, so the occluder's depth is missing from the host depth target when the light/shadow pass draws (not Zcull: it is conservative). Candidates, none proven: a depth-only draw skipped or redirected (fh1_nativo_sin_ps_sin_color, fh1_nativo_saltar_invisibles), the AI car LOD cuts removing a driver's depth but not its colour, the depth clears of fh1_dk_borrar_area_util, the 4x MSAA twin redirect. Needs a frame capture of the scene (gpu_record_thread = false, L3 + R3 in the cutscene) to read the draws' depth control and order.
+- 2026-11-20, the occlusion report (shadows over NPC drivers, headlight light and bloom over objects in front): the staged toml has `fh1_area_pantalla_profundidad = 0.5` since the 2026-11-14 round 3: the depth pass's small-object distance halved (60 -> 30 in Colorado), and its own comment says "that pass feeds the shadow mask: if a small object shows a wrong shadow, set the last one to -1". A small object (a driver seen through a window, a cone, a pole) is drawn in the colour pass but missing from the depth the shadow mask is computed from, so the mask shows the shadow of what is behind it, and the light and glow passes that read that depth treat it as not there. The staged toml now has -1 (the game's own, a few more depth-only draws: 301 of 850 scene draws in the race window). To test: a cutscene with the drivers and a night drive with headlights behind a pole or cone; if it is still there, the next step is a frame capture (gpu_record_thread = false, L3 + R3) of that scene. Also noted: toml = base + this line (`.local/old-builds/fh1nx-veinte32-staged-depthfull.toml`); the prio2c/lag48 tomls are history.
+- 2026-11-20 (the user: weird on-screen artifacts are back on veinte32 with DR on, maybe from the smear fix): it is the lag-48 toml, not DR. The veinte32 logs' "rejections by cause" show cause 12 ("vertices outside memory" or an empty vertex range, fh1_dk_dibujos.cpp:1742; NOT the depth target, whose rejection is also numbered 12 in destinos.cpp) 23,314 times in run 1 and 10,506 in run 2; veinte31, veinte30 and veinte28 (lag 16) have none. In run 1 it grew from 1,501 at 10:25:05 to 20,734 at 10:26:12, in the windows where the recorder lagged 56-73 batches behind the decoder (limit 48). Reading: with the limit at 48 the game is told "reached" while the recorder still has draws to record; the guest memory those draws read (constant blocks, vertex fetch constants loaded from memory) is reused, so the recorder reads garbage: a draw is rejected (missing geometry) or drawn wrong (artifacts), and a garbage address is the best candidate for the silent crash of run 1. No relation to dynamic resolution or the smear fix. The staged toml is back at 16 and the game's default render thread priority. Rule: never stage `gpu_decode_time_max_lag` above 16 (the A/B line in veinte27-ab.md that suggests 48 is retired) and look at the cause-12 count in every log.
+- 2026-11-20, the DR artifacts (the user's three screenshots in ~/Port/logs, veinte32, DR on, "not anti-aliasing"; MSAA was 0): blocks of wrong colour (3-8 px, axis-aligned) along every edge and inside flat areas next to them: yellow squares inside the black of a chevron sign, dark and red specks on a red car's body and rear window. It is not SMAA (it is not the AA setting), not sharpening (that cannot put yellow inside black), not the flash/hold. The logs show nothing wrong (no refused copy, no heap failure; the cause-12 'vertices outside memory' rejections come in bursts of thousands at race start and are unrelated to the scale). Shape of the fault = a tiled-memory problem: only with DR on, so only when the render targets are at a size that is not a multiple of the compression tile (960x540, 1120x630, 896x504...), and `fh1_dk_compresion_color` / `_profundidad` put DkImageFlags_HwCompression on every colour and depth target and the resolved depth textures. Source (not built): no hardware compression for any image at a DR scale (escala != 1), full-size images keep it; A/B toml with both off: `.local/old-builds/fh1nx-veinte32-nocomp.toml` (test on veinte32 with DR on; if the blocks are gone, the source change is the fix, if not, they are not compression).
+- 2026-11-20, the nocomp toml did NOT clear the blocks (user): hardware compression is not the cause (the source change that drops compression at DR scales is harmless but unproven; not needed). Remaining reading: blocks of 3-8 px of a neighbouring colour only on cars and signs, only with DR on. A pixel blurred along a wrong direction by a few px takes the colour of the other side of an edge: motion blur's velocity texture (640x360, 1CA95000, a block of velocity texels) or its depth-as-bytes input at the scaled size. Tests, one per run on veinte32 with DR on: `fh1nx-veinte32-ab-noblur.toml` (fh1_motion_blur = false: the blocks gone = the motion blur path) and `fh1nx-veinte32-ab-nosharp.toml` (fh1_dk_dr_nitidez = 0); plus the menu, live: DYNAMIC RESOLUTION 75 % against 50 % against 70 % (sixteenth scales against 0.7) and the same spot with DR OFF.
+- 2026-11-20: the user's test: `fh1nx-veinte32-ab-noblur.toml` (fh1_motion_blur = false) took the blocks away: the artifacts are the motion blur's with DR on. Where inside it was not found: the velocity pass (ps_A5CFB3E6F560E782, 640x360 at the scaled size, reads the depth resolve 1DAC5000 as bytes by point sampling, object id from the stencil byte, so only cars and signs with ids get their own velocity: those are the objects with blocks) and the composite that reads it; nothing in the logs. The compression change was reverted (not the cause). Source (not built): the game's MotionBlur control is now off while dynamic resolution is on and back when it is off, live (`fh1_motion_blur_con_dr`, default true; the scenarios' original set bit and value are kept and restored; `Fh1EscalaDinamicaActiva()` in fh1_dk_destinos.cpp). It also saves the velocity and composite passes' GPU time while DR is on. To get the blur back with DR: fh1_motion_blur_con_dr = false (the blocks come back) or DR OFF. The real fix (the blur at a scaled size) is still open: next step a frame capture with DR on and the velocity pass compared with DR off.
+- 2026-11-21 (the user: blur-nx and deadpool-nx hold almost 30 fps in low-draw scenes while FH1 struggles; look at them). Read blur-nx's docs (`cpu-threads-breakdown-1118.md`, `renut-host-ideas-25-1118.md`, `final-report.md`) and its settings beside FH1's console data. Two answers, one per scene size. (1) **Low draws: it is the cap's release, not the game.** veinte31's own per-10-s lines: a 53-draw window did decoder 0.3 ms and recorder 2.6 ms of CPU a frame, the limiter waited 29.7 ms, and frames still took 35.0 ms (28.6 fps); 73 draws 3.2 ms -> 35.3 ms (28.4); 199 draws 1.4/1.7 ms -> 35.4 ms (28.3). With the work at 5-7 ms and ~29 ms of limiter wait, the 1.7-2.1 ms that separates 35.0 from 33.3 is the wait itself: `LimitarRitmo` slept the whole slot in one `sleep_for` and the thread's wake latency went on top of every frame. Blur hit the same class of fault and fixed it by pacing on the display's refresh (its `banjo_display_sync`, display_sync.cpp: "the limiter's own 33.3 ms timer slid against the display ... an image finished just after a refresh waited almost a whole refresh more"). Source (veinte34): `fh1_dk_limite_precision` (default true) aims the sleep earlier by the lateness it measures (an exponential average of how late the wake came) and holds the last stretch by yielding (`fh1_dk_limite_giro_us`, default 2000): a sleeping thread on this console was not rescheduled for about as long as it slept, so only a running one lands on the slot, and the stretching costs CPU only when the frame has that much slack (at 2,000+ draws the limiter does not wait and none of it runs). The 10 s "command threads" line now also reports "woke X ms late (longest Y)" so the next run measures it instead of estimating. (2) **2,000+ draws: two serial CPU stages, and Blur has neither.** FH1's decoder and recorder are serially dependent single threads at 15-31 and 14-28 ms a frame; Blur records Draw*UP and NewOp on its job threads and replays 1,100 draws on a 16.2 ms render thread. Inside FH1's recorder the geometry store's re-verification is 13.6 % of the thread (HuellaLinea 5.1, Consultar 4.0 + 1.7, XXH3 2.8, of the recorder's 835 leaf samples) and it re-hashes the whole store every frame. Blur's `banjo_renut_store_cards` (SDK package 34: "every guest store outside the stack marks its 4 KB page; Renut hashes a copy only when one of its pages was written since it was last proven"; it took "16 MB a frame, a quarter of the render thread") is exactly that job done for free. `sdk-fh1nx` already has the API (`g_store_cards`, `MarkStoreCards`, `MarkStoreCardsHost` in include/rex/system/xmemory.h) but nothing calls it: there is no `REX_CARD` store instrumentation in the generated code (blur's `tools/store_cards.py`; `grep -rn REX_CARD sdk-fh1nx` is empty), so the cards are never cleared and the store cannot trust them. That port is the next CPU lever (≈2.4 ms a frame of the recorder at 30 fps, more of the chain's latency); it needs the codegen step, so it is its own round, not a toml line.
+- 2026-11-21, veinte34 on the console (logs/lastest, 120 ten-second windows, SMAA, MSAA off, cap 30). **The limiter line is closed.** "woke X ms late": 0.00 average, 0.25 worst, over 165 s. Low-draw windows are now 30.0 fps with p50 33.3, p90 33.6-33.8, p95 34.0, p99 33.8 (the 6-draw and 49-draw windows; before: 28.3-28.6). A 27-draw window at 29.1 has the same p50 33.3 and one 140 ms frame: what is left there is a streaming hitch, not the limiter (the 914-draw window of the same run created 727 textures; the >100 ms bin is 1 % of its frames). FPS by draws, this run against veinte31: <400 28.43 -> 29.14, 1,200-1,999 25.51 -> 26.12, 2,000-2,999 24.22 -> 24.02, 3,000+ 20.37 -> 19.79 (the last two are different driving, so not a regression; nothing in the change touches a frame that has no slack).
+- 2026-11-21, **the heavy-scene bottleneck is the GPU, not the CPU** (this supersedes the "CPU-queue-limited" reading for >=1,800 draws). Threshold: 1,362 draws -> GPU 29.53, frame 33.5, 29.9 fps; 1,771 -> 32.91, 33.6, 29.8; 2,123 -> 34.03, 38.3, 26.1; 2,543 -> 38.82, 39.6, 25.2; 3,079 -> 43.29, 45.8, 21.8. Frame time tracks GPU time + 0.7-0.8 ms, and "the ring waited for the GPU 7.88 ms" is the CPU running two works ahead then blocking at `Nucleo::EmpezarTrabajo` (3 command slots), not overhead: 3,000 draws would need about 32.5 ms of GPU for a 33.3 ms frame, i.e. 6.3 ms off 38.8. The decoder (22.0 ms) and recorder (23.1 ms) are both under it at that size, so CPU work no longer buys frames there (the decoder's type-0 register packets are 24.91 ms of its 32.8 ms timed, 63,262 packets a frame at 0.39 us, and it still fits).
+- 2026-11-21, where those 38.8 ms go at 2,543 draws: scene 22.45, copies 4.99, scene without depth 3.53, SMAA 2.31, reflection 1.85, rest 1.48, clears 1.08, idle between works 0.97, 320 0.57, smaller 0.55. Copies are 30.9 on the 3D engine a frame (44.7 in the older report), and the four biggest are colour 1280x720 from the 1280x1280 target at 0.29 ms each = 1.16 ms; they are at the full frame size, so dynamic resolution cannot shrink them: at 0.85 (1088x612) the frame still had GPU 38.7. Free A/Bs with no build, one per run: `fh1_antialiasing = "off"` (SMAA 2.31 ms) and a lower DR floor (0.70 or 0.60; the governor sat at the floor this run). The next source lever is the copies + the "scene without depth" 3.53 ms pass, not the CPU.
+- 2026-11-21, the heavy-race question (the user: as close to 30 fps as possible at 3,000+ draws). veinte34's own numbers say the heavy race is GPU-bound and the governor was NOT allowed to lower the scale: 4,042 draws read **GPU 46.08 ms of a 54.6 ms frame** with "GPU idle between works 8.67" (= the frame's submission gap; the per-pass times sum to exactly 46.08: scene 28.40, copies 5.39, scene without depth 4.17, reflection 2.39, SMAA 2.25, rest 1.44, clears 1.04, 320 0.52, smaller 0.48). Two causes. (1) The **menu floor**: the run's scale is pinned at 0.8500 from 18:23:32 on (seven "a new lowest scale" lines between 18:23 and 18:24:10: the floor was raised in the menu to 85 %, 0.90 and back; the staged toml still says fh1_dk_dr_min 0.7). From 18:30:08 to 18:38 the governor made **no step down at all** while the GPU sat at 41-48 ms, because 0.85 was the floor. (2) A rule in `fh1::dr::Decidir`: `cpu_limita = cuadro - gpu > 8.0` refuses any step down when the frame has an 8 ms+ gap, and these windows have 8.5 ms of gap **with the GPU owning 84 % of the frame**, so even with the floor at 0.7 it would have stayed put. Fixed: `cpu_limita` also needs the GPU to be doing half the frame or less (`gpu * 2 <= cuadro`), so a 4,000-draw race steps down (Prediction at 33-8.5 = 24.5 ms picks 0.70 from 0.85) while a menu run (GPU 20 of 40 ms) still stays. Host test updated and passing (`tools/tests/dr_test.sh`). veinte35 built for it.
+- 2026-11-21, what 30 fps at 3,000+ draws needs, from Prevision (0.30 + 0.70 r^2): at 4,042 draws, GPU 46.08 at 0.85 -> 35.7 at 0.70 (frame ~44, 22.7 fps), 30.5 at 0.60 (frame ~39, 25.6), 25.0 at 0.50 (frame 33.6, 29.8). So the floor has to be 0.50-0.60 for a 4,000-draw race to touch 30, and the **fixed costs are what make a higher floor work**: copies 5.39 + SMAA 2.25 + clears 1.04 + rest 1.44 = 10.1 ms do not shrink with the scale (the four full-frame 1280x720 colour copies are 0.29 ms each and stay at full size at any DR scale). Taking those out puts 0.70 at ~25.6 ms of GPU = 30 fps. That is the next round; the copies go through `Copiar3D`'s fullscreen-triangle shader even where `dkCmdBufCopyImage` (the copy engine, as the cubemap faces and texture uploads already use) would do.
+- 2026-11-21, is the CPU over budget in heavy races? Paired every 10 s window of the veinte34 log (n=119) with its GPU budget: the GPU's busy time is **the larger of the two in 119 of 119 windows**, but by band: <1k draws GPU 11.3 / decoder 1.2 (gap 23.4: the limiter is the frame cap, not either); 1-2k GPU 32.5 / dec 14.0, GPU over 33.3 ms in 25 of 52; 2-3k GPU 37.4 / dec 21.5, GPU over in 37 of 44; **3k+ GPU 43.6 / dec 32.5 (frame 50.6, gap 7.0), the decoder alone over 33.3 ms in 7 of 15 windows and the GPU in 15 of 15**. So the CPU is not the frame limiter today, but it is at the wall, and it is what caps the payoff of dynamic resolution: at 0.70/0.50 the GPU would be 28/25 ms and the decoder's 32.5 + gap would hold the frame at ~36-38 ms (26-27 fps) no matter how low the scale goes. 30 fps at 3,000+ draws needs **both** under ~26 ms: ~15 ms off the GPU (DR + the 10.1 ms of fixed costs) and ~6 ms off the decoder. The decoder at 4,053 draws (18:38:22, 35.2 ms): type-0 register packets 19-24 ms (88,000-108,000 packets at 0.21-0.23 us), shader loads 3.6-5.1, constants 2.8-3.3, bin masks 2.0-2.4, draws 1.3-2.1, other type-3 0.9-1.8, type-1/2 0.9-1.2; the recorder mirrors it (33.5 ms), so moving work between the two threads buys nothing. The register traffic is the guest's own dirty-block flush (~14 type-0 packets a draw, ~8 registers each) read from memory D3D wrote on another core: the standing question is latency (prefetch/L2) or bandwidth, never measured. `gpu_prefetch_ib_bytes` (default 2048, range 0-16384, hot reload) is the lever; three no-build tomls made from the staged config: `.local/old-builds/fh1nx-veinte35-pf{0,8192,16384}.toml`.
+- 2026-11-21 20:25 (veinte35 on the console, the user: "shaders/lighting extremely broken, extremely bright, maybe exposure; performance a bit better but still drops to 16 fps"). The log (`logs/latest/fh1nx_001.log`, 84 ten-second windows, plain staged toml, `fh1_dk_dr_min 0.7`) says the governor fix works: **18 scale changes**, 1.0000 -> 0.9375 -> 0.8750 -> 0.8125 -> **0.7000 (896x504)**, held for minutes at a time (veinte34 never went below 0.85). It also says the low scale buys almost nothing: 3k+ windows (n=11) 20.7 fps, frame 48.4, GPU 39.4, decoder 33.0, GPU idle 9.0 against veinte34's 19.8 / 50.6 / 43.6 / 32.5 / 6.7 -- 4.2 ms of GPU and 0.9 fps for 49 % of the pixels. Per band (this run): <1k n=5 24.4 fps GPU 10.0 dec 3.8; 1-2k n=39 26.9 / 29.0 / 15.0; 2-3k n=29 24.7 / 32.7 / 21.6; 3k+ 20.7 / 39.4 / 33.0 (decoder over 33.3 ms in 5 of 11). Why so little: the scene pass is **geometry-bound, not pixel-bound**. Frame 6007 (4,096 draws, 0.70, 896x896 targets): pass 35 9.35 ms in 808 draws, pass 34 6.31 in 695, pass 14 (depth only) 2.32 in **1,219 draws**, pass 38 2.95 in 284 -- 26.34 ms of scene for 3,234 draws at 0.49 of the pixels against 28.40 ms at 0.85. `Prevision`'s `0.30 + 0.70 r^2` over-predicts the saving by roughly 3x here (that is why the governor stepped to the floor for ~1 fps).
+- 2026-11-21 20:25, the image. Nothing else changed between veinte34 and veinte35: `fh1_dk_dr.h` (19:08) is the only source file touched between the two builds, and the two runs' `[fh1-dk] settings:` lines are byte-identical apart from the timestamp and thread id, as are the warning counts (cause 34 1/1, 33 1/0, 36 1/1, 42 2/2, 58 1/1, "also scaled" 38/34, "targets dropped" 25/18) and the exposure read-backs (619/618 lines, "the game keeps 63.8" in every non-frozen case). So the picture the user calls broken is what **0.8125 and 0.70 look like**, scales that never ran before: the stretched copy compiles (no "could not compile" line), no copy was refused (no cause 32 or 64), and no bias was dropped in a copy-engine fallback (every profiled copy shows scale 1 = bias 0). The cause is inside the sub-0.85 path and is not in the log yet. Staged config now `fh1_dk_dr_min = 0.85` (the last picture verified good, and the measured cost of 0.70 is 0.9 fps): A/B tomls `.local/old-builds/fh1nx-veinte35.toml` (as run, 0.70), `-dr85.toml` (staged) and `-dr-off.toml` (DR off, full 1280x720). Test order that pins it in one run each: (1) DR OFF: picture normal = the DR path, still broken = something else entirely and the 0.85 run is the control; (2) menu DYNAMIC RESOLUTION 85 % against 70 % in the same spot.
+- 2026-11-21 21:10, sizing the draw count (asking it of the veinte35 log instead of guessing). Across its 84 ten-second windows, **decoder ms = 9.04 us x draws a frame** (+0.4 ms), and the recorder fits the same line (3k+ windows: 3,637 draws, decoder 33.0 ms, recorder 31.4 ms). So at 3,000+ the frame's critical path is *per-draw CPU in both command threads*, not pixels: 1,000 draws = ~9 ms off each thread. Depth-only draws are 821 of those 3,637 (23 %; up to 1,165 of 4,503 in the worst window) = ~15 ms of command-thread time a frame for 2.3 ms of GPU. That is why scaling the picture (DR) bought so little and why the draw count is the lever.
+- 2026-11-21 21:10, why the 1,219-draw depth pass cannot just be dropped: it is not the colour passes' depth. Its target is a different depth base at the same 1280 pitch (key base 0x000 against the scene passes' 0x400) and it feeds the shadow mask (the 320x720 pass), so skipping it loses shadows, and skipping it selectively is the 2026-11-20 report (shadows and headlight light over NPC drivers and cones). Its only lever is the screen-area distance (`fh1_area_pantalla_profundidad`, gameside track setting +1272), a *distance* cut: at 0.5 it was measured to leave 301 of 850 scene draws depth-only, i.e. the lever is low-yield even in its rejected setting, and it trades small-object shadows. So: no code cut, one cheap experiment (below).
+- 2026-11-21 21:10, the two command threads' 9 us a draw are also not a quick fix: the stack profiles put the decoder at PacketWriteRegistersFromMem 33 % (guest-memory constant copies), ExecuteIndirectBuffer 19 %, Type3 12 %, Type0 7 %, RecordRegisterRun 6.5 %, and the recorder's `Dibujar` samples spread over 40 lines with none above 5 % (its per-draw work: up to 32 texture bindings resolved from fetch constants, the vertex ranges, the geometry store lookup, the state deltas). Pinyon Shift's description path (`pinyon_shift_d3d_draw 2`) already skips PM4 for indexed draws outside tiling and predication, but it only covers **2.8-4.4 % of the draws** (82 of 2,907), so it is not the answer either. A per-draw cut is a project (constant-run reuse keyed by address with a write guard), not a blind change.
+- 2026-11-21 21:10, staged for one run: `.local/old-builds/fh1nx-veinte35-cuts.toml` (the staged toml, `fh1_dk_dr_min = 0.85`, with the depth pass at 0.75 and the reflections at 0.25). It is the only remaining geometric lever and it is mild; read the answer off the log's "[deko3d] draws per frame by pass" line (scene N of which M depth-only, reflection N) against the 84 windows written above (provisional per-frame means for the staged toml: scene 1,415, of those 417-428 depth-only, total 2,060 a frame; at 3,000+ 3,637 total). Expect ~200-300 draws (2-3 ms a thread); if it shows none, the draw count is the game's own and the next build has to be the per-draw decoder work above.
+- 2026-11-22 07:54, **veinte36 on the console: the swap fusion is a wash, and the A/B closes the decoder line for good.** Build: `out/nx-lto-novol`, LTO + PGO, md5 49f3458cd7cb1a88b4afa55fa9c96f9d (98,764,997 B, staged as `.local/old-builds/fh1nx-veinte36.nro` and on the SD; the byte-identical size to veinte35 is alignment coincidence, the md5 differs). Change: `RecordRegisterRun` no longer does its own `copy_and_swap`; the decoder's compare path swaps once into the shadow and the recorder `memcpy`s host-order words, in both the run body and the constant-run merge (`sdk-fh1nx/src/graphics/command_processor.cpp`), so two swap passes per changed sub-run became one. Run: `logs/latest/fh1nx_003.log`, 22 min, staged toml (`fh1_dk_dr_min 0.85`, `gpu_skip_later_tiles 3`, SMAA, `gpu_decode_time_max_lag 16`). Result: heavy windows are unchanged within noise. 3,576 draws: decoder 33.3 / recorder 30.5 / GPU 41.94 / frame 46.4 (21.5 fps); 3,543: 34.0 / 31.5 / 43.00 / 47.8; 3,014: 29.7 / 27.2 / 47.45 / 48.3; 4,264: 38.5 / 34.6 / 43.84 / 54.5. Against veinte35's 3,637-draw window (decoder 33.0, recorder 31.4, GPU 39.4, frame 48.4) that is **9.2 us a draw against 9.04**: no measurable saving, and the frame still tracks the GPU plus a 4-6 ms submission gap. So the second swap pass was not the cost (the runs are guest-memory-load bound, as the 0.41-0.42 us per type-0 packet says: 51,765 register packets a frame even in the light scene), and no decoder micro-optimisation can lift 3,000+ draws while the GPU owns 42-47 ms. Light scenes are fine: 1,799 draws runs a locked 30.0 fps (frame 33.3, p99 34.7, GPU 31.6) at 0.85. Next: the GPU-side draw/copy levers (`.local/old-builds/fh1nx-veinte35-cuts.toml`, depth 0.75 + reflections 0.25) and the 10.1 ms of fixed GPU cost (copies, SMAA, clears), not the CPU.
+- 2026-11-22, **the 10.1 ms of "fixed" GPU cost, measured: the copies are at the console's fill limit and the copy engine cannot beat them.** Reading the veinte36 log's copy profile (`logs/latest/fh1nx_003.log`, 07:45-07:48, DR 0.85, 30 copies on the 3D engine + 13.5 on the copy engine a frame), copies 4.72-5.63 ms break down as 4 full-frame colour resolves (source 1832917/1832900 x2/1832965 into 1832936/872417 x2/1833048: 1.91 ms together), 8 shadow depth resolves from the 1040x1040 depth target 2D0 (1024x1024 0.58, 512x512 0.15, 520x520 x2 0.31, plus 1280x720/256/208 from the scene depth 0.76: 1.75 ms), and 31 small ones at ~34 us (1.06 ms). Every one of them, and the 39.5 clears at 24 us (0.96 ms), lands on **~1.5-1.9 Gpix/s**, which is this GPU's render-target write rate: the copies are not overhead-bound, they are fill-bound. Two consequences. (1) `dkCmdBufCopyImage` would be *slower*: 4 bytes in + 4 out per texel at the console's ~11.5 GB/s is 1.44 Gpix/s, under the shader path, and the copy engine path also pays two barriers (a full one each way, against the 3D path's two fragment ones), which is why the November A/B measured a wash: 2026-11-06-segs2 (16.5 resolves on the copy engine) copies 5.49-6.02, segs4 (on the 3D engine) 5.83-6.00. The 2026-11-21 plan ("the copies go through Copiar3D's fullscreen-triangle shader even where dkCmdBufCopyImage would do") is retired. (2) The 2026-11-21 claim that "the four full-frame 1280x720 colour copies stay at full size at any DR scale" is **wrong**: the profile and the census print guest pixels, and `fh1::dr::EscalaDelDestino` scales these resolves with their target (the ones that do stay at the game's size are the small bloom/luminance resolves, which is why they take the stretching copy). So the copies *do* shrink with the scale; what does not shrink is the small-resolve family (~1.06 ms). The only lever left in this bucket is copying fewer pixels, and the one the guest asks for twice is visible in the profile: image 872417 receives the same 1280x720 resolve from image 1832900 **twice a frame**, one draw apart (copies 621/623, 0.44 + 0.43 ms).
+- 2026-11-22, source (built, see below): `fh1_nativo_omitir_resueltas_repetidas` (default true). `Copiar3D` now first asks whether the destination already holds exactly this copy: `ImagenDk::ultima_copia` keeps the source's serie and write stamp, the destination's serie and write stamp, the rectangle, the offset and the scale of the last copy into that image, and `ImagenDk::escritura` (a stamp moved by every draw into a target, every clear, and every copy into an image, done in `Dibujar`, `BorrarFilas`, `Copiar3D` and the copy-engine fallbacks of the resolve, the front buffer, the restore and the depth resolve) invalidates it when anything has written either image since. A hit emits nothing and returns true, so the caller's bookkeeping (version, read-back, band chain) is unchanged; stencil-decoding and multisampled copies are excluded (they read a second texture/sample the record does not hold). Not a pixel changes: the skipped copy would write the texels the previous one left. It is what makes the 872417 pair (and any other repeated resolve) free, and the frame line now reports "resolves skipped as repeats", so one console run says whether the pattern is real or the two copies differ by an offset. Built 2026-11-22 08:47 (exit 0, ~35 min, LTO + PGO, no warnings in the changed files), md5 85f6e516186e66a43f107fd2cd44000f (98,769,093 B), staged as `.local/old-builds/fh1nx-veinte37.nro` and on the SD; A/B with the new flag off: `.local/old-builds/fh1nx-veinte37-norep.toml`. What to read in the run: "resolves skipped as repeats" per frame (0 = the pattern is not there and the copies differ by an offset), the copies ms of the per-frame line (the 872417 pair alone is 0.43 ms, i.e. copies 4.72 -> ~4.3, frame unchanged within noise), and "3D engine copies by shape" (`color 1280x720 from 1280x1280` 4.0 -> 3.0 a frame if only that pair goes). No picture can change: the record's four stamps are the only way the skip fires, and every writer of either image (a draw into a target, a clear, a copy) moves one.
+- 2026-11-22, the fixed-cost round closed, waiting on one console run. Nothing else in the 10.1 ms is removable: the copies
+  are at ~1.8 Gpix/s (the GPU's render-target fill limit) and the copy engine is arithmetically and empirically worse, so
+  the bucket is done unless fewer pixels are copied, and clears (39.5 at 24 us) are fast-clear plus bind, not overhead. So
+  veinte37 decides the round by itself: if "resolves skipped as repeats" reads 1 a frame the pair is real and copies fall
+  about 0.43 ms (frametime unchanged within noise, the GPU is 42-47 ms in the races that matter); if it reads 0 the copies
+  bucket is closed for good and the next lever is the draw count (9.04 us of decoder a draw, 23 % of the draws depth-only)
+  or turning SMAA off, both free A/Bs with no build. The timeline version of this round (veinte34-37, the governor's floor,
+  the draw count, the fill limit) is now step 27 of docs/performance-history.md.
+- veinte33 built 2026-11-20 (21 min, exit 0) and staged in .local/sd/switch/fh1-nx (toml: base lag 16, depth-pass area cut off, no fh1_motion_blur line: the blur follows DR via fh1_motion_blur_con_dr). Test: DR on at the spots of the screenshots (cars, chevron signs): no blocks; DR OFF: the blur is back; set fh1_motion_blur_con_dr=false to see the blocks again.
+- 2026-11-21 to 2026-11-22, veinte34-veinte38 (made by another assistant; its account is in docs/performance-history.md step 27, nothing was written here): the frame cap's precise wait (`fh1_dk_limite_precision`, `fh1_dk_limite_giro_us`: sleep aimed earlier by the measured lateness, the last 2 ms yielded; low-draw scenes 28.3 -> 30.0 FPS), the governor's CPU-bound test now also needs the GPU at half the frame or less, the SDK decoder's fused register-run swap (no gain, correct), the repeat-resolve skip (`fh1_nativo_omitir_resueltas_repetidas`, per-image write stamps; ~0.43 ms), floor 0.85, an unbuilt tail (render.h / texturas.cpp edits at 17:51 after the 13:09 veinte38 build). Last NRO veinte38 (the 17:51 source is newer).
+- 2026-11-23 audit of that work and the fixes applied: (1) `BorradoDeBanda` (the immediate row clear of a resolve's clear) did not move the image's write stamp, so a repeated identical resolve after such a clear and no draw would have been skipped with stale pixels: now stamped. (2) fh1nx-veinte38.toml set `fh1_nativo_texturas_creadas_fotograma_max`, which exists nowhere in the source (the veinte38 binary cannot be rebuilt from this tree): the line is gone from the toml in old-builds; if that cap is wanted again it has to be re-implemented. (3) `dr::Prevision` was 0.30 + 0.70 r^2, over-predicting the saving about threefold on the geometry-bound races: now 0.65 + 0.35 r^2 (host test updated; the governor steps closer to the right scale at once). (4) OPEN, the picture wrong below 0.85 with fh1_motion_blur already false in every toml since veinte35: not the motion blur. A/B tomls on the staged one, one at a time on the DR floor 0.7: `fh1nx-ab-dr70.toml` (the baseline, to see the fault) and `fh1nx-ab-dr70-nosharp.toml` (the upscale sharpening off, the one DR-only thing not yet tested); also `fh1nx-veinte32-nocomp.toml` was tested (not it). The limiter's yield loop and the SDK fusion were audited and need no change. Not built: the next build carries 1 and 3.
+- 2026-11-23, "20 pixel-identical GPU and shader optimisations": 8 delivered, and why not 20. Method: renut_nx_ultimate_base's optimiser has 22 passes FH1-nx's tools lack; each was run on FH1's own GLSL (glsl_p2, the shipped package) to count the shaders it changes, with FH1's renderer read for what it writes into the shared constant block. Passes that change 0 FH1 shaders: scalecodes, plainfetch, fetchconv, onexsize, noearly, samplerk, expwin, expparts, expfmt, clipspec, nofxaa, skinonce (FH1's GLSL has no such code). Left out: vskill (2,038 VS) and clamp7e3 (2,038) change what is drawn, invariant changes position arithmetic, earlykill (666 PS) is regex code motion of the kind that broke arrsel (shaders_p3, 2026-11-11), onex/fragscale need the DR scale (variants), scale1 adds nothing after constwords (0 of 60 differ). State-level ones (blend ONE/ZERO off, early Z, invisible draws, no-PS depth draws) are already in RenderDk; in the race frame dump 2,134 draws: cull-both 0, depth NEVER 1, ALWAYS-no-write 0, stencil no-op 48. DELIVERED (all of the kind "a value replaced by the value it already has"; default 0 / unset = the old code): (1-4) `constwords` (tools/deko3d_glsl_opt.py; guard test tools/tests/constwords_test.py ties it to kRangosCompartidas/kRangosVentana): the shared block's bytes 0-511 (texture scale codes, 3D/cube flags: the `& 67108863u`, scale chains and stacked tests of ~1,300 PS), 976-1040 and 1344-1360 (v[84].xy, the tile origin) are never written, so zero; v[35].xy (the fetch data address, the add in every vertex fetch of 1,825 VS) is written 0; v[83].w is FLT_MAX every draw, now a literal. uam on 60 random PS: code -6.1 %, GPRs -4.9 %; on single shaders -5 to -17 % code, PS 278E4E2A 22 -> 15 GPRs. (5) `vsepi` (constant 932, 1,825 VS): the screen-space test's answer per draw. 4096 -> 3840 B, 31 -> 28 GPRs (VS 0E50CABC). (6) `fetchspec` (920-923, 38 VS): the bound fetches' type words: the tessellation VS E793A982 (1,110 draws, 23 ms of the profiled time, a third of the costliest) 64,000 -> 36,352-38,144 B and 40 -> 34 GPRs across formats 6-38. (7) `fetchendian` (937-939, 457 VS): the byte order of the memory fetches. (8) `fh1_dk_stencil_inerte`: a stencil test of ALWAYS with every op KEEP or a write mask 0 is drawn with stencil off, and such a draw may take early Z (909). Host: `RenderDk::Dibujar` gives 932/920-923/937-939 from the draw's own words (`fh1_dk_vs_especializar`); the specialised variant compiles in the background and the generic one draws meanwhile (no draw is skipped for it); the 10 s report has "draws with a specialised vertex shader (... on the generic one while the variant compiled)" and the stencil count. Package: glsl_p4 = glsl_p2 + the four passes (deko3d2 3,863 and wrapped_out 4 shaders, all compile with uam, 0 kept as they were), `out/switch/shaders_p4/deko3d_glsl.bin` (the recipe reproduces p2 byte for byte), DKSH cache `out/switch/dksh_p4/shadercache_dksh.bin` (10,613 of 10,613 in 145 s; 39.9 MB against p2's 41.5: -3.9 % over the whole package); both with fh1_shaders.nfsspv in .local/old-builds/shaders_p4/ (p2 stays staged). The old NRO works with the p4 package (the constants just stay default) and the new NRO with the p2 package (the constants are not declared: ignored). NOT verified on the console or in an image: the replay cannot compare images here, and arrsel broke the picture on 2026-11-11, so the first run is the test: the same race, p4 against p2, and the new report line says whether the specialised variants are used. Not built (host change in fh1_dk_dibujos.cpp / render.h / destinos.cpp; syntax rc=0; host tests pass).
+- 2026-11-23 (later), "20 more": 4 more found and done, not 20. The big one: the package's shaders declare the Xenos boolean constants as specialization constants (ids 1000-1255, default 2 = read from the shared block at run time; 1,644 PS and 9 VS declare some, id 1130 in 1,257 PS) and RenderDk never set them, so every `if (boolean)` ran as a uniform branch. uam on 50 random PS of the 775 that declare them: code 186,624 -> 130,304 B (all zeros) / 137,984 (all ones) = -26 to -30 %, GPRs 1426 -> 1299 / 1353. In the race frame dump (2,134 draws) each of the 120 pixel shaders is drawn with exactly one set of boolean words, so one variant a shader. (1,2) `fh1_dk_booleanos_constantes`: PS and VS booleans from the draw's own words (BOOL_BIT(n): word n / 32, bit n % 32) for the constants a shader declares; the variant compiles in the background and the generic one draws meanwhile (`AnadirBooleanos`, report line "pixel shader given the draw's booleans"). (3,4) `constwords` extended: v[65].xyz (tessellation kind, factor, instance base: only .w = vmin is ever assigned; 602 VS, code -11.6 % on a 41-VS sample) and v[60].xy (never assigned) are zero; test tools/tests/constwords_test.py checks both against the source. glsl_p4 / package / cache rebuilt (0 kept as they were; 10,613 of 10,613 in 122 s, 39.3 MB against p2's 41.5: -5.3 %), copies in .local/old-builds/shaders_p4/. Looked at and rejected, with the measurement: loop constants (13 shaders), known texture sizes (no code change in 40 PS), identity gamma ramp (FH1's ramp is not), output trim 901 (12 PS with more than one output), blend skip 900, ps zero-in 906 (changes what an unexported interpolant reads: not exact), scale-is-1 constant (only DR == 1, where the GPU is not the limit), the pre-bake of boolean variants from the frame dump (the shader key is the container's XXH3, not the microcode's: needs the nfsspv library; the console's cache/fh1_variants.txt does it after a run). Not built; first run: new package against p2, same race.
+- 2026-11-23, "fix all" after the whole-repo audit (nothing built): (1) a specialised vertex or pixel shader that is not there (compiling, or failed to load because the 16 MB code memory is full) now falls back to the generic one in one place (`especializada` in `RenderDk::Dibujar`), not only when it was "waiting"; the per-frame report line gained "shader code memory X of Y KB" and the core warns once at 85 %. (2) The write stamp has one function, `RenderDk::Escribio`, used at all 10 sites, and the repeat-copy record is `fh1_dk_copia.h` with a host test (`tools/tests/run_copia_test.sh`: copy, copy again is skipped, a write to either image, another region, scale, source or a swapped image is a new copy). (3) `tools/deko3d_glsl_opt.py`: fetchspec, vsepi, fetchendian and constwords are opt-in (`--passes`), so the default list is the p2 one again. (4) The DKSH cache save runs every 60 s once it holds more than 2000 variants (it serialises all of it on the render thread). (5) `EsPoligono` replaces two copies of the polygon test. (6) Staged toml cleaned: the A/B lines `fh1_motion_blur = false` and `fh1_nativo_omitir_resueltas_repetidas = false` are gone; `fh1_dk_dr_min = 0.85` stays on purpose (wrong picture below 85 % is open; code default 70 %). (7) Stray notes/transcripts are in .gitignore. (8) Disk: out/pc-fh1sdk, out/nx-pgo-gen deleted, the old ELFs packed with zstd, /home 2.9 GB -> 8.0 GB free. Still unverified on the console: the Prevision change and the p4 package; first run: same race with p4 vs p2, look for the "draws with a specialised vertex shader" line.

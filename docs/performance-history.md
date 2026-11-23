@@ -38,6 +38,9 @@ rates depend a lot on where you drive, so each one says where it was taken.
 | 22. Shader passes from banjo-nx | GPU 7-10 % less a frame; no FPS at stock (the CPU was the limit) |
 | 23. Two generator options and a fresh PGO profile | heavy scenes 16.3 -> 19.2 FPS (+18 %) |
 | 24. renut-nx's CPU passes and a new profile | heavy scenes 53.6 -> 49.2 ms a frame (-8 %); code 125 -> 86 MB |
+| 25. The command split back on, the audio on core 3, dynamic resolution (2026-11-16 to 20) | heavy races 3,000+ draws 14.2 -> 19.9-20.5 FPS; 1,500-2,000 draws 21.7 -> 26.0 FPS with dynamic resolution on |
+| 26. Release 0.2.0 against the current build, the same event | the Mustang vs Mustang event on a new save: 20.4 -> 22.2 FPS (dynamic resolution mostly off), 25.0 FPS with it on |
+| 27. The GPU found as the limit: the governor's floor, the draw count, the copies at the fill limit (2026-11-21 to 22) | low-draw scenes locked at 30.0 FPS; heavy races declared GPU-bound (the decoder line closed); the governor allowed to reach its floor for ~1 FPS (the scene pass is geometry-bound); copies measured at the console's fill limit, the copy engine retired, one duplicated resolve made free (0.43 ms a frame when it fires) |
 
 Where it stands (2026-11-05, fh1nx-renut): at stock clocks in handheld mode, scenes with 1,500-2,800 draws run about
 49 ms a frame (17-25 FPS by load), light ones 24-28 FPS. Per frame, the renderer's command thread takes 35 ms (16 us
@@ -335,12 +338,135 @@ draws 18.7 -> 19.5 FPS, 2,400-2,800 15.6 -> 17.2). With the same mix of scenes (
 frame (-8 %, about +9 % FPS). The main thread 23.8 -> 22.0 ms a frame, the render thread 19.8 -> 17.4, the command
 thread 18.6 -> 16.2 us a draw.
 
+## 25. The command split back on, the audio on core 3, dynamic resolution (2026-11-16 to 2026-11-20)
+
+What the logs showed and what was changed, in the order it happened (the reasoning is in
+[performance-round-2026-11-16.md](performance-round-2026-11-16.md) and [progress.md](progress.md)):
+
+- **The two-thread command split had been left off** in the staged toml since the black-lines hunt: with it on, heavy scenes
+  gave 20.8 / 18.3 / 16.8 / 15.3 FPS at 2,000 / 2,500 / 3,000 / 3,500 draws against 18.8 / 16.3 / 14.4 / 13.9 without it.
+  It is the built-in default again.
+- **The audio**: FMOD at 32 kHz with its own native output path (the first 32 kHz build made 1.8 % of the audio blocks
+  empty until the path existed), the mixer's priority kept on core 3, the XMA decoder on core 3 and only the kicked
+  contexts visited. Audio underruns stayed at 0.
+- **Dynamic resolution**, with blur-nx's rule (down at once when the GPU's time a frame is over the budget, up after it
+  fits again) and a menu row (OFF, 50-90 %). At the fixed 75 % scale the race average went from 24.1 to 27.6 FPS. Its
+  visual faults were each found in the logs: new render targets and resolved textures made again at every step (the
+  smear, a black flash for half a second, then a white flash of the world's geometry that could harm people with
+  photosensitive epilepsy: the last picture now stays on the screen for 15 Swaps after each step), 7,000 textures made and
+  freed in two minutes because textures that take turns at one address were no longer kept (the shake), a first GPU time
+  that covered the whole time DR had been off (the scale fell to the floor), and the image heap running out (deko3d ends
+  the process when it cannot make a block: a 704 MB cap, chunks kept 60 s, a soft failure when the heap has no room).
+- **The governor's budget** subtracts the GPU's idle gap between works (5.8 ms a frame in a 2,000-draw race window:
+  31.7 ms busy + 5.8 idle = 37.7 ms) when frames miss 30 FPS, and the menu's lowest scale goes down to 60 % (default 70 %).
+- **What was measured and left alone**: partial GPU submits (the idle gap 3.7 -> 2.0 ms but more CPU a draw: not worth
+  it), the render thread at the decoder's priority and a decoder lag limit of 48 (see step 26: both together tripled
+  the game's fence waits), and the register cap of renut-nx's GPU round (slower on its console).
+
+Race windows of the veinte31 log (dynamic resolution on, lowest scale 75 %, SMAA, 18.7 minutes of races and free roam):
+24.4 FPS on average at 2,140 draws; 24.9 FPS at 1,500-2,000 draws, 24.7 at 2,000-2,500, 22.1 above 2,500; the GPU busy
+32-39 ms a frame. The CPU was 335 % of 400 %, no thread saturated: the main thread 56 %, the render thread 53 %, the
+decoder 53 %, the recorder 50 %, the mixer 31 %, three worker threads 17 % each. The game's render thread waits on the
+recorder, not the GPU (a fence word the recorder writes), about 5 ms a frame.
+
+## 26. Release 0.2.0 against the current build: the same event (2026-11-20)
+
+Both runs from a new save, the same event: **Mustang vs Mustang**, on the console in handheld mode at stock clocks, the
+same two races back to back (the first about 3 minutes, the second about 5). Logs in `.local/sessions/2026-11-20-release-0.2.0`
+and `.local/sessions/2026-11-20-veinte32`. FPS is the average of the 10-second windows of the two races; the draw counts
+are the game's, so the two builds see slightly different content (the current one culls more).
+
+| | Release 0.2.0 | Current (fh1nx-veinte32), run 2 |
+|---|---|---|
+| Windows measured | 47 (7.8 minutes) | 48 (8.1 minutes) |
+| Average FPS (median) | 20.4 (21.5) | 22.2 (21.1) |
+| Windows under 20 FPS | 12 | 4 |
+| Lowest window | 11.9 FPS | 19.2 FPS |
+| Draws a frame (average) | 2,104 | 1,976 |
+| GPU busy a frame | 40.8 ms | 43.8 ms |
+
+By draws a frame:
+
+| Draws | 0.2.0 FPS (GPU ms) | Current FPS (GPU ms) |
+|---|---|---|
+| 1,000-1,499 | 24.1 (36.2) | 26.5 (36.2) |
+| 1,500-1,999 | 21.7 (40.9) | 21.6 (45.7) |
+| 2,000-2,499 | 21.1 (40.5) | 21.4 (43.9) |
+| 2,500-2,999 | 18.7 (40.6), one window | none |
+| 3,000+ | 14.2 (46.0) | 19.9 (46.8) |
+
+Read it with these in mind:
+
+- **The settings were not the same.** 0.2.0 ran FXAA; the current build ran SMAA (its default: 2.7 ms of GPU a frame),
+  which is why its GPU time is higher at the same draws. In the current run the first race had dynamic resolution on
+  (lowest scale 70 %) and the second had it OFF (the menu was cycled before it); with it off the two builds are level up
+  to 2,500 draws and the current one is far ahead above 3,000 (19.9 against 14.2 FPS: the CPU-bound scenes).
+- **The current run used a bad toml.** It had the render thread at the decoder's priority and a decoder lag limit of 48
+  (two A/B ideas from the log of the run before): the game's fence waits went from 5.3 ms a frame (veinte31) to 13-16 ms,
+  and the recorder lagged up to 98 batches behind the decoder against a limit of 48. That limit is also unsafe: the game was told "reached" before the recorder had read the guest memory of the draws before it, 23,314 draws were rejected for reading vertices outside memory (none at the limit 16), the picture showed artifacts and the first run ended silently. The staged toml is back to the base one; the other run
+  below shows what the build does without that handicap.
+- **With dynamic resolution on** (the first run of the same session: 7.3 minutes of a race in the same event, not
+  finished, SMAA, the same bad toml; it ended when the game stopped after the menu was cycled): 25.0 FPS on average, 28.6 at 1,000-1,499 draws, 26.0 at 1,500-1,999 (GPU 32.0 ms), 23.2 at
+  2,000-2,499 and 20.5 above 2,500. Against 0.2.0 that is +20 % at 1,500-2,000 draws and +44 % above 2,500.
+- Neither build reaches the 30 FPS goal of light scenes under 2,500 draws yet; the heavy-scene goal (20 FPS at 3,000+
+  draws) is met by the current build and was not by 0.2.0 (14.2 FPS).
+
+## 27. The GPU found as the limit: the governor's floor, the draw count, the copies at the fill limit (2026-11-21 to 2026-11-22)
+
+Four console runs (veinte34 to veinte37), and the round's value is mostly in what it closed.
+
+- **The limiter line is closed (veinte34).** The frame cap's "woke X ms late" reads 0.00 average, 0.25 worst, over 165
+  seconds. Low-draw scenes now hold 30.0 FPS with p50 33.3 and p99 33.8 (before: 28.3-28.6), and what is left in a
+  27-draw window at 29.1 is one 140 ms streaming hitch, not the limiter.
+- **The heavy scene is the GPU, not the CPU.** Threshold from veinte34: 1,362 draws -> GPU 29.53 ms, frame 33.5, 29.9
+  FPS; 1,771 -> 32.91 / 33.6 / 29.8; 2,123 -> 34.03 / 38.3 / 26.1; 2,543 -> 38.82 / 39.6 / 25.2; 3,079 -> 43.29 / 45.8 /
+  21.8. The frame tracks GPU time plus 0.7-0.8 ms, and at 4,042 draws the GPU owns 46.08 of a 54.6 ms frame while the
+  decoder (32.5 ms) fits underneath. So CPU work stopped buying frames at that size, which retires the
+  "CPU-queue-limited" reading above 1,800 draws.
+- **The governor was not allowed to step down, and it would not have helped much if it had.** It sat at 0.85 in those
+  windows for two reasons: the menu floor had been raised to 85 %, and `fh1::dr::Decidir` refused any step down when the
+  frame had an 8 ms+ CPU gap, exactly the shape of a GPU-heavy race. The rule now also requires the GPU to be doing at
+  most half the frame, so a 4,000-draw race steps down while a menu run still stays (host test updated).
+- **veinte35 measured what the floor buys, and it is almost nothing.** With the fix the scale went 1.0000 -> 0.7000 (896x504)
+  and held there, 18 changes: 3,000+ windows 20.7 FPS, GPU 39.4 ms, against veinte34's 19.8 FPS / 43.6 ms. 4.2 ms of GPU and
+  0.9 FPS for 49 % of the pixels, because **the scene pass is geometry-bound, not pixel-bound** (4,096 draws at 0.70: 26.34 ms
+  of scene against 28.40 at 0.85, with pass 14 drawing 1,219 depth-only draws for 2.32 ms). `dr::Prevision`'s `0.30 + 0.70 r²`
+  over-predicts the saving about threefold here. The run also showed the picture is wrong below 0.85 (cause not in the log),
+  so the staged floor is 0.85: the last scale verified good, at a measured cost of 0.9 FPS.
+- **The draw count is the lever, and the decoder is at the wall.** Decoder time fits `9.04 us x draws` (+0.4 ms) across 84
+  windows, and 23 % of the draws are depth-only (821 of 3,637): ~15 ms of command-thread time a frame for 2.3 ms of GPU. That
+  pass feeds the shadow mask, so it cannot simply be dropped.
+- **The decoder's last idea, measured and closed (veinte36).** The register-run path's double byte swap was fused into one
+  pass (the decoder swaps once, the recorder `memcpy`s host-order words). Result: 9.2 us a draw against 9.04, no saving. The
+  runs are guest-memory-load bound (51,765 register packets a frame at 0.41-0.42 us each), so no micro-optimisation lifts
+  3,000+ draws while the GPU owns 42-47 ms. Light scenes stayed fine: 1,799 draws locked at 30.0 FPS.
+- **The 10.1 ms of "fixed" GPU cost, measured (veinte37).** Copies 4.72-5.63 ms plus clears 0.96 and SMAA 2.25 were audited
+  copy by copy: 4 full-frame colour resolves (1.91 ms), 8 shadow depth resolves (1.75), 31 small ones at ~34 us (1.06), 39.5
+  clears at 24 us. **Every bucket lands on 1.5-1.9 Gpix/s**, this GPU's render-target write rate: the copies are fill-bound,
+  not overhead-bound. Two beliefs died with that: `dkCmdBufCopyImage` cannot beat the shader path (4 bytes in + 4 out at
+  ~11.5 GB/s is 1.44 Gpix/s, and it pays a full barrier each way, which is what the November 6th A/B measured as a wash),
+  and the 2026-11-21 claim that these resolves "stay at full size at any DR scale" is wrong, since the profile prints guest
+  pixels and `fh1::dr::EscalaDelDestino` scales them with their target. The one lever left is copying fewer pixels, and the
+  guest asks for one of them twice: image 872417 gets the same 1280x720 resolve from 1832900 twice a frame, one draw apart
+  (0.44 + 0.43 ms). `fh1_nativo_omitir_resueltas_repetidas` now skips a copy the destination already holds, keyed on
+  per-image write stamps (source and destination serie + stamp, rectangle, offset, scale), and the frame line reports
+  "resolves skipped as repeats" so one run says whether the pair is real or differs by an offset. Worth ~0.43 ms of the
+  4.72, pending the console.
+
 ## What's next
 
 By expected gain:
-- **The GPU.** At 460.8 MHz it is busy 36-42 ms a frame in heavy scenes and nearly never idle in some: its copies and
-  clears (about half its time in a replayed frame) are the next limit near 25 FPS.
-- **The command thread,** still the largest CPU thread (35 ms a frame, 16 us a draw): the renderer's work per draw and
-  the register writes.
+- **The draw count (2026-11-22).** It is now the dominant term in both costs: 9.04 us of decoder (and the same of recorder) a
+  draw, and the scene pass is geometry-bound while the GPU's fill rate has room at low scales. 23 % of the draws are
+  depth-only for 2.3 ms of GPU. The mild lever is the geometric slider (`fh1_area_pantalla_profundidad`, reflections); the
+  real one is per-draw decoder work (constant-run reuse with a write guard), which is a project.
+- **The copies and clears at the fill limit (2026-11-22).** Not implementation-limited: the only honest levers are fewer
+  pixels (the repeat-resolve skip above, and whatever else the guest duplicates) and the small-resolve family (~1.06 ms)
+  that cannot scale with DR.
+- **SMAA, 2.0-2.25 ms a frame,** ROP-bound like the copies; no cheap win found, and the only free A/B is turning it off.
 - **The Direct3D layer** replaced at its interface (much of the game's render thread and of the command thread).
-- **The page watch's memory corruption,** which blocks the SDK's shader-load cache and the list compiler's replay.
+- **The render thread's waits.** The game's D3D fence words are written by the recorder, so the render thread waits for the
+  decoder and the recorder (5-16 ms a frame) with one frame in flight, and the GPU idles 4-9 ms between works. The decoder
+  and recorder are two serially dependent threads that Blur does not have; porting the geometry store's store cards
+  (`banjo_renut_store_cards`, the SDK API is present but no `REX_CARD` instrumentation is generated) is the one CPU lever
+  left with a known size, about 2.4 ms of the recorder at 30 FPS.

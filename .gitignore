@@ -22,3 +22,11 @@ __pycache__/
 /pgo/
 # Editor helpers with machine paths.
 src/renderer/compile_flags.txt
+# Session transcripts, scratch captures and reference notes copied in from other ports (kept on disk, not part of the repo).
+/2026-11-*.txt
+/frag.spv
+/katamari-optimising-functions.md
+/nfsmw-*.md
+/renut-porting-prompt.md
+/sa2-deko3d-guide.md
+/switchwaker-debug-server.md

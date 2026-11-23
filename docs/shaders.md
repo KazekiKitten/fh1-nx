@@ -152,3 +152,20 @@ vertex shader that has bound inputs.
 booleans default to 2 (read at run time from `SharedConstants`), the alpha function and the tessellation kind to 0
 (read at run time), the output trim, blend skip and early Z to off. Specializing them is speed only, except 908,
 which picks between the size buffer (1, default) and texture queries (0).
+
+## Passes added 2026-11-23 (glsl_p4)
+
+`tools/deko3d_glsl_opt.py --passes fetchspec,vsepi,fetchendian,constwords` on glsl_p2. `constwords` folds the shared constant
+block's words the renderer never writes (bytes 0-511, 976-1040, 1344-1360), writes as 0 (v[35].xy) or writes as FLT_MAX
+(v[83].w); `tools/tests/constwords_test.py` fails if the renderer's written ranges (`kRangosCompartidas`, `kRangosVentana`)
+ever reach them. `vsepi` (932), `fetchspec` (920-923) and `fetchendian` (937-939) are renut's, given per draw by
+`RenderDk::Dibujar` from its own words (`fh1_dk_vs_especializar`). Package and cache:
+
+```sh
+python3 tools/deko3d_glsl_opt.py --in .local/shaders/deko3d2/glsl_p2 --out .local/shaders/deko3d2/glsl_p4 \
+    --passes fetchspec,vsepi,fetchendian,constwords --check --jobs 8      # and wrapped_out
+python3 tools/deko3d_shader_package.py --glsl .local/shaders/deko3d2/glsl_p4 .local/shaders/wrapped_out/glsl_p4 \
+    --cache .local/shaders/cache_run/shader_cache.cpp .local/shaders/wrapped_out/shader_cache.cpp --out out/switch/shaders_p4
+out/host/dksh_precompile/dksh_precompile out/switch/shaders_p4/deko3d_glsl.bin out/switch/dksh_p4/shadercache_dksh.bin \
+    --jobs 7 --list .local/shaders/fh1_variants.txt
+```
