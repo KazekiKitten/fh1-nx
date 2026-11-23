@@ -1268,6 +1268,13 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   }
   if (especulativa && nucleo_.CodigoUsadoPorMil() >= 800) {
     // The code block is bump allocated and never freed: past 80 % only the generic shaders still go in.
+    static bool avisado = false;
+    if (!avisado) {
+      avisado = true;
+      REXLOG_WARN("[deko3d] shader code memory is {}.{} % full: specialised variants (output masks, booleans, colour trims) "
+                  "are no longer loaded, the generic shaders draw instead (the report's last line has the figures)",
+                  nucleo_.CodigoUsadoPorMil() / 10, nucleo_.CodigoUsadoPorMil() % 10);
+    }
     ++dibujos_esperando_shader_;
     return nullptr;
   }
