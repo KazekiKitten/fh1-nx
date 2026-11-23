@@ -74,6 +74,13 @@ REXCVAR_DEFINE_BOOL(fh1_dk_vs_solo_posicion, true, "FH1",
                     "Draws without a pixel shader (shadows, depth pre-pass) use the vertex shader variant that computes "
                     "only the position (constant 905 = 0; needs a shader package with the vsout pass, inert otherwise)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_vs_salidas, true, "FH1",
+                    "A draw's vertex shader writes only the outputs its pixel shader reads (constant 905 = the pixel shader's input "
+                    "locations that the vertex shader writes), and the pixel shader takes the inputs its vertex shader writes as "
+                    "zero as zeros (constant 906): the dead outputs and what computes them go, and fewer attributes cross "
+                    "between the stages. renut-nx banjo_deko3d_vs_outputs; the same pixels. Variants are made on first use "
+                    "(the generic shader draws meanwhile) and kept in the DKSH cache")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_vs_especializar, true, "FH1",
                     "Vertex shaders get the draw's own values as specialization constants (tools/deko3d_glsl_opt.py fetchspec, "
                     "vsepi, fetchendian: the bound fetches' format words, the screen-space test, the byte order of the memory "
@@ -1234,7 +1241,7 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     }
     esperando_compilacion_.erase(it);
   }
-  constexpr uint32_t kTextosPorCuadro = 2, kCompilacionesEnVuelo = 6, kCuadrosDeEspera = 4;
+  constexpr uint32_t kTextosPorCuadro = 2, kCompilacionesEnVuelo = 6, kCuadrosDeEspera = 16;
   if (especulativa) {
     // A variant the compile limit turned away is not built again for a few frames: its GLSL would use the frame's
     // budget every frame and keep the variants the cache already has from loading.
@@ -1244,6 +1251,11 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     }
   }
   if (especulativa && textos_especulativos_cuadro_ >= kTextosPorCuadro) {
+    ++dibujos_esperando_shader_;
+    return nullptr;
+  }
+  if (especulativa && nucleo_.CodigoUsadoPorMil() >= 800) {
+    // The code block is bump allocated and never freed: past 80 % only the generic shaders still go in.
     ++dibujos_esperando_shader_;
     return nullptr;
   }
@@ -1295,16 +1307,11 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     ++aciertos_cache_;
     return cargar(*dksh);
   }
-  if (especulativa && compilaciones_encoladas_ - compilaciones_terminadas_ >= kCompilacionesEnVuelo) {
-    if (diferidas_.size() > 4096) {
-      diferidas_.clear();
+  // The recipe of this variant, for the PC tool's list (variantes_nuevas_), once: also for one that waits its turn.
+  const auto anotar_receta = [&]() {
+    if (!recetas_anotadas_.insert(clave).second) {
+      return;
     }
-    diferidas_[clave] = fotograma_ + kCuadrosDeEspera;
-    ++dibujos_esperando_shader_;
-    return nullptr;
-  }
-  // The recipe of this variant, for the PC tool's list (variantes_nuevas_).
-  {
     char linea[96];
     std::snprintf(linea, sizeof(linea), "%c %016llX", entrada.vertices ? 'V' : 'P',
                   (unsigned long long)entrada.shader->huella);
@@ -1325,7 +1332,22 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
       }
     }
     variantes_nuevas_ += '\n';
+  };
+  // A new speculative compile starts at most every 500 ms: the compile thread (core 0, the game's main thread's priority)
+  // took 90-100 % of a core for 18 minutes in veinte39, and the output masks (905) make a variant for each pair of vertex
+  // and pixel shaders a race meets. The generic shader draws the same pixels meanwhile; the variants stay in the DKSH cache,
+  // and fh1_variants.txt lists them for the PC (tools/dksh_precompile --list).
+  if (especulativa && (compilaciones_encoladas_ - compilaciones_terminadas_ >= kCompilacionesEnVuelo ||
+                       deko::AhoraNs() - ultima_compilacion_especulativa_ns_ < 500'000'000ull)) {
+    if (diferidas_.size() > 4096) {
+      diferidas_.clear();
+    }
+    diferidas_[clave] = fotograma_ + kCuadrosDeEspera;
+    anotar_receta();
+    ++dibujos_esperando_shader_;
+    return nullptr;
   }
+  anotar_receta();
   // FH1-nx: in the background (fh1_dk_compilar_en_fondo): the draws that need it are skipped until the swap that
   // collects it (RecogerCompilaciones), instead of stopping the ring thread for 0.1-1 s a shader (the first race
   // compiled ~80 in its first minute). Nothing goes into cargados_ meanwhile, so the next draw looks again. A shader
@@ -1335,6 +1357,9 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     esperando_compilacion_.emplace(clave, clave_cache.huella);
     if (en_fondo_.emplace(clave_cache.huella, true).second) {
       ++compilaciones_encoladas_;
+      if (especulativa) {
+        ultima_compilacion_especulativa_ns_ = deko::AhoraNs();
+      }
       compilador_.Encolar(entrada.vertices, std::move(texto),
                           [bandeja = bandeja_, clave_cache](deko::Compilador::Resultado r) {
                             std::lock_guard<std::mutex> cerrojo(bandeja->candado);
@@ -2138,6 +2163,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   if (booleanos_constantes) {
     n_vs = AnadirBooleanos(info_vs.declaradas, compartidas, valores_vs, n_vs, 16);
   }
+  static const bool salidas_vs = REXCVAR_GET(fh1_dk_vs_salidas);
+  const bool con_salidas = salidas_vs && ps && !geometria;  // a geometry shader reads every output
+  const InfoShader* info_ps = con_salidas ? &InfoDe(*ps) : nullptr;
+  if (con_salidas && info_vs.uso.escribe) {
+    const uint32_t leidas = info_ps->uso.lee & info_vs.uso.escribe;
+    if (leidas != info_vs.uso.escribe) {
+      valores_vs[n_vs++] = {905, leidas};
+    }
+  }
   if (especializar_vs) {
     valores_vs[n_vs++] = {932, 1u | (renut.pantalla ? 2u : 0u) | 4u};  // the screen-space test's answer; no depth remap on deko3d
     if (info_vs.uso.lee_atados) {
@@ -2196,6 +2230,12 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   size_t n_ps = kN_ps_generico;
   if (ps && booleanos_constantes) {
     n_ps = AnadirBooleanos(InfoDe(*ps).declaradas, compartidas, valores_ps, n_ps, 16);
+  }
+  if (con_salidas) {
+    // The inputs its vertex shader writes as a constant zero are zeros, not interpolated.
+    if (const uint32_t ceros = info_vs.uso.escribe_cero & info_ps->uso.lee) {
+      valores_ps[n_ps++] = {906, ceros};
+    }
   }
   const DkShader* fs = ps ? especializada(*ps, valores_ps, n_ps, kN_ps_generico, nullptr, ps_espec_, ps_espec_esperando_)
                           : (fs_vacio_valido_ ? &fs_vacio_ : nullptr);

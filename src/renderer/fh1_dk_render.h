@@ -660,6 +660,8 @@ class RenderDk final : public DestinosNativos {
   // The first run with the p4 package queued ~600 at once (veinte39: 11-17 FPS for ten minutes, the cache cold).
   std::unordered_map<ClaveCargado, uint64_t, HashCargado> diferidas_;  // variants the compile limit turned away -> frame
   uint32_t textos_especulativos_cuadro_ = 0;
+  uint64_t ultima_compilacion_especulativa_ns_ = 0;
+  std::unordered_set<ClaveCargado, HashCargado> recetas_anotadas_;  // variants already in variantes_nuevas_
   uint64_t compilaciones_encoladas_ = 0, compilaciones_terminadas_ = 0;
   bool cubo_sin_caras_avisado_ = false;
   // FH1-nx: textures of resolved pieces (ResueltaCompuesta), by base, and the fetches whose size is not the resolved

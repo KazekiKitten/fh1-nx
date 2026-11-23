@@ -169,3 +169,22 @@ python3 tools/deko3d_shader_package.py --glsl .local/shaders/deko3d2/glsl_p4 .lo
 out/host/dksh_precompile/dksh_precompile out/switch/shaders_p4/deko3d_glsl.bin out/switch/dksh_p4/shadercache_dksh.bin \
     --jobs 7 --list .local/shaders/fh1_variants.txt
 ```
+
+## Vertex outputs trimmed to what the pixel shader reads (constants 905 and 906), 2026-11-23
+
+A vertex shader of the package writes every output the Xenos vertex shader declared (up to 26 attributes; in the profiled
+shader 0E50CABCFFDAC2CA, 14 of 26 are constant zeros), and deko3d links nothing between stages, so each vertex stores all of
+them to the attribute buffer and the pixel shader reads 4-8. renut-nx's `banjo_deko3d_vs_outputs` gives a draw's vertex shader
+constant 905 = (the pixel shader's input locations) & (the vertex shader's output locations), so uam drops the dead outputs and
+what computes them, and constant 906 = (the vertex shader's `banjo-vszero` outputs) & (the pixel shader's inputs), so the pixel
+shader takes those as zeros instead of interpolating them. `fh1_dk_vs_salidas` (default on) does both in `RenderDk::Dibujar`:
+not with a geometry shader (point and rectangle lists), which reads every output. Pixel-exact by construction: a pixel shader
+only reads the inputs it declares (`UsoShader::lee`, the parser also counts "centroid in"/"flat in": host test
+`tools/tests/run_uso_test.sh`); the 906 zeros are what the vertex shader would have written; the generic variants (every output)
+stay the fallback while a variant compiles, and each is independent of the other stage's variant, so any pairing draws the same.
+Cost: one vertex variant per (vertex shader, pixel input mask) pair and one pixel variant per zero mask, made on first use; the
+compile thread starts at most one every 500 ms and the code block holds back speculative variants past 80 % (the DKSH cache keeps
+them; `fh1_variants.txt` lists them: copy it from the SD and run `dksh_precompile --list` to put them in the package cache). The
+vertex scene pass is the GPU's largest cost and its measured scaling with the pixel count is nil (0.85 -> 0.70 saved 2 ms), so
+the attribute traffic and vertex ALU are the likely limit; the 2026-11-23 veinte39 profile has a 4,096-draw frame with 3,151 scene
+draws costing 26 ms.

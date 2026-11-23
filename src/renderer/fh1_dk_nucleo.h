@@ -153,6 +153,10 @@ struct EstadisticasNucleo {
 
 class Nucleo {
  public:
+  // Shader code memory used, in tenths of a percent of the block (ShaderDe holds back speculative variants past 80 %).
+  uint32_t CodigoUsadoPorMil() const {
+    return estadisticas_.bytes_codigo_total ? uint32_t(estadisticas_.bytes_codigo * 1000 / estadisticas_.bytes_codigo_total) : 0;
+  }
   Nucleo() = default;
   Nucleo(const Nucleo&) = delete;
   Nucleo& operator=(const Nucleo&) = delete;

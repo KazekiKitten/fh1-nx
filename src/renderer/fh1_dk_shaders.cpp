@@ -409,10 +409,24 @@ bool LeerUso(std::string_view glsl, UsoShader& uso) {
       break;
     }
     const unsigned long n = std::strtoul(std::string(glsl.substr(p, cierre - p)).c_str(), nullptr, 10);
-    const std::string_view resto = glsl.substr(cierre);
-    if (n < 32 && resto.starts_with(") in ")) {
+    // An interpolation qualifier may come first ("centroid in": katamari-nx's black screen, when those inputs were left
+    // out of the mask the vertex shader's constant 905 is made from).
+    std::string_view resto = glsl.substr(cierre + 2 <= glsl.size() ? cierre + 2 : glsl.size());
+    for (bool otra = true; otra;) {
+      otra = false;
+      for (const std::string_view calificador : {"centroid ", "sample ", "noperspective ", "flat ", "smooth "}) {
+        if (resto.starts_with(calificador)) {
+          resto.remove_prefix(calificador.size());
+          otra = true;
+        }
+      }
+    }
+    if (cierre + 1 >= glsl.size() || glsl[cierre + 1] != ' ') {
+      continue;
+    }
+    if (n < 32 && resto.starts_with("in ")) {
       uso.lee |= 1u << n;
-    } else if (n < 32 && resto.starts_with(") out ")) {
+    } else if (n < 32 && resto.starts_with("out ")) {
       uso.escribe |= 1u << n;
     }
   }
