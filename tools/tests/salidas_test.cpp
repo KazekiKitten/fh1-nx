@@ -38,6 +38,23 @@ int main() {
   COMPROBAR(RecorteDeSalidas(dos, 0xFF, 0x2, directas) == 0);
   // Targets that are not the first slots: left alone.
   COMPROBAR(RecorteDeSalidas(hueco, 0xF0, 0x3, directas) == 0);
+  // The blend skip.
+  using fh1::nativo::SaltoDeMezcla;
+  const uint32_t alfa_normal = (6u << 0) | (7u << 8) | (6u << 16) | (7u << 24);  // SRC_ALPHA / 1-SRC_ALPHA, both
+  const uint32_t aditiva = (6u << 0) | (1u << 8) | (6u << 16) | (1u << 24);     // SRC_ALPHA / ONE: the target keeps at alpha 0
+  const uint32_t multiplica = (8u << 0) | (0u << 8) | (1u << 16) | (0u << 24);  // DST_COLOR / ZERO: not skipped
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0xF, alfa_normal) == 1);
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0xF, aditiva) == 1);
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0xF, multiplica) == 0);
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0xF, kDirecta) == 0);  // not blended
+  COMPROBAR(SaltoDeMezcla(true, 7, false, 0xF, alfa_normal) == 0);  // a float target does not clamp
+  COMPROBAR(SaltoDeMezcla(false, 0, false, 0xF, alfa_normal) == 0);  // several targets
+  COMPROBAR(SaltoDeMezcla(true, 0, true, 0xF, alfa_normal) == 0);  // depth or stencil written: the discard would skip it
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0x8, alfa_normal) == 1);  // only the alpha channel: source alpha <= 0 keeps it
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0, alfa_normal) == 0);
+  // Source colour as the destination factor: mode 2 (the whole source 0).
+  const uint32_t inv_color = (1u << 0) | (5u << 8) | (1u << 16) | (0u << 24);  // ONE / 1-SRC_COLOR, alpha direct
+  COMPROBAR(SaltoDeMezcla(true, 0, false, 0x7, inv_color) == 2);
   std::printf(fallos ? "salidas_test: %d failed\n" : "salidas_test: all passed\n", fallos);
   return fallos ? 1 : 0;
 }

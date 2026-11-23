@@ -188,3 +188,16 @@ them; `fh1_variants.txt` lists them: copy it from the SD and run `dksh_precompil
 vertex scene pass is the GPU's largest cost and its measured scaling with the pixel count is nil (0.85 -> 0.70 saved 2 ms), so
 the attribute traffic and vertex ALU are the likely limit; the 2026-11-23 veinte39 profile has a 4,096-draw frame with 3,151 scene
 draws costing 26 ms.
+
+## Colour output trim (901) and blend skip (900), 2026-11-23
+
+Both are renut-nx's `banjo_gpu_output_trim` and `banjo_gpu_blend_skip`, constants the package's pixel shaders already declare
+(2,038 of 2,039 do) and the renderer never set. 901 (`fh1_dk_recorte_salidas`): per pixel shader output, the channels nothing
+receives (not in the colour write mask, an output without a target, a target that does not blend) are written as 0, so uam drops
+what computed only them: the colour of alpha-tested depth draws, the alpha of RGB-only passes (`masks 0007` in the GPU profile).
+The alpha test still sees the shader's alpha, the first targets only (output k goes to slot k), a blended target is left whole
+(more careful than renut, which trims by what the blend reads). 900 (`fh1_dk_mezcla_salto`): a blended draw to one UNORM target
+that does not write depth or stencil discards the pixels the host's clamped blend would leave unchanged (source alpha <= 0, or the
+whole source <= 0, by the blend factors); the discard is not early-Z-safe, but such draws are forced early by 909 (they test depth,
+write none). The rules are `fh1_dk_salidas.h` (`RecorteDeSalidas`, `SaltoDeMezcla`), host test `tools/tests/run_salidas_test.sh`.
+Both are extra pixel variants made on first use; the report line "draws with trimmed colour outputs" counts 901.

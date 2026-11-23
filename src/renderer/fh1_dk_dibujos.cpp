@@ -75,6 +75,11 @@ REXCVAR_DEFINE_BOOL(fh1_dk_vs_solo_posicion, true, "FH1",
                     "Draws without a pixel shader (shadows, depth pre-pass) use the vertex shader variant that computes "
                     "only the position (constant 905 = 0; needs a shader package with the vsout pass, inert otherwise)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_mezcla_salto, true, "FH1",
+                    "A blended draw to one UNORM colour target whose pixel shader may discard the pixels the blend would not "
+                    "change (constant 900, 1: source alpha 0 or less, 2: the whole source): no read-modify-write of the target "
+                    "there. Not when the draw writes depth or stencil. renut-nx banjo_gpu_blend_skip; the same pixels")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_recorte_salidas, true, "FH1",
                     "The colour channels of a pixel shader's outputs that nothing receives (not in the colour write mask, an "
                     "output without a target, with the target not blended) are written as zero (constant 901): what computed "
@@ -2245,6 +2250,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     if (recorte) {
       valores_ps[n_ps++] = {901, recorte};
       ++ps_recortados_;
+    }
+  }
+  static const bool mezcla_salto = REXCVAR_GET(fh1_dk_mezcla_salto);
+  if (ps && mezcla_salto) {
+    const bool unico = claves[0] && !claves[1] && !claves[2] && !claves[3];
+    const bool escribe_prof = claves[4] && ((control_profundidad & 0x1) || ((control_profundidad >> 2) & 0x1));
+    if (const uint32_t modo = SaltoDeMezcla(unico, (r[kInfoColor[0]] >> 16) & 0xF, escribe_prof, mascaras & 0xF,
+                                            r[kMezcla[0]])) {
+      valores_ps[n_ps++] = {900, modo};
     }
   }
   if (con_salidas) {
