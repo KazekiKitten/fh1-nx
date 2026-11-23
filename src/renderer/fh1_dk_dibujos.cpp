@@ -2189,6 +2189,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   static const bool alfa_constante = REXCVAR_GET(fh1_dk_alfa_constante);
   const bool temprana = z_temprana && ps && prueba_z_dibujo && claves[4] && !escribe_z_dibujo &&
                         (!(control_profundidad & 0x1) || stencil_inerte) && !(ps->salidas & 0x10);
+  dibujos_z_temprana_ += temprana;  // the report's "draws with early Z" (it read 0 for ever: nothing counted them)
   fh1::deko::ConstanteEspecializacion valores_ps[48] = {
       {908, 0}, {903, alfa_constante ? compartidas[kPalabraFuncionAlfa] + 1 : 0u}, {909, temprana ? 1u : 0u}};
   constexpr size_t kN_ps_generico = 3;
