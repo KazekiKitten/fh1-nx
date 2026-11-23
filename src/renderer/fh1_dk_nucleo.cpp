@@ -28,7 +28,7 @@ REXCVAR_DEFINE_INT32(fh1_dk_trozo_vacio_trabajos, 1800, "FH1",
     .range(30, 1000000)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-REXCVAR_DEFINE_INT32(fh1_dk_imagenes_max_mb, 704, "FH1",
+REXCVAR_DEFINE_INT32(fh1_dk_imagenes_max_mb, 736, "FH1",
                      "The most the image heap (render targets, resolved and game textures) may hold in chunks, in MB. Past it an "
                      "image is not made (the draw is skipped) instead of deko3d ending the process on an out of memory: the "
                      "console died making its 33rd chunk of 32 MB with 785 MB of images in use, 2026-11-19, and the veinte28 run again at 24 chunks (23 made)")

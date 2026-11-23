@@ -7,6 +7,8 @@
 
 #include <switch.h>
 
+#include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -40,6 +42,7 @@ struct Compilador::Datos {
   struct Tarea {
     bool vertices;
     bool geometria = false;
+    bool urgente = false;  // a draw's thread waits for it (Compilar): no rest after it
     std::string glsl;
     Hecho hecho;
   };
@@ -77,10 +80,25 @@ struct Compilador::Datos {
       const uam::Stage etapa = tarea.geometria  ? uam::Stage::Geometry
                                : tarea.vertices ? uam::Stage::Vertex
                                                 : uam::Stage::Fragment;
+      const uint64_t inicio = AhoraNs();
       uam::Result r = uam::compile(etapa, tarea.glsl.c_str());
+      const uint64_t duracion = AhoraNs() - inicio;
       tarea.hecho(Resultado{r.ok, std::move(r.dksh), std::move(r.log)});
-      std::lock_guard<std::mutex> cerrojo(candado);
+      std::unique_lock<std::mutex> cerrojo(candado);
       --pendientes;
+      if (!tarea.urgente) {
+        // The share of a core a background compile may use: after each one the thread rests twice as long as it ran (a third
+        // of a core at most; veinte41 ran 18 of 45 minutes at 100 % of core 0, the game's main thread's, with 22 FPS against 26
+        // and hitches), up to 2 s, and not at all once a thread waits for a compile.
+        const auto reposo = std::chrono::nanoseconds(std::min<uint64_t>(2 * duracion, 2'000'000'000ull));
+        hay_trabajo.wait_for(cerrojo, reposo, [this] {
+          if (parar) return true;
+          for (const Tarea& t : cola) {
+            if (t.urgente) return true;
+          }
+          return false;
+        });
+      }
     }
     uam::shutdown();
   }
@@ -91,6 +109,8 @@ Compilador::Compilador() : datos_(std::make_unique<Datos>()) {
       R_FAILED(threadStart(&datos_->hilo))) {
     Fatal("[dk] could not create the shader compile thread (8 MiB stack, priority 0x%X)", kPrioridad);
   }
+  // Any of the three cores the game uses (created with -2 it sat on core 0, the main thread's, whatever the others did).
+  svcSetThreadCoreMask(datos_->hilo.handle, -1, 0x7);
 }
 
 Compilador::~Compilador() {
@@ -106,7 +126,7 @@ Compilador::~Compilador() {
 void Compilador::Encolar(bool vertices, std::string glsl, Hecho hecho) {
   {
     std::lock_guard<std::mutex> cerrojo(datos_->candado);
-    datos_->cola.push_back({vertices, false, std::move(glsl), std::move(hecho)});
+    datos_->cola.push_back({vertices, false, false, std::move(glsl), std::move(hecho)});
     ++datos_->pendientes;
   }
   datos_->hay_trabajo.notify_one();
@@ -115,7 +135,12 @@ void Compilador::Encolar(bool vertices, std::string glsl, Hecho hecho) {
 Compilador::Resultado Compilador::Compilar(bool vertices, std::string glsl) {
   std::promise<Resultado> promesa;
   std::future<Resultado> futuro = promesa.get_future();
-  Encolar(vertices, std::move(glsl), [&promesa](Resultado r) { promesa.set_value(std::move(r)); });
+  {
+    std::lock_guard<std::mutex> cerrojo(datos_->candado);
+    datos_->cola.push_back({vertices, false, true, std::move(glsl), [&promesa](Resultado r) { promesa.set_value(std::move(r)); }});
+    ++datos_->pendientes;
+  }
+  datos_->hay_trabajo.notify_one();
   return futuro.get();
 }
 
@@ -129,7 +154,7 @@ Compilador::Resultado Compilador::CompilarGeometria(std::string glsl) {
   std::future<Resultado> futuro = promesa.get_future();
   {
     std::lock_guard<std::mutex> cerrojo(datos_->candado);
-    datos_->cola.push_back({false, true, std::move(glsl), [&promesa](Resultado r) { promesa.set_value(std::move(r)); }});
+    datos_->cola.push_back({false, true, true, std::move(glsl), [&promesa](Resultado r) { promesa.set_value(std::move(r)); }});
     ++datos_->pendientes;
   }
   datos_->hay_trabajo.notify_one();

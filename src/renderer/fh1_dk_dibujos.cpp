@@ -1223,9 +1223,32 @@ static size_t AnadirBooleanos(std::span<const fh1::deko::ConstanteEspecializacio
   return n;
 }
 
+// The same shader, constants and inputs' key as the previous call of its kind (a vertex or a pixel shader, specialised or
+// generic): the answer is the last one (it was 4.8 % of the recorder's samples with InfoDe's 2.2 %: draws of one material
+// repeat them). Only a shader that was found is kept; the DkShaders never move or go (cargados_ is never erased).
 const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
                                    std::span<const fh1::deko::ConstanteEspecializacion> valores,
                                    const EntradaVerticesDk* entrada_vs, bool especulativa) {
+  UltimaBusquedaShader& u = ultima_busqueda_[(entrada.vertices ? 0 : 2) + (especulativa ? 1 : 0)];
+  const uint64_t clave_entradas = entrada_vs ? entrada_vs->clave_entradas : 0;
+  if (u.resultado && u.entrada == &entrada && u.n == valores.size() && u.clave_entradas == clave_entradas &&
+      std::memcmp(u.valores.data(), valores.data(), valores.size_bytes()) == 0) {
+    return u.resultado;
+  }
+  const DkShader* encontrado = ShaderDeLento(entrada, valores, entrada_vs, especulativa);
+  if (encontrado && valores.size() <= u.valores.size()) {
+    u.entrada = &entrada;
+    u.n = uint32_t(valores.size());
+    u.clave_entradas = clave_entradas;
+    std::memcpy(u.valores.data(), valores.data(), valores.size_bytes());
+    u.resultado = encontrado;
+  }
+  return encontrado;
+}
+
+const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada,
+                                        std::span<const fh1::deko::ConstanteEspecializacion> valores,
+                                        const EntradaVerticesDk* entrada_vs, bool especulativa) {
   InfoShader& info = InfoDe(entrada);
   if (info.glsl.empty()) {
     return nullptr;

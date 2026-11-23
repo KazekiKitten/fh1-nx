@@ -3654,6 +3654,31 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
                             : ms < 150.0 ? 9
                                          : 10;
     ++cubetas_swap_[cubeta];
+    if (ms >= 100.0) {
+      // A frame of 100 ms or more: what the renderer did since the last swap (the game's own waits, saves and loads show as
+      // none of these), at most 40 lines a run. veinte41: 42 of 188 race windows had a frame over 150 ms and the log could
+      // not say what it was.
+      static uint32_t lineas = 0;
+      if (lineas++ < 40) {
+        const deko::EstadisticasNucleo n = nucleo_.TomarEstadisticas();
+        REXLOG_INFO("[deko3d] hitch: a frame of {:.0f} ms (swap {}); since the last one: {} draws, {} textures created and {} "
+                    "uploaded ({:.1f} MB), {} shaders loaded from the cache and {} compiled in the background, the ring waited "
+                    "for the GPU {:.1f} ms, {} copies; image heap {} MB in {} chunks, shader code {} KB",
+                    ms, dibujados_, dibujados_ - hitch_dibujos_, texturas_creadas_ - hitch_creadas_,
+                    texturas_subidas_ - hitch_subidas_, double(bytes_subidos_ - hitch_bytes_) / 1048576.0,
+                    aciertos_cache_ - hitch_cache_, compilados_en_fondo_ - hitch_fondo_,
+                    double(nucleo_.NsEsperandoValla() - hitch_espera_ns_) / 1e6, copias_ - hitch_copias_, n.bytes_imagenes >> 20,
+                    n.trozos_imagenes, n.bytes_codigo >> 10);
+      }
+    }
+    hitch_dibujos_ = dibujados_;
+    hitch_creadas_ = texturas_creadas_;
+    hitch_subidas_ = texturas_subidas_;
+    hitch_bytes_ = bytes_subidos_;
+    hitch_cache_ = aciertos_cache_;
+    hitch_fondo_ = compilados_en_fondo_;
+    hitch_espera_ns_ = nucleo_.NsEsperandoValla();
+    hitch_copias_ = copias_;
     peor_swap_ms_ = std::max(peor_swap_ms_, ms);
     fh1::guardia30::Latir(ms);
   }
@@ -3753,7 +3778,11 @@ void RenderDk::GuardarCacheSiHaceFalta(bool ya) {
   const uint64_t ahora = deko::AhoraNs();
   // Every save serialises the whole cache on this thread (~40 MB of the full package's variants, the render thread's
   // stall): 20 s while the cache is small, 60 s once it holds thousands of variants.
-  const uint64_t intervalo_ns = cache_propia_.size() > 2000 ? 60'000'000'000ull : 20'000'000'000ull;
+  // veinte41 saved a 9-11 MB file 82 times in 50 minutes (a whole-file write and fsync every 20 s on the SD the game also reads
+  // and saves to: the 8 s no-swap stall of 22:02 coincided with one); a big file now waits 2 minutes, a huge one 5.
+  const uint64_t intervalo_ns = cache_propia_.size() > 1500   ? 300'000'000'000ull
+                                : cache_propia_.size() > 300 ? 120'000'000'000ull
+                                                              : 20'000'000'000ull;
   if (!cache_sucia_ || (!ya && ahora - cache_guardada_ns_ < intervalo_ns)) {
     return;
   }

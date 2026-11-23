@@ -466,6 +466,16 @@ class RenderDk final : public DestinosNativos {
   // nullptr if it cannot be compiled (logged once).
   const DkShader* ShaderDe(const EntradaShader& entrada, std::span<const fh1::deko::ConstanteEspecializacion> valores,
                            const EntradaVerticesDk* entrada_vs = nullptr, bool especulativa = false);
+  const DkShader* ShaderDeLento(const EntradaShader& entrada, std::span<const fh1::deko::ConstanteEspecializacion> valores,
+                                const EntradaVerticesDk* entrada_vs, bool especulativa);
+  struct UltimaBusquedaShader {
+    const EntradaShader* entrada = nullptr;
+    const DkShader* resultado = nullptr;
+    uint64_t clave_entradas = 0;
+    uint32_t n = 0;
+    std::array<fh1::deko::ConstanteEspecializacion, 48> valores{};
+  };
+  std::array<UltimaBusquedaShader, 4> ultima_busqueda_{};
   // FH1-nx: a game shader's GLSL (from the package, by the container's hash), the constants it declares and what it
   // binds. `listo` once read; `glsl` empty if the package does not have it.
   struct InfoShader {
@@ -876,6 +886,9 @@ class RenderDk final : public DestinosNativos {
   uint64_t informe_ps_espec_ = 0, informe_ps_espec_esperando_ = 0;
   uint64_t informe_vs_espec_ = 0, informe_vs_espec_esperando_ = 0, informe_stencil_inertes_ = 0;
   uint64_t ps_recortados_ = 0, informe_ps_recortados_ = 0;  // draws given constant 901
+  // The counters as of the last swap, for the hitch line (Presentar).
+  uint64_t hitch_dibujos_ = 0, hitch_creadas_ = 0, hitch_subidas_ = 0, hitch_bytes_ = 0, hitch_cache_ = 0, hitch_fondo_ = 0,
+           hitch_espera_ns_ = 0, hitch_copias_ = 0;
   uint64_t enlaces_vs_ = 0, enlaces_ps_ = 0, informe_enlaces_vs_ = 0, informe_enlaces_ps_ = 0;
   // fh1_nativo_omitir_resueltas_repetidas: the serial number of the last write to any image (ImagenDk::escritura).
   uint64_t escrituras_ = 0;
