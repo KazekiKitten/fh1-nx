@@ -867,10 +867,11 @@ inline uint32_t Palabra0(V v) { return uint32_t(simde_mm_extract_epi32(simde_mm_
 inline V Y(V a, V b) { return simde_mm_and_ps(a, b); }
 inline V YNo(V a, V b) { return simde_mm_andnot_ps(b, a); }  // vandc: a & ~b
 inline uint32_t Rotl1(uint32_t x) { return (x << 1) | (x >> 31); }
-inline ResultadoPlanos Planos(const PPCContext& ctx) {
-  const V v1 = simde_mm_load_ps(ctx.v1.f32), cero = simde_mm_setzero_ps();
-  const V v0 = Plano(ctx.r3.u64, ctx.r4.u64), v13 = Plano(ctx.r5.u64, ctx.r6.u64);
-  const V v12 = Plano(ctx.r7.u64, ctx.r8.u64), v8 = Plano(ctx.r9.u64, ctx.r10.u64);
+// The same from the point and the eight doublewords (sub_82D145B8's native calls it without a context).
+inline ResultadoPlanos PlanosDe(V v1, const uint64_t q[8]) {
+  const V cero = simde_mm_setzero_ps();
+  const V v0 = Plano(q[0], q[1]), v13 = Plano(q[2], q[3]);
+  const V v12 = Plano(q[4], q[5]), v8 = Plano(q[6], q[7]);
   V d = Sub(FH1_SHUF(v0, 0x0), Dot3(v1, v0));
   const V m0 = simde_mm_cmpgt_ps(d, cero);
   V p = Sel(Fma(d, v0, v1), v1, m0);
@@ -894,6 +895,106 @@ inline ResultadoPlanos Planos(const PPCContext& ctx) {
   r8 = (Rotl1(r9 & 0x3u) & 0xFFFFFFFEu) | (r8 & 1u);
   r11 = (Rotl1(r8) & 0xFFFFFFFEu) | (r11 & 1u);
   return {punto, n, int64_t(31) - (r11 == 0 ? 32 : __builtin_clz(r11))};
+}
+inline ResultadoPlanos Planos(const PPCContext& ctx) {
+  const uint64_t d[8] = {ctx.r3.u64, ctx.r4.u64, ctx.r5.u64, ctx.r6.u64, ctx.r7.u64, ctx.r8.u64, ctx.r9.u64, ctx.r10.u64};
+  return PlanosDe(simde_mm_load_ps(ctx.v1.f32), d);
+}
+
+// ---- sub_82D145B8: a point of a body against a four-plane box, reported to a collector (ChoqueCaja)
+//
+// r3 the box object (O), r4 the collector (C). The point is the vector at (O+160)->+16 (its word 3 is a radius),
+// taken through the 4x3 matrix at O+176 into the box's space (P). sub_82D123D0 pushes P onto the box's planes (the
+// eight doublewords at O+16); then two tests in all four lanes: the push's normal against O+64's direction (only when
+// it names side 0, 1 or 2: compared with that word of O+304), and P's slab test along O+64 between O+224 and O+288
+// (with the cross terms from O+240, O+256, O+272), widened by max(radius, the constant at 0x834A9930). Only when every
+// lane of both passes does it call the collector's members +4 and +8 (C's vtable).
+//
+// Until those calls the copy writes nothing but its own stack frame. So the native computes the tests and, with no
+// contact, returns at once (r3 as the copy leaves it: sub_82D123D0's result); with a contact it hands the whole
+// call to the copy, which computes it again and makes the two calls as it always did. Nothing of the calls is
+// reproduced here. It declines unless O and r1 are 16-byte aligned (every lvx is then at its nominal address).
+struct Regiones145B8 {
+  const uint8_t* o;   // O .. O+320
+  const uint8_t* p;   // the 16 bytes at ((O+160)-> + 16) & ~15
+  const uint8_t* k2;  // 0x834A9930
+};
+
+inline bool Resolver145B8(uint8_t* base, uint32_t o, uint32_t sp, Regiones145B8& r) {
+  if ((o & 0xF) || (sp & 0xF) || !UnaRegion(o, 320)) return false;
+  r.o = Hp(base, o);
+  const uint32_t pa = (Load32(r.o + 160) + 16) & ~0xFu;
+  if (!UnaRegion(pa, 16)) return false;
+  r.p = Hp(base, pa);
+  r.k2 = Hp(base, 0x834A9930u);
+  return true;
+}
+
+struct Choque145B8 {
+  bool contacto;
+  int64_t r3;  // sub_82D123D0's result
+};
+
+inline Choque145B8 ChoqueCaja(const Regiones145B8& m) {
+  const V cero = simde_mm_setzero_ps();
+  const V unos = simde_mm_castsi128_ps(simde_mm_set1_epi32(-1));
+  // lvx of the stack words -1, -1, -1, 0 (r1+112): the mask that keeps the point's words 0-2.
+  alignas(16) static constexpr uint8_t kPalabras012[16] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                                           0xFF, 0xFF, 0xFF, 0xFF, 0,    0,    0,    0};
+  const V crudo = LoadV(m.p);
+  const V local = Sel(cero, crudo, LoadV(kPalabras012));  // vsel v9,v0,v13,v9
+  const V radio = FH1_SHUF(crudo, 0x0);                    // vspltw128 v58,v63,3
+  const V lados = LoadV(m.o + 304);
+  // P = local.x * M0 + (local.y * M1 + (M2 * local.z + M3)), in the copy's order.
+  V v13 = Fma(LoadV(m.o + 208), FH1_SHUF(local, 0x55), LoadV(m.o + 224));
+  V v0 = Fma(FH1_SHUF(local, 0xAA), LoadV(m.o + 192), v13);
+  const V P = Fma(FH1_SHUF(local, 0xFF), LoadV(m.o + 176), v0);
+  const V eje = LoadV(m.o + 64);                         // v57
+  const V margen = rex::ppc::simde_mm_vmaxfp(radio, LoadV(m.k2));  // v125
+  const V eje3 = FH1_SHUF(eje, 0x0);                     // v56
+  uint64_t d[8];
+  for (int k = 0; k < 8; ++k) {
+    std::memcpy(&d[k], m.o + 16 + k * 8, 8);
+    d[k] = __builtin_bswap64(d[k]);
+  }
+  const ResultadoPlanos planos = PlanosDe(P, d);
+  const int32_t lado = int32_t(planos.r3);
+  V v124, v62;
+  if (lado == 0 || lado == 1 || lado == 2) {
+    v124 = planos.normal;
+    const V limite = lado == 0 ? FH1_SHUF(lados, 0xFF) : lado == 1 ? FH1_SHUF(lados, 0xAA) : FH1_SHUF(lados, 0x55);
+    v62 = simde_mm_cmpge_ps(Dot3(v124, eje), limite);
+  } else {
+    v124 = eje;
+    v62 = unos;
+  }
+  V v61 = Sub(P, LoadV(m.o + 224));
+  const V v60a = LoadV(m.o + 256);
+  const V v59 = LoadV(m.o + 240);
+  const V v58 = FH1_SHUF(v60a, 0x9C);
+  v13 = FH1_SHUF(v60a, 0x78);
+  V v60 = Sub(P, LoadV(m.o + 288));
+  const V v12 = LoadV(m.o + 272);
+  const V v55 = FH1_SHUF(v61, 0x78);
+  v0 = FH1_SHUF(v61, 0x9C);
+  V v11 = Mul(v58, v55);
+  v61 = Dot3(v60, eje);
+  v11 = Nms(v13, v0, v11);
+  v61 = Sub(v61, eje3);
+  v0 = Add(v11, v59);
+  v61 = Add(v61, margen);
+  v0 = Fma(v12, v0, P);
+  v60 = Dot3(v0, eje);
+  v60 = Sub(v60, eje3);
+  v60 = Sub(v60, margen);
+  v61 = Mul(v61, v60);
+  v61 = simde_mm_cmpge_ps(cero, v61);
+  v62 = simde_mm_and_ps(v62, v61);
+  // vcmpequw. against all ones: cr6.lt, every lane.
+  const bool todos = simde_mm_movemask_ps(simde_mm_castsi128_ps(simde_mm_cmpeq_epi32(
+                         simde_mm_castps_si128(v62), simde_mm_castps_si128(unos)))) == 0xF;
+  (void)v124;  // the contact's normal: the copy computes it again when there is one
+  return {todos, planos.r3};
 }
 
 // ---- sub_82D2EC70: a wheel's contact load (CargaContacto), around one virtual call

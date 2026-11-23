@@ -105,6 +105,10 @@ constexpr uint32_t kOutputRate = 48000;
 // FH1-nx: FMOD may mix at half the output rate (fh1_audio_mezcla_hz = 24000, app/src/fh1_frecuencia_mezcla.cpp):
 // its ring is then 24 kHz, a host block takes half as many of its frames and doubles them (Frames, ReadBlock).
 constexpr uint32_t kHalfRate = kOutputRate / 2;
+// FH1-nx (2026-11-16): or at two thirds (32000): three host blocks (768 output frames) take 512 of its frames, a block
+// 170 or 171, and each output frame is a cubic interpolation of them (ReadBlockThird). Without this path the native
+// output declined at 32 kHz and the game's own XAudio2 pass ran: 1.8 % of the audio blocks without data.
+constexpr uint32_t kThirdRate = kOutputRate / 3 * 2;
 
 constexpr uint32_t kBlock = rex::audio::kRenderFrameChannelSamples;
 constexpr uint32_t kFrameWords = rex::audio::kRenderFrameWords;
@@ -210,8 +214,10 @@ struct State {
   std::atomic<uint64_t> frozen_guest{0};
   // FMOD's ring length in frames; every offset is a multiple of it.
   std::atomic<uint64_t> ring_frames{1};
-  // FH1-nx: FMOD frames a host block plays (kBlock at 48 kHz, kBlock / 2 at 24 kHz).
+  // FH1-nx: FMOD frames that block_group host blocks play (kBlock in 1 at 48 kHz, kBlock / 2 in 1 at 24 kHz, 512 in 3
+  // at 32 kHz).
   std::atomic<uint32_t> block_frames{kBlock};
+  std::atomic<uint32_t> block_group{1};
   // Bumped by every FMOD poll: FMOD writes its ring and then polls, so a
   // worker that acquires this sees the ring contents written before the poll.
   std::atomic<uint64_t> poll_seq{0};
@@ -354,7 +360,9 @@ std::string RingProblem(const FmodOutput& fmod, uint32_t flags, uint32_t play_be
                         (fmod.format_tag == kFormatExtensible && fmod.subformat == 3);
   if (!is_float || fmod.bits != 32) return "not 32-bit float";
   if (fmod.channels != 2 && fmod.channels != 6) return "channels not 2 or 6";
-  if (fmod.rate != kOutputRate && fmod.rate != kHalfRate) return "rate not 48000 or 24000";  // FH1-nx
+  if (fmod.rate != kOutputRate && fmod.rate != kHalfRate && fmod.rate != kThirdRate) {  // FH1-nx
+    return "rate not 48000, 32000 or 24000";
+  }
   if (fmod.block_align != fmod.channels * 4u) return "block align";
   if (!fmod.ring || !fmod.ring_frames || fmod.ring_bytes % fmod.block_align) return "ring size";
   if (flags != 0) return "buffer flags";
@@ -407,7 +415,10 @@ bool ObserveSubmit(PPCContext& ctx, uint8_t* base) {
     }
     fmod.usable = fmod.reason.empty();
     s.ring_frames.store(std::max<uint32_t>(fmod.ring_frames, 1), std::memory_order_relaxed);
-    s.block_frames.store(fmod.rate == kHalfRate ? kBlock / 2 : kBlock, std::memory_order_relaxed);  // FH1-nx
+    // FH1-nx: the group of host blocks that play a whole number of FMOD frames.
+    s.block_frames.store(fmod.rate == kThirdRate ? 512 : fmod.rate == kHalfRate ? kBlock / 2 : kBlock,
+                         std::memory_order_relaxed);
+    s.block_group.store(fmod.rate == kThirdRate ? 3 : 1, std::memory_order_relaxed);
     if (new_voice) {
       s.offset.store(0, std::memory_order_relaxed);
       s.fmod_started.store(false, std::memory_order_relaxed);
@@ -495,7 +506,8 @@ void RecordObservation(uint64_t samples, uint64_t blocks, bool shadow) {
   if (shadow && last.valid && s.fmod_started.load(std::memory_order_relaxed) &&
       blocks >= last.blocks) {
     const uint64_t expected =
-        last.samples + s.block_frames.load(std::memory_order_relaxed) * (blocks - last.blocks);
+        last.samples + (blocks - last.blocks) * s.block_frames.load(std::memory_order_relaxed) /
+                           s.block_group.load(std::memory_order_relaxed);
     const uint64_t phase = samples > expected ? samples - expected : expected - samples;
     s.observations.fetch_add(1, std::memory_order_relaxed);
     if (phase) {
@@ -724,8 +736,11 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
         ++fallbacks_;
       }
       if (mode_ != Mode::kGuest) {
+        // FH1-nx: the frames this block plays: the same every block, or by its place in the group of three at 32 kHz.
+        const uint32_t advance = (block_phase_ + 1) * block_frames_ / block_group_ - block_phase_ * block_frames_ / block_group_;
         ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
-        s.host_counter.fetch_add(block_frames_, std::memory_order_acq_rel);
+        s.host_counter.fetch_add(advance, std::memory_order_acq_rel);
+        if (++block_phase_ == block_group_) block_phase_ = 0;
         ++native_blocks_;
         built = true;
       }
@@ -807,7 +822,8 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
     // The hand-back waits for the host to have played whole rings; with a
     // ring that is not a multiple of a block that can take ring/gcd blocks.
     block_frames_ = s.block_frames.load(std::memory_order_relaxed);
-    if (usable_ && ring_frames_ / std::gcd(ring_frames_, uint64_t(block_frames_)) > kMaxAlignBlocks) {
+    block_group_ = s.block_group.load(std::memory_order_relaxed);
+    if (usable_ && block_group_ * (ring_frames_ / std::gcd(ring_frames_, uint64_t(block_frames_))) > kMaxAlignBlocks) {
       usable_ = false;
       diagnostics::RecordEvent("audio.native_output_unavailable",
                                {{"reason", "ring not block aligned"},
@@ -860,6 +876,7 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
     s.frozen_guest.store(observation.samples, std::memory_order_relaxed);
     s.host_counter.store(counter, std::memory_order_release);
     native_start_ = counter;
+    block_phase_ = 0;  // FH1-nx: a group of host blocks starts at the takeover
     s.native_active.store(true, std::memory_order_release);
     ++switches_;
     return true;
@@ -881,8 +898,52 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
   // frame; stereo fills the two front channels. Both sides are big-endian.
   // FH1-nx: at 24 kHz, 128 frames, each played twice: first halfway from the frame before it, then itself (the frame
   // before `counter` was played already, so nothing is read ahead of the cursor).
+  // FH1-nx: at 32 kHz the block's place in its group of three (block_phase_) sets how many frames it takes.
+  void ReadBlockThird(uint64_t counter, uint32_t phase, uint32_t* frame) const {
+    // Output frame i is at the block's FMOD position (rem + 2 i) / 3: a whole frame and a third of the next. The sound
+    // is the cubic (Catmull-Rom) curve through the frames at 3 to 0 before that position, taken between the two in
+    // the middle, so the newest frame read is at most the block's last (nothing is read ahead of the cursor, as at 24
+    // kHz) and the sound is two FMOD frames (62 us) late.
+    const uint32_t channels = channels_;
+    const uint32_t rem = (2 * phase) % 3;
+    const uint32_t count = (phase + 1) * 512 / 3 - phase * 512 / 3;  // 170 or 171
+    constexpr uint32_t kMaxFrames = 3 + 171;
+    float window[kMaxFrames * 6];
+    uint64_t position = (counter % ring_frames_ + ring_frames_ - 3) % ring_frames_;
+    for (uint32_t f = 0; f < count + 3; ++f) {
+      const uint32_t* source = ring_ + position * channels;
+      for (uint32_t channel = 0; channel < channels; ++channel) window[f * channels + channel] = Float(source[channel]);
+      if (++position == ring_frames_) position = 0;
+    }
+    for (uint32_t i = 0; i < kBlock; ++i) {
+      const uint32_t numerator = rem + 2 * i;
+      const float* base = window + (numerator / 3) * channels;  // the frame 3 before the position
+      const uint32_t part = numerator % 3;
+      for (uint32_t channel = 0; channel < channels; ++channel) {
+        float out = base[1 * channels + channel];
+        if (part) {
+          const float t = float(part) * (1.0f / 3.0f);
+          const float p0 = base[channel];
+          const float p1 = base[1 * channels + channel];
+          const float p2 = base[2 * channels + channel];
+          const float p3 = base[3 * channels + channel];
+          const float c1 = 0.5f * (p2 - p0);
+          const float c2 = p0 - 2.5f * p1 + 2.0f * p2 - 0.5f * p3;
+          const float c3 = 0.5f * (p3 - p0) + 1.5f * (p1 - p2);
+          out = ((c3 * t + c2) * t + c1) * t + p1;
+        }
+        frame[channel * kBlock + i] = std::byteswap(std::bit_cast<uint32_t>(out));
+      }
+    }
+    std::fill(frame + channels * kBlock, frame + kFrameWords, 0u);
+  }
+
   void ReadBlock(uint64_t counter, uint32_t* frame, bool acquire) const {
     if (acquire) (void)S().poll_seq.load(std::memory_order_acquire);
+    if (block_group_ == 3) {
+      ReadBlockThird(counter, block_phase_, frame);
+      return;
+    }
     uint64_t position = counter % ring_frames_;
     const uint32_t channels = channels_;
     if (block_frames_ != kBlock) {
@@ -915,7 +976,7 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
   // either side, for ObserveGuestFrame to compare.
   void PrepareShadow() {
     State& s = S();
-    if (mode_ != Mode::kGuest || !usable_ || !ring_ ||
+    if (mode_ != Mode::kGuest || !usable_ || !ring_ || block_group_ != 1 ||  // FH1-nx: no shadow at 32 kHz
         !s.fmod_started.load(std::memory_order_acquire)) {
       return;
     }
@@ -1006,7 +1067,9 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
   bool hooks_ok_ = true;
   const uint32_t* ring_ = nullptr;
   uint64_t ring_frames_ = 1;
-  uint32_t block_frames_ = kBlock;  // FH1-nx: FMOD frames a block (Refresh)
+  uint32_t block_frames_ = kBlock;  // FH1-nx: FMOD frames block_group_ host blocks play (Refresh)
+  uint32_t block_group_ = 1;
+  uint32_t block_phase_ = 0;  // this block's place in its group (0 .. block_group_ - 1)
   uint32_t channels_ = 0;
   uint64_t native_start_ = 0;
   const char* handback_reason_ = "";

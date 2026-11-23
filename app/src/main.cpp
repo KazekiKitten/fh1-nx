@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -14,12 +15,15 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/rex_app.h>
+#include <rex/ui/imgui_dialog.h>
 
 #include "pinyon_shift_init.h"
 
 #include "fh1_dk_graphics.h"
 #include "fh1_ajustes_graficos.h"
 #include "fh1_pgo.h"
+#include "fh1_menu.h"
+#include "fh1_perfil.h"
 
 #include "fh1_builtin_config.h"  // generated from app/fh1_switch_defaults.toml and app/fh1_switch.toml (CMake)
 
@@ -49,6 +53,7 @@ class Fh1NxApp : public rex::ReXApp {
   // its asset pack (game_root.nxpack + .nxidx, the SDK's pack_device.h). An explicit path wins.
   void OnConfigurePaths(rex::PathConfig& paths) override {
     MigrarNombresAntiguos(paths.config_path);
+    config_path_ = paths.config_path;  // the settings menu edits the file this build loads (fh1nx.toml)
     if (!paths.game_data_root.empty()) {
       return;
     }
@@ -67,11 +72,26 @@ class Fh1NxApp : public rex::ReXApp {
 
   // The PGO-instrumented build (FH1_PGO=generate) saves its counts to pgo/ every 2 minutes, when the game loses focus
   // (HOME menu: it may be closed from there) and at exit. Nothing in other builds.
-  void OnPostSetup() override { fh1nx::pgo::Start(); }
+  void OnPostSetup() override {
+    fh1nx::pgo::Start();
+    // Pinyon Shift's settings menu: the pause menu's SETTINGS row and L + R + Minus (fh1_menu.h).
+    menu_ = std::make_unique<fh1nx::MenuFh1>(
+        *this,
+        fh1nx::MenuFh1::Partes{[this] { return runtime(); }, [this] { return window(); },
+                               [this] { return immediate_drawer(); }, [this] { return game_data_root(); }},
+        config_path_);
+    menu_->Instalar();
+  }
+  // renut-nx's profiler window (fh1_show_profiler, the settings menu's DEVELOPER page).
+  void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override { fh1::perfil::Instalar(drawer); }
   void OnWindowFocusChanged(bool focused) override {
     if (!focused) fh1nx::pgo::DumpNow();
   }
-  void OnShutdown() override { fh1nx::pgo::Stop(); }
+  void OnShutdown() override {
+    menu_.reset();  // its host UI before the presenter and the drawer go
+    fh1::perfil::Desinstalar();  // before the drawer the window removes itself from
+    fh1nx::pgo::Stop();
+  }
 
   void OnPostInitLogging() override {
     fh1::ajustes::PedirPerfilGpu();
@@ -115,6 +135,8 @@ class Fh1NxApp : public rex::ReXApp {
 
   uint32_t claves_migradas_ = 0;
   std::filesystem::path migrado_;
+  std::filesystem::path config_path_;
+  std::unique_ptr<fh1nx::MenuFh1> menu_;
 };
 
 }  // namespace

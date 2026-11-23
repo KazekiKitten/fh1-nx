@@ -260,6 +260,8 @@ add_executable(fh1nx
     src/main.cpp
     src/fh1_static_modules.cpp
     src/fh1_dk_graphics.cpp
+    src/fh1_menu.cpp
+    src/fh1_perfil.cpp
     src/fh1_dk_apoyo.cpp
     src/fh1_guest_fixes.cpp
     src/fh1_reverb_nativo.cpp
@@ -385,6 +387,19 @@ if(FH1_PGO)
         target_compile_options(${_target} PRIVATE ${_fh1_pgo})
     endforeach()
     target_link_options(fh1nx PRIVATE ${_fh1_pgo})
+    # The SDK's own code runs hot too (2026-11-18, renut_nx_ultimate_base port 89): the GPU command decoder is rexgpu-fh1's
+    # CommandProcessor (the longest thread of a heavy race, branchy packet loops that PGO lays out), and rexruntime / rexcore /
+    # rexaudio / rexfilesystem are the kernel, threading, locks, XMA and file code every guest thread runs. They were compiled
+    # -O3 with no profile. Profile only: no LTO on them (four of the SDK's files hold --wrap definitions or top-level asm that LTO
+    # drops), so their objects are the same ones without the profile's layout and inlining decisions. The profile files are named
+    # by the object's path in the build folder (rexglue-sdk/...), the same in the generate and the use build.
+    foreach(_sdk_target rexgpu-fh1 rexruntime rexcore rexaudio rexfilesystem)
+        if(TARGET ${_sdk_target})
+            target_compile_options(${_sdk_target} PRIVATE ${_fh1_pgo})
+        else()
+            message(STATUS "fh1nx: PGO: SDK target ${_sdk_target} not found, skipped")
+        endif()
+    endforeach()
     message(STATUS "fh1nx: PGO ${FH1_PGO} (${_fh1_pgo_dir})")
 endif()
 

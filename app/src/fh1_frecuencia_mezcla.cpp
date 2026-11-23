@@ -8,10 +8,14 @@
 // Its mixing (the DSP graph, reverb, filters, mixes, channel resampling) is about half of FMOD's thread and scales
 // with the rate; the stream decoders do not. At 24000 the output ring is 24 kHz and Pinyon Shift's native output
 // plays each frame twice (app/pinyon/src/guest_native/fmod_output.cpp); the game's own XAudio2, when it plays FMOD's
-// voice, converts the rate itself. The sound loses what is above 12 kHz.
+// voice, converts the rate itself. The sound loses what is above 12 kHz (16 kHz at 32000).
 //
-// fh1_audio_mezcla_hz: 24000 (the default since 2026-10-28: FMOD's thread 26.0 -> 14.5 ms a frame on the console, the
-// player heard no difference) or 48000 (FMOD's own rate). Read once, when FMOD is created at boot.
+// fh1_audio_mezcla_hz: 32000 (the default since 2026-11-16), 24000 (the default from 2026-10-28 to then: FMOD's thread
+// 26.0 -> 14.5 ms a frame on the console, the player heard no difference) or 48000 (FMOD's own rate). Read once, when
+// FMOD is created at boot. At 32000 the native output (fmod_output.cpp, ReadBlockThird) takes 512 FMOD frames per three
+// host blocks (170, 171, 171) and interpolates each output frame (cubic). The first 32000 build had no such path: the
+// native output declined ("rate not 48000 or 24000"), the game's XAudio2 pass played the voice and 1.8 % of the audio
+// blocks had no data (all 0.00 % at 24000 and 48000 on the native output).
 
 #include <bit>
 #include <cstdint>
@@ -23,9 +27,9 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
-REXCVAR_DEFINE_INT32(fh1_audio_mezcla_hz, 24000, "FH1",
-                     "The rate FMOD mixes the game's sound at: 24000 (about half of FMOD's mixing work, sound above "
-                     "12 kHz lost) or 48000 (the game's own)")
+REXCVAR_DEFINE_INT32(fh1_audio_mezcla_hz, 32000, "FH1",
+                     "The rate FMOD mixes the game's sound at: 32000 (about two thirds of FMOD's mixing work, sound "
+                     "above 16 kHz lost), 24000 (about half, above 12 kHz lost) or 48000 (the game's own)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 extern "C" REX_FUNC(__imp__sub_82F90A00);
@@ -40,7 +44,7 @@ extern "C" REX_FUNC(sub_82F90A00) {
   const uint32_t sistema = ctx.r3.u32;
   __imp__sub_82F90A00(ctx, base);
   static const int32_t hz = REXCVAR_GET(fh1_audio_mezcla_hz);
-  if (hz != 24000 || !sistema) {
+  if ((hz != 32000 && hz != 24000) || !sistema) {
     return;
   }
   uint32_t antes;
@@ -50,7 +54,7 @@ extern "C" REX_FUNC(sub_82F90A00) {
     REXLOG_WARN("[audio] FMOD's mix rate at {:08X}+1188 is {}, not 48000: left as it is", sistema, antes);
     return;
   }
-  const uint32_t nueva = std::byteswap(uint32_t(24000));
+  const uint32_t nueva = std::byteswap(uint32_t(hz));
   std::memcpy(Host(base, sistema + 1188), &nueva, sizeof(nueva));
-  REXLOG_INFO("[audio] FMOD mixes at 24000 Hz (fh1_audio_mezcla_hz)");
+  REXLOG_INFO("[audio] FMOD mixes at {} Hz (fh1_audio_mezcla_hz)", hz);
 }

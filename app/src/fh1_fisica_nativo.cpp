@@ -32,6 +32,7 @@ extern "C" REX_FUNC(__imp__sub_82D2F070);
 extern "C" REX_FUNC(__imp__sub_82D1D4E8);
 extern "C" REX_FUNC(__imp__sub_82D2EC70);
 extern "C" REX_FUNC(__imp__sub_82D123D0);
+extern "C" REX_FUNC(__imp__sub_82D145B8);
 
 namespace {
 
@@ -59,6 +60,11 @@ Guardia g2F070{"two-body impulse sub_82D2F070"};
 Guardia g1D4E8{"frame separation sub_82D1D4E8"};
 Guardia g2EC70{"contact load sub_82D2EC70"};
 Guardia g123D0{"box planes sub_82D123D0"};
+Guardia g145B8{"box contact sub_82D145B8"};
+std::atomic<uint64_t> g_145B8_contactos{0}, g_145B8_sin_confirmar{0};
+// While sub_82D145B8's check runs the copy, sub_82D123D0 inside it must not run its own copy (which writes below the
+// frame, where the check looks for the collector's calls).
+thread_local bool t_planos_solo_nativo = false;
 
 bool MismoValor(uint32_t x, uint32_t y) {
   auto nan = [](uint32_t v) { return (v & 0x7F800000u) == 0x7F800000u && (v & 0x007FFFFFu) != 0; };
@@ -284,7 +290,7 @@ extern "C" REX_FUNC(sub_82D123D0) {
   const ResultadoPlanos r = Planos(ctx);
   uint8_t* const hp = Hp(base, pa);
   uint8_t* const hn = Hp(base, na);
-  if (!g.Verificar(n, modo)) {
+  if (!g.Verificar(n, modo) || t_planos_solo_nativo) {
     StoreV(hp, r.punto);
     StoreV(hn, r.normal);
     ctx.r3.s64 = r.r3;
@@ -302,6 +308,68 @@ extern "C" REX_FUNC(sub_82D123D0) {
   }
 }
 
+// The box contact computes its tests without writing anything; with a contact the copy runs the whole call (and makes
+// the collector's two calls). A checked call runs the copy and looks at the 32 bytes below the copy's frame, where a
+// callee of the collector saves its link register and registers: touched there with "no contact" from the native is
+// a difference (the native is turned off); untouched with "contact" is only counted (a callee without a frame).
+extern "C" REX_FUNC(sub_82D145B8) {
+  static const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
+  Guardia& g = g145B8;
+  const uint64_t n = g.llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+  if (n % 200000 == 0) {
+    REXLOG_INFO("[fisica] {}: {} calls, {} native (no contact), {} contacts handed to the copy, {} verified, {} "
+                "declined, {} differences, {} contacts the check could not confirm{}",
+                g.nombre, n, g.nativas.load(std::memory_order_relaxed),
+                g_145B8_contactos.load(std::memory_order_relaxed), g.verificadas.load(std::memory_order_relaxed),
+                g.declinadas.load(std::memory_order_relaxed), g.diferencias.load(std::memory_order_relaxed),
+                g_145B8_sin_confirmar.load(std::memory_order_relaxed),
+                g.apagada.load(std::memory_order_relaxed) ? " (turned OFF)" : "");
+  }
+  const uint32_t sp = ctx.r1.u32;
+  Regiones145B8 m;
+  if (modo == 0 || g.apagada.load(std::memory_order_relaxed) ||
+      !rex::ppc::g_fixed_fp_mode.load(std::memory_order_relaxed) || !Resolver145B8(base, ctx.r3.u32, sp, m)) {
+    if (modo != 0) g.declinadas.fetch_add(1, std::memory_order_relaxed);
+    __imp__sub_82D145B8(ctx, base);
+    return;
+  }
+  const Choque145B8 c = ChoqueCaja(m);
+  constexpr uint32_t kMarco = 400, kCentinela = 32;
+  const bool comprobable = sp > kMarco + kCentinela && UnaRegion(sp - kMarco - kCentinela, kCentinela) &&
+                           !g123D0.apagada.load(std::memory_order_relaxed);
+  if (!g.Verificar(n, modo) || !comprobable) {
+    if (c.contacto) {
+      g_145B8_contactos.fetch_add(1, std::memory_order_relaxed);
+      __imp__sub_82D145B8(ctx, base);
+      return;
+    }
+    ctx.r3.s64 = c.r3;
+    g.nativas.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  uint8_t* const centinela = Hp(base, sp - kMarco - kCentinela);
+  std::memset(centinela, 0xA5, kCentinela);  // free stack below the copy's frame
+  t_planos_solo_nativo = true;
+  __imp__sub_82D145B8(ctx, base);
+  t_planos_solo_nativo = false;
+  g.verificadas.fetch_add(1, std::memory_order_relaxed);
+  bool tocado = false;
+  for (uint32_t k = 0; k < kCentinela; ++k) tocado = tocado || centinela[k] != 0xA5;
+  if (c.contacto) {
+    g_145B8_contactos.fetch_add(1, std::memory_order_relaxed);
+    if (!tocado) g_145B8_sin_confirmar.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  if (!tocado) return;
+  g.diferencias.fetch_add(1, std::memory_order_relaxed);
+  if (modo != 2) g.apagada.store(true, std::memory_order_relaxed);
+  if (g.diferencias.load(std::memory_order_relaxed) <= 4) {
+    REXLOG_WARN("[fisica] {}: the native saw NO contact where the recompiled code called the collector (call {}, "
+                "object {:08X}){}",
+                g.nombre, n, ctx.r3.u32, modo != 2 ? ": this native is turned OFF for the session" : "");
+  }
+}
+
 // AI car physics at a lower rate (docs/progress.md, "four-core A/B" and the physics notes before it). sub_82D3A528 is
 // one car's update: steps = max(1, ceil(|dt| x rate / f2)), each step dt / steps, every step the whole model; the
 // rate is CarPhysicsUpdateHz (359) by the car's class (+20504: 1 reads global +372, others +368). Multiplying f2 by
@@ -311,6 +379,11 @@ REXCVAR_DEFINE_DOUBLE(fh1_fisica_ia_factor, 1.0, "FH1",
                       "Physics steps of the class 0 cars (taken to be the AI cars) divided by this: 1 the game's "
                       "(359 a second), 2 half. Larger steps can make springs and contacts less stable")
     .range(1.0, 4.0)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REXCVAR_DEFINE_BOOL(fh1_fisica_censo, false, "FH1",
+                    "Log every 30 s how many cars of each class sub_82D3A528 updates. Off: the hook takes no lock "
+                    "(it runs for every car update, on the game's main thread)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 extern "C" REX_FUNC(__imp__sub_82D3A528);
@@ -332,7 +405,8 @@ extern "C" REX_FUNC(sub_82D3A528) {
   const uint32_t clase = Load32(Hp(base, coche + 20504));
   // Only the world tick's call (sub_82D46EF8, f2 = 1.0); sub_82D3A978 and sub_82D3AAA8 pass their own f2, not studied.
   if (clase == 0 && factor != 1.0 && ctx.lr == 0x82D46F54) ctx.f2.f64 *= factor;
-  {
+  static const bool censo = REXCVAR_GET(fh1_fisica_censo);
+  if (censo) {
     // shortcut: 32 cars a class per report, enough for FH1's grids (8-12); a larger count shows as "32+".
     CochesPorClase& c = g_clases;
     const int k = clase == 0 ? 0 : 1;

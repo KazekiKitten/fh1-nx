@@ -38,3 +38,9 @@ Microsoft; this project isn't affiliated with Microsoft, Playground Games, Turn 
 A package that bundles FH1-nx with the game's files (for example an NSP with `game_root` inside) is not made, endorsed
 or supported by the FH1-nx authors: distributing the game's files infringes Microsoft's copyright, and such a package
 usually also breaks this license (see [docs/takedowns.md](docs/takedowns.md)).
+
+## SMAA
+
+`thirdparty/smaa/` holds SMAA (Subpixel Morphological Antialiasing: Jimenez, Echevarria, Masia, Navarro and Gutierrez), MIT
+licence (`thirdparty/smaa/LICENSE.txt`), taken from renut_nx_ultimate_base. The renderer compiles its `SMAA.hlsl` as GLSL
+(`src/renderer/fh1_dk_smaa.cpp`, `fh1_dk_smaa_fuente.inc`) and uses its two lookup textures (`AreaTex.h`, `SearchTex.h`).

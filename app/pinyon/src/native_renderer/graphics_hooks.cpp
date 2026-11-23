@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include <rex/cvar.h>
@@ -70,6 +71,11 @@ REXCVAR_DEFINE_UINT32(pinyon_shift_gpu_fence_spin_us, 20, "Pinyon Shift",
 // a restart, since the XMLs' values are overwritten.
 REXCVAR_DEFINE_BOOL(fh1_motion_blur, true, "FH1", "Motion blur (the scenarios' MotionBlur)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_BOOL(fh1_motion_blur_con_dr, true, "FH1",
+                    "The game's motion blur is off while dynamic resolution is on (fh1_dk_dr), and back when it is off: with it on "
+                    "the velocity pass at a scaled size put blocks of a neighbouring colour along the edges of cars and signs "
+                    "(2026-11-20; fh1_motion_blur = false, or DR off, took them away). Live. False: the blur stays on with DR")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(fh1_coches_conductor, true, "FH1",
                     "Draw the drivers in the cars (the scenarios' CarDrawDriver; also the player's)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
@@ -92,7 +98,43 @@ REXCVAR_DEFINE_DOUBLE(fh1_coches_lod_muy_lejos, -1.0, "FH1",
                       "CarLODTransDist veryfar (negative: the game's, 50)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
+// FH1-nx (docs/race-30fps-plan.md step 3): fewer draws in races without touching shadows or resolution. Each
+// value scales the game's (negative: the game's own). Gameplay render scenarios (the crowd and traffic controls)
+// and the track's grass distances.
+REXCVAR_DEFINE_DOUBLE(fh1_publico_cantidad, -1.0, "FH1",
+                      "Scale of the crowd's member counts at each detail level (CrowdLODCountScales, all four; "
+                      "negative: the game's, 1)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_publico_sprites_distancia, -1.0, "FH1",
+                      "CrowdSpriteDistScale: how far the crowd's sprites are drawn (negative: the game's, 1)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_trafico_lod_distancia, -1.0, "FH1",
+                      "Scale of the traffic cars' detail distances (CarLODTransDistTraffic, all six; negative: the "
+                      "game's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_hierba_distancia, -1.0, "FH1",
+                      "Scale of the track's grass fade distances (TrackSettings GrassFadeStart/EndDistance, 250 and "
+                      "280 m in Colorado; negative: the game's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+// FH1-nx (2026-11-12): TrackSettings screenAreaDistances (+1260 mainScene 350, +1264 cubeMap 70, +1268 mirror 8 in
+// Colorado; the mirror's 8 against the main scene's 350 says a smaller value culls small objects sooner). The depth
+// pass's value (+1272, 60) has its own setting: that pass (800-1,100 draws a heavy race frame, 2026-11-12) feeds the
+// shadow mask, so a small object it drops can take the shadow of what is behind it.
+REXCVAR_DEFINE_DOUBLE(fh1_area_pantalla_escena, -1.0, "FH1",
+                      "Scale of the main scene's small-object distance (TrackSettings screenAreaDistances mainScene, 350 "
+                      "in Colorado; smaller culls small objects sooner; negative: the game's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_area_pantalla_reflejos, -1.0, "FH1",
+                      "Scale of the reflection cube's and the mirror's small-object distances (screenAreaDistances "
+                      "cubeMap 70 and mirror 8; negative: the game's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+REXCVAR_DEFINE_DOUBLE(fh1_area_pantalla_profundidad, -1.0, "FH1",
+                      "Scale of the depth pass's small-object distance (screenAreaDistances depth, 60 in Colorado; "
+                      "smaller culls small objects from the shadow mask's depth sooner; negative: the game's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
 bool Fh1MascaraSombrasVista();  // FH1-nx: fh1_dk_destinos.cpp
+bool Fh1EscalaDinamicaActiva();  // FH1-nx: fh1_dk_destinos.cpp (fh1_dk_dr)
 
 namespace pinyon_shift::native_renderer {
 namespace {
@@ -198,13 +240,41 @@ void StoreBig32(uint8_t* field, uint32_t value) {
 
 // FH1-nx: the toml's options over what the XMLs set. Repeated every frame because an XML still
 // loading can overwrite a control after its scenario is first seen; it is a handful of stores.
-void ApplyScenarioOptions(rex::memory::Memory* memory) {
-  if (!REXCVAR_GET(fh1_motion_blur)) {
-    // All the scenarios, marked as set: only 7 XMLs set MotionBlur.
-    for (uint32_t scenario : all_scenarios) {
+// What a scenario's MotionBlur control held before dynamic resolution switched it off, so it can come back live.
+struct BlurGuardado {
+  bool marcado;
+  uint8_t valor;
+};
+std::unordered_map<uint32_t, BlurGuardado> blur_guardado;
+
+// The motion blur: off for good with fh1_motion_blur = false, and off while dynamic resolution is on (fh1_motion_blur_con_dr).
+void ApplyMotionBlur(rex::memory::Memory* memory) {
+  const bool fuera = !REXCVAR_GET(fh1_motion_blur) || (REXCVAR_GET(fh1_motion_blur_con_dr) && Fh1EscalaDinamicaActiva());
+  for (uint32_t scenario : all_scenarios) {
+    if (fuera) {
+      auto* control = memory->TranslateVirtual<uint8_t*>(scenario + 76);
+      if (rex::byte_swap(*reinterpret_cast<uint32_t*>(control)) != FH1_ADDR(0x8223C1CCu)) continue;
+      const uint32_t mascara = 1u << (4 % 32);
+      const bool marcado = (rex::byte_swap(*memory->TranslateVirtual<uint32_t*>(scenario + 36)) & mascara) != 0;
+      if (blur_guardado.find(scenario) == blur_guardado.end()) blur_guardado[scenario] = {marcado, control[4]};
+      // All the scenarios, marked as set: only 7 XMLs set MotionBlur.
       if (uint8_t* c = MarkedControl(memory, scenario, 76, FH1_ADDR(0x8223C1CCu), 4)) c[4] = 0;
+    } else if (const auto it = blur_guardado.find(scenario); it != blur_guardado.end()) {
+      auto* control = memory->TranslateVirtual<uint8_t*>(scenario + 76);
+      if (rex::byte_swap(*reinterpret_cast<uint32_t*>(control)) == FH1_ADDR(0x8223C1CCu)) {
+        control[4] = it->second.valor;
+        if (!it->second.marcado) {
+          auto* bits = memory->TranslateVirtual<uint32_t*>(scenario + 36);
+          *bits = rex::byte_swap(rex::byte_swap(*bits) & ~(1u << (4 % 32)));
+        }
+      }
+      blur_guardado.erase(it);
     }
   }
+}
+
+void ApplyScenarioOptions(rex::memory::Memory* memory) {
+  ApplyMotionBlur(memory);
   const bool driver = REXCVAR_GET(fh1_coches_conductor);
   const int32_t lod_min = REXCVAR_GET(fh1_coches_ia_lod_min);
   const int32_t thresholds[3] = {REXCVAR_GET(fh1_coches_lod1), REXCVAR_GET(fh1_coches_lod2),
@@ -241,6 +311,48 @@ void ApplyScenarioOptions(rex::memory::Memory* memory) {
           StoreBig32(c + 4 + i * 4, bits);
         }
       }
+    }
+  }
+}
+
+// FH1-nx: the race cuts (fh1_publico_*, fh1_trafico_lod_distancia, fh1_hierba_distancia). A control is found by its
+// class's vtable (slot 0 returns the id, slot 2 the XML name: CarLODTransDistTraffic 11 at 0x8223BEE4,
+// CrowdSpriteDistScale 27 at 0x8223C550, CrowdLODCountScales 28 at 0x8223BF5C), its floats from +4. Scaled once, as
+// the game loads the control (PinyonShiftRenderSettingLoaded): never written again, so a scenario the game frees and
+// reuses is never touched (they were written every frame until 2026-11-06).
+struct CorteControl {
+  uint32_t id, vtable, floats;
+  double (*escala)();
+};
+const CorteControl kCortes[] = {
+    {11, FH1_ADDR(0x8223BEE4u), 6, [] { return REXCVAR_GET(fh1_trafico_lod_distancia); }},
+    {27, FH1_ADDR(0x8223C550u), 1, [] { return REXCVAR_GET(fh1_publico_sprites_distancia); }},
+    {28, FH1_ADDR(0x8223BF5Cu), 4, [] { return REXCVAR_GET(fh1_publico_cantidad); }},
+};
+
+float LoadFloat(const uint8_t* p) {
+  uint32_t bits;
+  std::memcpy(&bits, p, sizeof(bits));
+  bits = rex::byte_swap(bits);
+  float value;
+  std::memcpy(&value, &bits, sizeof(value));
+  return value;
+}
+void StoreFloat(uint8_t* p, float value) {
+  uint32_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  bits = rex::byte_swap(bits);
+  std::memcpy(p, &bits, sizeof(bits));
+}
+
+// A control the game has just loaded: scaled when it is one of the race cuts.
+void ApplyRaceCutOnLoad(uint8_t* control) {
+  const uint32_t vtable = rex::byte_swap(*reinterpret_cast<const uint32_t*>(control));
+  for (const CorteControl& corte : kCortes) {
+    const double escala = corte.escala();
+    if (vtable != corte.vtable || escala < 0) continue;
+    for (uint32_t i = 0; i < corte.floats; ++i) {
+      StoreFloat(control + 4 + i * 4, float(LoadFloat(control + 4 + i * 4) * escala));
     }
   }
 }
@@ -373,6 +485,10 @@ void PinyonShiftObserveTitleDrawPacketPublish(PPCRegister&, PPCRegister&, PPCReg
 // timeout; this blocks first, until the command processor writes guest
 // memory, so the loop re-checks the fence without burning the core. The
 // 1 ms bound keeps the predicate's timeout and kick logic running.
+// FH1-nx (2026-11-14): the title's fence waits, for the command threads' report (fh1_dk_graphics.cpp): calls of the
+// predicate with the fence not reached, the ones that blocked, and the time blocked.
+std::atomic<uint64_t> g_fh1_fence_wait_calls{0}, g_fh1_fence_wait_blocks{0}, g_fh1_fence_wait_ns{0};
+
 void PinyonShiftGpuFenceWait(PPCRegister& r3) {
   if (!REXCVAR_GET(pinyon_shift_block_on_gpu_fence)) {
     return;
@@ -394,6 +510,7 @@ void PinyonShiftGpuFenceWait(PPCRegister& r3) {
   if (!fence_address || load(fence_address) != last_seen) {
     return;
   }
+  g_fh1_fence_wait_calls.fetch_add(1, std::memory_order_relaxed);
   // Fences a few microseconds away are cheaper to catch spinning.
   const auto spin_end =
       Clock::now() + std::chrono::microseconds(REXCVAR_GET(pinyon_shift_gpu_fence_spin_us));
@@ -408,6 +525,10 @@ void PinyonShiftGpuFenceWait(PPCRegister& r3) {
   }
   const auto wait_start = Clock::now();
   rex::system::WaitForGpuWrite(sequence, std::chrono::milliseconds(1));
+  g_fh1_fence_wait_blocks.fetch_add(1, std::memory_order_relaxed);
+  g_fh1_fence_wait_ns.fetch_add(
+      uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wait_start).count()),
+      std::memory_order_relaxed);
   PERF_counter_inc(kTitleGpuFenceWaitCount);
   PERF_counter_add(kTitleGpuFenceWaitNs, std::chrono::duration_cast<std::chrono::nanoseconds>(
                                              Clock::now() - wait_start)
@@ -422,6 +543,7 @@ void PinyonShiftGpuFenceWait(PPCRegister& r3) {
 void PinyonShiftRenderSettingLoaded(PPCRegister& r26, PPCRegister& r30) {
   auto* memory = rex::system::kernel_state()->memory();
   auto* control = memory->TranslateVirtual<uint32_t*>(r30.u32);
+  ApplyRaceCutOnLoad(reinterpret_cast<uint8_t*>(control));
   {
     std::lock_guard<std::mutex> lock(render_scenarios_mutex);
     if (std::find(all_scenarios.begin(), all_scenarios.end(), r26.u32) == all_scenarios.end()) {
@@ -445,6 +567,35 @@ void PinyonShiftRenderSettingLoaded(PPCRegister& r26, PPCRegister& r30) {
   render_scenarios.push_back(scenario);
   SetEnvMapRate(memory, scenario, applied_env_rate);
   if (shadows_skipped) SetShadowsSkipped(memory, scenario, true);
+}
+
+// FH1-nx (fh1_hierba_distancia): the track settings' loader (sub_82D505C0, r3 the settings, through their vtable)
+// stores GrassFadeStartDistance at +728 and GrassFadeEndDistance at +732 (pinyon_shift_recomp.187.cpp). Wrapped here
+// instead of hooked, so the generated code (and its PGO profile) stays as it is. Scaled once, after the loader.
+extern "C" REX_FUNC(__imp__sub_82D505C0);
+extern "C" REX_FUNC(sub_82D505C0) {
+  const uint32_t ajustes = ctx.r3.u32;
+  __imp__sub_82D505C0(ctx, base);
+  uint8_t* a = rex::system::kernel_state()->memory()->TranslateVirtual<uint8_t*>(ajustes);
+  const auto escalar_area = [&](uint32_t desplazamiento, double escala, const char* nombre) {
+    const float valor = LoadFloat(a + desplazamiento);
+    if (escala < 0 || !(valor > 0 && valor < 100000)) return;  // not set, or not a distance
+    StoreFloat(a + desplazamiento, float(valor * escala));
+    REXLOG_INFO("[recortes] track settings {:08X}: screenAreaDistances {} {} -> {}", ajustes, nombre, valor,
+                valor * escala);
+  };
+  escalar_area(1260, REXCVAR_GET(fh1_area_pantalla_escena), "mainScene");
+  escalar_area(1264, REXCVAR_GET(fh1_area_pantalla_reflejos), "cubeMap");
+  escalar_area(1268, REXCVAR_GET(fh1_area_pantalla_reflejos), "mirror");
+  escalar_area(1272, REXCVAR_GET(fh1_area_pantalla_profundidad), "depth");
+  if (REXCVAR_GET(fh1_hierba_distancia) < 0) return;
+  const float inicio = LoadFloat(a + 728), fin = LoadFloat(a + 732);
+  if (!(inicio > 0 && fin >= inicio && fin < 100000)) return;  // not grass distances
+  const double escala = REXCVAR_GET(fh1_hierba_distancia);
+  StoreFloat(a + 728, float(inicio * escala));
+  StoreFloat(a + 732, float(fin * escala));
+  REXLOG_INFO("[recortes] track settings {:08X}: grass fades from {} to {} m (the game's x {})", ajustes, inicio, fin,
+              escala);
 }
 
 // The title's gamma ramp builder (sub_82C28070, r3 the display object, f1 the

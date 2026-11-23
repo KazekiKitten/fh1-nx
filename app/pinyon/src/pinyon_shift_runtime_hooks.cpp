@@ -164,6 +164,15 @@ REXCVAR_DEFINE_DOUBLE(pinyon_shift_step_backpressure_max_hold_ms, 50.0, "Pinyon 
                       "render thread before it runs anyway (ms)")
     .range(5.0, 250.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_INT32(pinyon_shift_step_backpressure_lead, 2, "Pinyon Shift",
+                     "With pinyon_shift_step_backpressure, a step is held while the main loop is this many steps "
+                     "ahead of the render thread's swaps (2: the title's own rule, one step in flight beside the "
+                     "frame being rendered). 3 or 4 keep the simulation running while a frame's commands are still "
+                     "being made: on the Switch the swap comes about 70 ms after a step starts, so with 2 the main "
+                     "thread sat held 80 % of the time and the frame period was (step + latency) / 2 (FH1-nx, "
+                     "2026-11-19). Costs one frame of input delay per step, and some frames show two steps of motion")
+    .range(2, 5)
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pinyon_shift_step_pacing_log, false, "Pinyon Shift",
                     "Log each second how many simulation steps ran between the title's "
                     "frames and how far their game time strays from wall time (#381)")
@@ -7183,6 +7192,48 @@ std::atomic<bool> g_step_raise_held{false};
 // under g_step_gate_mutex).
 std::mutex g_step_gate_mutex;
 int64_t g_step_gate_base = 0;
+// Timeline of the step gate, for the 10 s step_gate event: when the last step started, and sums of the time from a step's
+// start to its swap, between steps and between swaps (nanoseconds, steady clock). A swap finishes the OLDEST step in flight (with
+// a lead of 3 that one started two steps ago), so the start times wait in a small queue.
+std::atomic<int64_t> g_step_start_ns{0};
+std::mutex g_step_fifo_mutex;
+int64_t g_step_fifo[8] = {};
+uint32_t g_step_fifo_head = 0, g_step_fifo_n = 0;
+void PushStepStart(int64_t ns) {
+  std::lock_guard lock(g_step_fifo_mutex);
+  if (g_step_fifo_n == 8) {  // swaps stopped (loading, paused): the oldest start is stale
+    g_step_fifo_head = (g_step_fifo_head + 1) % 8;
+    --g_step_fifo_n;
+  }
+  g_step_fifo[(g_step_fifo_head + g_step_fifo_n++) % 8] = ns;
+}
+// `keep`: the steps still in flight after this swap (StepLead, which the gate adjusts when frames swap with no step, or a step
+// waited out the hold limit): the queue never holds more than that. Without it steps the gate did not count (more steps than
+// swaps for a while) filled the queue and the oldest start was several periods old: step_to_swap read 300 ms (veinte26 log).
+bool PopStepStart(int64_t& ns, int64_t keep) {
+  std::lock_guard lock(g_step_fifo_mutex);
+  if (!g_step_fifo_n) return false;  // a swap with no step (loading, paused)
+  ns = g_step_fifo[g_step_fifo_head];
+  g_step_fifo_head = (g_step_fifo_head + 1) % 8;
+  --g_step_fifo_n;
+  while (int64_t(g_step_fifo_n) > std::max<int64_t>(keep, 0)) {
+    g_step_fifo_head = (g_step_fifo_head + 1) % 8;
+    --g_step_fifo_n;
+  }
+  return true;
+}
+std::atomic<int64_t> g_step_to_swap_ns{0}, g_step_to_swap_n{0};
+std::atomic<int64_t> g_step_period_ns{0}, g_step_period_n{0};
+std::atomic<int64_t> g_swap_period_ns{0}, g_swap_period_n{0};
+std::atomic<int64_t> g_last_swap_ns{0};
+int64_t SteadyNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// The mean of a sum and its count since the last report (both reset).
+double Ms(std::atomic<int64_t>& sum, std::atomic<int64_t>& n) {
+  const int64_t s = sum.exchange(0, std::memory_order_relaxed), c = n.exchange(0, std::memory_order_relaxed);
+  return c ? double(s) / double(c) / 1e6 : 0.0;
+}
 // The title's step event handle and its vblank count since the last raise
 // (sub_8247C678, decision at 0x8247C6F0).
 constexpr uint32_t kStepEventHandle = FH1_ADDR(0x832E1260u);
@@ -7214,13 +7265,24 @@ void RaiseStepEvent() {
 // between the swaps. Logged every second as simulation.step_pacing.
 void PinyonShiftNoteTitleSwap() {
   g_title_swaps.fetch_add(1, std::memory_order_release);
+  {
+    const int64_t now_ns = SteadyNs();
+    if (int64_t start = 0; PopStepStart(start, StepLead()) && now_ns - start < 2'000'000'000) {
+      g_step_to_swap_ns.fetch_add(now_ns - start, std::memory_order_relaxed);
+      g_step_to_swap_n.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (const int64_t last = g_last_swap_ns.exchange(now_ns, std::memory_order_relaxed); last && now_ns - last < 500'000'000) {
+      g_swap_period_ns.fetch_add(now_ns - last, std::memory_order_relaxed);
+      g_swap_period_n.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
   if (g_step_raise_held.load(std::memory_order_acquire)) {
     // A raise is held for this swap: raise it now rather than at the next
     // vblank, so a frame that missed its vblank pair still gets its step.
     bool raise = false;
     {
       std::lock_guard lock(g_step_gate_mutex);
-      if (g_step_raise_held.load(std::memory_order_relaxed) && StepLead() < 2) {
+      if (g_step_raise_held.load(std::memory_order_relaxed) && StepLead() < REXCVAR_GET(pinyon_shift_step_backpressure_lead)) {
         g_step_raise_held.store(false, std::memory_order_release);
         raise = true;
       }
@@ -7316,7 +7378,7 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
         g_step_gate_base += lead;
         lead = 0;
       }
-      if (lead >= 2) {
+      if (lead >= REXCVAR_GET(pinyon_shift_step_backpressure_lead)) {
         if (held_since == Clock::time_point{}) {
           held_since = now;
           ++holds;
@@ -7350,7 +7412,11 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
                                               {"holds", fmt::format("{}", holds)},
                                               {"swap_raises", fmt::format("{}", swap_raises)},
                                               {"timeouts", fmt::format("{}", timeouts)},
-                                              {"held_ms", fmt::format("{:.1f}", held_ms)}});
+                                              {"held_ms", fmt::format("{:.1f}", held_ms)},
+                                              {"lead", fmt::format("{}", REXCVAR_GET(pinyon_shift_step_backpressure_lead))},
+                                              {"step_to_swap_ms", fmt::format("{:.1f}", Ms(g_step_to_swap_ns, g_step_to_swap_n))},
+                                              {"step_period_ms", fmt::format("{:.1f}", Ms(g_step_period_ns, g_step_period_n))},
+                                              {"swap_period_ms", fmt::format("{:.1f}", Ms(g_swap_period_ns, g_swap_period_n))}});
     }
     report = now;
     raises = holds = swap_raises = timeouts = 0;
@@ -7360,6 +7426,14 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
 
 void PinyonShiftObserveSimulationDelta(PPCRegister& f31) {
   g_simulation_steps.fetch_add(1, std::memory_order_release);
+  {
+    const int64_t now_ns = SteadyNs();
+    PushStepStart(now_ns);
+    if (const int64_t last = g_step_start_ns.exchange(now_ns, std::memory_order_relaxed); last && now_ns - last < 500'000'000) {
+      g_step_period_ns.fetch_add(now_ns - last, std::memory_order_relaxed);
+      g_step_period_n.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
   double seconds = f31.f64;
   if (!std::isfinite(seconds) || seconds < 0.0 || seconds > 0.25) {
     PROFILE_SIMULATION_DELTA_INVALID();

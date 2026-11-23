@@ -1,0 +1,109 @@
+// FH1-nx: the settings menu on the Switch (fh1_menu.h).
+
+#include "fh1_menu.h"
+
+#include "fh1_menu_filas.h"
+
+#include <chrono>
+
+#include <rex/cvar.h>
+#include <rex/logging.h>
+#include <rex/rex_app.h>
+#include <rex/runtime.h>
+#include <rex/graphics/graphics_system.h>
+#include <rex/input/input_system.h>
+#include <rex/ui/keybinds.h>
+#include <rex/ui/window.h>
+#include <rex/ui/windowed_app_context.h>
+
+#include "config/host_config.h"
+#include "pinyon_shift_runtime_hooks.h"
+#include "ui/hostui/host_ui.h"
+#include "ui/settings_menu.h"
+
+REXCVAR_DEFINE_BOOL(fh1_menu_combo, true, "FH1",
+                    "The controller chord pad_chord_game_menu (L + R + Minus) opens the settings menu anywhere; B or "
+                    "RESUME closes it (the pause menu's SETTINGS row opens it too: pinyon_shift_pause_settings)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+namespace fh1nx {
+
+MenuFh1::MenuFh1(rex::ReXApp& app, Partes partes, std::filesystem::path config_path)
+    : app_(app), partes_(std::move(partes)), config_path_(std::move(config_path)) {}
+
+MenuFh1::~MenuFh1() {
+  if (combo_registrado_) {
+    rex::ui::UnregisterBind("bind_game_menu");
+  }
+  PinyonShiftSetPauseSettingsHandler(nullptr);
+  host_ui_.reset();  // before the drawer and the presenter go
+}
+
+void MenuFh1::Instalar() {
+  // The SETTINGS row is pressed on a guest thread; the menu lives on the UI thread.
+  PinyonShiftSetPauseSettingsHandler([this] {
+    if (rex::ui::Window* window = partes_.window()) {
+      window->app_context().CallInUIThreadDeferred([this] { Alternar(); });
+    }
+  });
+  // The SDK's chord (input_system.cpp, ApplyPadChord) fires this from the guest's pad read and hides the chord's
+  // buttons from the game while they are all held. While the menu is open the game reads no input, so the chord
+  // cannot close it: B or RESUME does.
+  if (REXCVAR_GET(fh1_menu_combo)) {
+    rex::ui::RegisterBind("bind_game_menu", "F6", "Open the settings menu", [this] {
+      if (rex::ui::Window* window = partes_.window()) {
+        window->app_context().CallInUIThreadDeferred([this] { Alternar(); });
+      }
+    });
+    combo_registrado_ = true;
+  }
+  // MASTER VOLUME (PinyonShiftApp does this on PC).
+  pinyon_shift::ui::ApplyMasterVolume();
+  rex::cvar::RegisterChangeCallback("pinyon_shift_master_volume",
+                                    [](std::string_view, std::string_view) { pinyon_shift::ui::ApplyMasterVolume(); });
+}
+
+void MenuFh1::Alternar() {
+  const int64_t ahora_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+  if (!menu::AlternarFueraDeRebote(ahora_ms, ultimo_alternar_ms_)) {
+    return;
+  }
+  ultimo_alternar_ms_ = ahora_ms;
+  if (host_ui_ && host_ui_->is_open()) {
+    host_ui_->Close();
+    return;
+  }
+  if (no_disponible_) {
+    return;
+  }
+  auto fallar = [this](const char* por_que) {
+    no_disponible_ = true;
+    REXLOG_WARN("[menu] {}: the settings menu is not available this session", por_que);
+  };
+  rex::Runtime* runtime = partes_.runtime();
+  rex::ui::Presenter* presenter =
+      runtime && runtime->graphics_system() ? runtime->graphics_system()->presenter() : nullptr;
+  if (!presenter || !partes_.drawer() || !partes_.window()) {
+    REXLOG_WARN("[menu] presentation is not ready yet");
+    return;  // early in the start: a later press tries again
+  }
+  if (!config_) {
+    config_ = std::make_unique<pinyon_shift::config::HostConfig>(config_path_);
+  }
+  if (!config_->Load()) {
+    return fallar(("cannot read " + config_path_.string()).c_str());
+  }
+  if (!host_ui_) {
+    host_ui_ = std::make_unique<pinyon_shift::hostui::HostUi>(
+        app_, *presenter, *partes_.drawer(), *partes_.window(),
+        static_cast<rex::input::InputSystem*>(runtime->input_system()), partes_.game_data_root());
+  }
+  // No services: the PC's achievements, mods, photos and trainer are not part of the Switch menu.
+  if (!host_ui_->Open(pinyon_shift::ui::CreateSettingsMenu(*host_ui_, *config_))) {
+    return fallar("the game's UI fonts or textures did not load (game_root/media/ui)");
+  }
+}
+
+}  // namespace fh1nx

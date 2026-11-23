@@ -13,4 +13,4 @@ fh1_coches_lod_cerca = 8.0
 fh1_coches_lod_lejos = 13.0
 fh1_coches_lod_muy_lejos = 25.0
 
-fh1_antialiasing = "fxaa"
+fh1_antialiasing = "smaa"

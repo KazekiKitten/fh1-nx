@@ -31,11 +31,37 @@
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_peticion.h"
 #include "fh1_nativo_shaders.h"
+#include "fh1_perfil.h"
 
 extern "C" bool RexSwitchPinCurrentThreadToCore(int core);  // the SDK's core/threading_switch.h
 extern "C" void RexSwitchSystemCoreDescribe(char* out, size_t out_len);
 extern "C" bool RexSwitchCoreIdleSample(int core, unsigned long long* idle_ticks, unsigned long long* at_ticks);
+extern "C" uint32_t RexSwitchCaptureButtonPresses();  // the SDK's windowed_app_context_switch.cpp
+extern "C" bool RexSwitchWantCaptureButton(bool want);
+extern "C" bool RexSwitchSetCurrentThreadPriorityOk(int priority);  // the SDK's core/threading_switch.h
+REXCVAR_DEFINE_STRING(fh1_volcado_disparo, "captura", "FH1",
+                      "What dumps the next frame to captures/ (the debug frame capture, only without gpu_record_thread): "
+                      "captura (default): the Switch's Capture button; the system then takes no screenshot of its own "
+                      "for a short press. palancas: L3 + R3 held together, the system's screenshots as usual")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+REXCVAR_DEFINE_INT32(fh1_hilo_decodificador_nucleo, -1, "FH1",
+                     "With gpu_record_thread (the command thread split in two): the core of the thread that decodes the "
+                     "game's GPU commands; the one that records the draws takes fh1_hilo_comandos_nucleo. -1: not "
+                     "pinned (any of the game's cores)")
+    .range(-1, 3)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_INT32(fh1_hilo_decodificador_prioridad, -1, "FH1",
+                     "With gpu_record_thread: the Horizon priority (0x1C-0x3B, lower is higher) of the thread that decodes the "
+                     "game's GPU commands, set when it starts. -1: the SDK's (0x2C). Meant for the decoder on core 3 "
+                     "(fh1_hilo_decodificador_nucleo = 3) at 0x2E, below the mixer (0x2D) and the XMA decoder (0x2B), so that core's "
+                     "idle time (the audio threads use about a quarter of it) goes to the decoder, which would otherwise take 53 % of "
+                     "a game core, and the audio threads still preempt it")
+    .range(-1, 0x3B)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DECLARE(bool, gpu_record_thread);
+extern std::atomic<uint64_t> g_fh1_fence_wait_calls, g_fh1_fence_wait_blocks, g_fh1_fence_wait_ns;  // graphics_hooks.cpp
+REXCVAR_DECLARE(bool, fh1_saltar_buffers_mosaico);
 REXCVAR_DEFINE_INT32(fh1_hilo_comandos_nucleo, 1, "FH1",
                      "Core the GPU command thread is pinned to (-1: free over the process's cores)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
@@ -44,7 +70,7 @@ REXCVAR_DEFINE_STRING(fh1_renderer, "deko3d", "FH1",
 // The SDK's Switch profiler reads these by name (src/ui/switch_perf.cpp): stack sampling every 1 ms into
 // logs/rex/rex_profile.log, for finding where a thread spins (sa2-nx defines them in its app the same way).
 REXCVAR_DEFINE_BOOL(switch_profile_stacks, false, "FH1",
-                    "Sample every thread's stack each 1 ms into the profile report (slows the game a little)");
+                    "Sample the threads' stacks into the profile report every switch_profile_stacks_ms (1 by default; the veinte27 tomls use 10); slows the game a little");
 REXCVAR_DEFINE_INT32(fh1_capture_every, 0, "FH1",
                      "Every N swaps, save the front buffer to captures/ next to the NRO (0 = never; see "
                      "fh1_capture_max)");
@@ -62,6 +88,10 @@ REXCVAR_DEFINE_INT32(fh1_cargas_por_bytes, 2, "FH1",
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 // Off by default since 2026-10-28: the console's sessions replaced 8-15 buffers in thousands of swaps while its scans,
 // captures and their lists cost the ring thread about 4-5 % (docs/progress.md).
+REXCVAR_DEFINE_BOOL(fh1_sin_hash_estado, true, "FH1",
+                    "Command thread: skip the SDK's register state hash, which only the Vulkan backend reads (the same "
+                    "registers either way)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 REXCVAR_DEFINE_BOOL(fh1_saltar_buffers_mosaico, false, "FH1",
                     "Untiled predicated tiling: a later tile's indirect buffer that only sets state and draws, and "
                     "whose bytes and loaded memory repeat a capture, is replaced by the registers and shaders it "
@@ -85,6 +115,21 @@ void AlSwap(uint64_t ultimo_gpu_ns);  // fh1_video_nativo.cpp
 REXCVAR_DECLARE(int32_t, fh1_untile_height);
 // The FPS cap (src/renderer/fh1_ajustes_graficos.cpp): "30", "60" or "unlimited".
 REXCVAR_DECLARE(std::string, fh1_limite_fps);
+// 2026-11-21, from blur-nx's display-sync round (docs/cpu-threads-breakdown-1118.md and display_sync.cpp there): its
+// limiter's own 33.3 ms timer slid against the display's refresh, so a frame finished just after a refresh waited
+// almost a refresh more and now and then one was shown three refreshes and the next one. The same shape shows in FH1's
+// own console logs: veinte31's 53-199-draw windows (CPU work 0.3-3.2 ms a frame) had the limiter waiting about 29 ms,
+// yet the frames took 35.0-35.4 ms (28.3-28.6 fps): the wait's wake latency went on top of the slot. This wakes in
+// steps shorter than the time left and yields the last stretch, so a late wake shortens the next step instead of being
+// added to the frame. false = one sleep for the whole slot, as before (the A/B).
+REXCVAR_DEFINE_BOOL(fh1_dk_limite_precision, true, "FH1",
+                    "The FPS cap's wait aims its sleep earlier by the lateness it has measured and holds the last "
+                    "stretch by yielding, so a sleeping thread is not rescheduled after the slot (false: as before)");
+REXCVAR_DEFINE_INT32(fh1_dk_limite_giro_us, 2000, "FH1",
+                     "fh1_dk_limite_precision: the last stretch, in microseconds before the slot, spent yielding "
+                     "instead of sleeping (0: none; up to 5000). A sleeping thread on this console was not scheduled "
+                     "again for about as long as it slept, so the frame's release has to be held by a running one")
+    .range(0, 5000);
 
 namespace fh1nx {
 
@@ -153,10 +198,44 @@ bool Deko3dCommandProcessor::SetupContext() {
   char nucleos[192];
   RexSwitchSystemCoreDescribe(nucleos, sizeof(nucleos));
   REXLOG_INFO("{}", nucleos);
-  const int32_t nucleo = REXCVAR_GET(fh1_hilo_comandos_nucleo);
-  if (nucleo >= 0) {
-    REXLOG_INFO("Command thread on core {}: {}", nucleo, RexSwitchPinCurrentThreadToCore(nucleo) ? "pinned" : "refused");
+  // gpu_record_thread: this thread only decodes, and the recorder (the draws, deko3d) takes the command thread's core
+  // at its first swap (IssueSwap).
+  const bool partido = REXCVAR_GET(gpu_record_thread) && SupportsRecordThread();
+  if (REXCVAR_GET(gpu_record_thread) && !partido) {
+    REXLOG_WARN("[fh1-dk] gpu_record_thread is not used: it needs fh1_saltar_buffers_mosaico = false");
   }
+  const int32_t nucleo = partido ? REXCVAR_GET(fh1_hilo_decodificador_nucleo) : REXCVAR_GET(fh1_hilo_comandos_nucleo);
+  if (nucleo >= 0) {
+    REXLOG_INFO("{} thread on core {}: {}", partido ? "Decoder" : "Command", nucleo,
+                RexSwitchPinCurrentThreadToCore(nucleo) ? "pinned" : "refused");
+  }
+  if (partido) {
+    if (const int32_t prioridad = REXCVAR_GET(fh1_hilo_decodificador_prioridad); prioridad >= 0) {
+      REXLOG_INFO("Decoder thread priority 0x{:X}: {}", prioridad,
+                  RexSwitchSetCurrentThreadPriorityOk(prioridad) ? "set" : "refused");
+    }
+  }
+  grabador_por_fijar_ = partido;
+  {
+    // The settings a performance log is read with, in one line (2026-11-13).
+    static constexpr const char* kAjustes[] = {
+        "gpu_record_thread", "gpu_decode_time_callbacks", "gpu_decode_time_max_lag", "gpu_wait_sees_pending_fences", "gpu_skip_later_tiles", "gpu_prefetch_ib_bytes",
+        "fh1_saltar_buffers_mosaico", "fh1_hilo_comandos_nucleo", "fh1_hilo_decodificador_nucleo", "fh1_hilo_decodificador_prioridad",
+        "switch_system_core", "thread_event_address_wait", "switch_guest_priority_entries", "switch_audio_avoid_core", "fh1_limite_fps",
+        "fh1_antialiasing", "fh1_msaa", "fh1_dk_recorte_faros", "fh1_sombras_sin_vegetacion", "fh1_fisica_ia_factor",
+        "fh1_coches_ia_lod_min", "fh1_coches_lod_cerca", "fh1_coches_lod_lejos", "fh1_coches_lod_muy_lejos",
+        "fh1_publico_cantidad", "fh1_publico_sprites_distancia", "fh1_trafico_lod_distancia", "fh1_hierba_distancia",
+        "fh1_area_pantalla_escena", "fh1_area_pantalla_reflejos", "fh1_area_pantalla_profundidad",
+        "pinyon_shift_fh1_env_map_rate", "fh1_dk_geometria_mb", "fh1_dk_perfil_gpu_s", "fh1_switch_gpu_mhz",
+        "fh1_nativo_fisica", "fh1_nativo_mezcla", "fh1_nativo_reverb", "fh1_audio_mezcla_hz", "fh1_dk_envio_parcial",
+        "fh1_dk_copias_sin_barrera", "fh1_dk_copias_union", "fh1_smaa_mascara"};
+    std::string linea;
+    for (const char* nombre : kAjustes) {
+      linea += fmt::format(" {}={}", nombre, rex::cvar::GetFlagByName(nombre));
+    }
+    REXLOG_INFO("[fh1-dk] settings:{}", linea);
+  }
+  hilo_decodificador_ = threadGetCurHandle();
   // The settings the output pass reads while playing (fh1_antialiasing, fh1_posproceso*): without this they were
   // never read, and FXAA could not be turned on.
   fh1::ajustes::VigilarAjustesEnVivo();
@@ -164,6 +243,9 @@ bool Deko3dCommandProcessor::SetupContext() {
   untile_tiling_ = alto != 0;
   untile_select_all_ = untile_tiling_;
   registros_rapidos_ = REXCVAR_GET(fh1_registros_rapidos);  // read once: a static local is an atomic guard per call
+  // The base class's register state hash and epochs are read only by the Vulkan backend: without them a state run is
+  // one swap-copy and a single write skips the hash (fh1_sin_hash_estado).
+  track_register_state_ = !REXCVAR_GET(fh1_sin_hash_estado);
 
   // Without the files the game still runs (as with the null backend) and the log says what is missing.
   const std::filesystem::path carpeta = Carpeta();
@@ -291,9 +373,40 @@ void Deko3dCommandProcessor::Tocar(uint32_t primero, uint32_t ultimo) {
   }
 }
 
+// Tocar(i, i) without the range arithmetic: a single write touches at most one of the generations.
+inline __attribute__((always_inline)) void Deko3dCommandProcessor::TocarUno(uint32_t i) {
+  if (i >= 0x4000) {
+    if (i <= 0x47FF) {
+      if (i <= 0x43FF) {
+        ++generacion_constantes_vs_;
+      } else {
+        ++generacion_constantes_ps_;
+      }
+      const uint32_t r = (i - 0x4000) >> 2;
+      constantes_sucias_[r >> 6] |= uint64_t(1) << (r & 63);
+    } else if (i < 0x48C0) {
+      ++generacion_fetch_;  // kRegFetch is 0x4800
+    }
+  } else if (i >= 0x2000 && i < 0x2400) {
+    ++generacion_encuadre_;
+  }
+}
+
 void Deko3dCommandProcessor::WriteRegister(uint32_t index, uint32_t value) {
+  // The state registers (0x2000 on: render state, constants, fetch, booleans and loops) store their value and nothing
+  // else in the base class (its side effects are scratch, coherency and the gamma ramp, all below 0x2000), and with
+  // fh1_sin_hash_estado it keeps no state hash: stored here without its virtual call, bounds checks and switch. Most
+  // single writes are these; with gpu_record_thread every one reaches the recorder this way (~18 % of it, 2026-11-10).
+  if (index >= 0x2000 && index < gr::RegisterFile::kRegisterCount && !track_register_state_ && !capturando_) {
+    uint32_t& registro = register_file_->values[index];
+    if (registro != value) {
+      TocarUno(index);
+      registro = value;
+    }
+    return;
+  }
   if (index < gr::RegisterFile::kRegisterCount && register_file_->values[index] != value) {
-    Tocar(index, index);
+    TocarUno(index);
   }
   MarcarEscritos(index, 1);
   CommandProcessor::WriteRegister(index, value);
@@ -335,7 +448,50 @@ void Deko3dCommandProcessor::WriteRegistersHost(uint32_t start_index, const uint
   if (num_registers) {
     Tocar(start_index, start_index + num_registers - 1);
   }
-  CommandProcessor::WriteRegistersHost(start_index, values, num_registers);
+  // The recorder's runs are ~12 a draw of 3-4 registers: through the base class each one cost a range test for side
+  // effects and a libc memcpy call (8.7 % + 6.7 % of the recorder, console profile 2026-11-18). State registers
+  // (0x2000 on) have no side effect (see WriteRegister above): copied here, four at a time and the tail unrolled.
+  if (start_index >= 0x2000 && uint64_t(start_index) + num_registers <= gr::RegisterFile::kRegisterCount &&
+      !track_register_state_ && !capturando_) {
+    uint32_t* destino = register_file_->values + start_index;
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= num_registers; i += 4) {
+      vst1q_u32(destino + i, vld1q_u32(values + i));
+    }
+#endif
+    switch (num_registers - i) {  // 0-3 left (or all of them off arm64: a loop)
+      case 3: destino[i + 2] = values[i + 2]; [[fallthrough]];
+      case 2: destino[i + 1] = values[i + 1]; [[fallthrough]];
+      case 1: destino[i] = values[i]; [[fallthrough]];
+      case 0: return;
+      default:
+        std::memcpy(destino + i, values + i, size_t(num_registers - i) * sizeof(uint32_t));
+        return;
+    }
+  }
+  // Host-order values stored as they are (the recorder's register runs with gpu_record_thread: the base class's
+  // WriteRegistersHost swaps them into a scratch buffer and back).
+  WriteRegistersHostBase(start_index, values, num_registers);
+}
+
+// ---- gpu_record_thread: the SDK's decoder / recorder split (docs/command-thread-plan.md section C)
+
+bool Deko3dCommandProcessor::SupportsRecordThread() const {
+  // Not with the later-tile buffer capture: it marks the recorder's register writes while the decoder walks the buffer.
+  return !REXCVAR_GET(fh1_saltar_buffers_mosaico);
+}
+
+gr::Shader* Deko3dCommandProcessor::IdentifyShaderOnDecoder(gr::xenos::ShaderType shader_type, uint32_t guest_address,
+                                                            const uint32_t* host_address, uint32_t dword_count) {
+  return IdentificarShader(shader_type, guest_address, host_address, dword_count);
+}
+
+void Deko3dCommandProcessor::OnIdentifiedShaderLoaded(gr::xenos::ShaderType shader_type, gr::Shader* shader) {
+  (void)shader;
+  if (shader_type == gr::xenos::ShaderType::kVertex) {
+    ++generacion_vs_;  // as LoadShader: every VS load
+  }
 }
 
 // ---- Shaders
@@ -344,7 +500,6 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
                                                const uint32_t* host_address, uint32_t dword_count) {
   Fase("shader load");
   struct Fin { Deko3dCommandProcessor* c; ~Fin() { c->Fase("packets"); } } fin_fase{this};
-  (void)guest_address;
   const bool vertices = shader_type == gr::xenos::ShaderType::kVertex;
   if (vertices) {
     ++generacion_vs_;  // every VS load: D3D patches the microcode (fh1_nativo_peticion.h)
@@ -352,6 +507,17 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   if (capturando_) {
     (vertices ? captura_.carga_vs : captura_.carga_ps) = true;
   }
+  return IdentificarShader(shader_type, guest_address, host_address, dword_count);
+}
+
+// The shader of a load, from its microcode as it is now. With gpu_record_thread this runs on the decoder and nothing
+// else touches what it uses (ultimos_cargados_, cache_cargados_, shaders_, cargas_, the library's lookup): the
+// recorder only reads the ShaderDk it returns, which never changes once made.
+Deko3dCommandProcessor::ShaderDk* Deko3dCommandProcessor::IdentificarShader(gr::xenos::ShaderType shader_type,
+                                                                            uint32_t guest_address,
+                                                                            const uint32_t* host_address,
+                                                                            uint32_t dword_count) {
+  const bool vertices = shader_type == gr::xenos::ShaderType::kVertex;
   // The same program reloaded from the same address (most of the ~3,900 loads a frame): its bytes compared with the
   // ones that address held last time instead of hashed (XXH3 over ~0.7 KB a load was a few ms a frame at 1 GHz).
   // Any byte that differs (D3D's patches of a vertex shader's fetches) takes the hash below.
@@ -370,14 +536,14 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
   }
   UltimoCargado& ultimo = *encontrado;
   static const int32_t por_bytes = REXCVAR_GET(fh1_cargas_por_bytes);
-  ++cargas_.cargas;
+  Sumar(cargas_.cargas);
   const size_t bytes = size_t(dword_count) * 4;
   if (por_bytes >= 1) {
     UltimoCargado::Version& ultima = ultimo.versiones[0];
     if (ultima.shader && ultima.crudo.size() == dword_count) {
       // A pixel shader by a sample of its words (it loads unpatched: the same address holds the same program until
       // the game puts another one there, which changes the sample).
-      if (!vertices && por_bytes >= 2 && cargas_muestreo_) {
+      if (!vertices && por_bytes >= 2 && cargas_muestreo_.load(std::memory_order_relaxed)) {
         const uint32_t* a = ultima.crudo.data();
         const uint32_t n = dword_count;
         const uint32_t borde = std::min<uint32_t>(n, 16);
@@ -388,22 +554,22 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
           const uint32_t m = std::min<uint32_t>(16, n - i);
           igual = std::memcmp(a + i, host_address + i, m * 4) == 0;
         }
-        if (igual && cargas_.guardia < kMuestrasCargaGuardia) {
-          ++cargas_.guardia;
+        if (igual && cargas_.guardia.load(std::memory_order_relaxed) < kMuestrasCargaGuardia) {
+          Sumar(cargas_.guardia);
           if (std::memcmp(a, host_address, bytes) != 0) {
-            cargas_muestreo_ = false;
+            cargas_muestreo_.store(false, std::memory_order_relaxed);
             igual = false;
             REXLOG_WARN("[fh1-dk] shader loads: the SAMPLE of the pixel shader at {:08X} ({} dwords) missed a "
                         "difference the whole compare saw, after {} sampled compares: sampling is turned OFF",
-                        guest_address, dword_count, cargas_.guardia);
+                        guest_address, dword_count, cargas_.guardia.load(std::memory_order_relaxed));
           }
         }
         if (igual) {
-          ++cargas_.por_muestra;
+          Sumar(cargas_.por_muestra);
           return ultima.shader;
         }
       } else if (std::memcmp(ultima.crudo.data(), host_address, bytes) == 0) {
-        ++cargas_.por_bytes;
+        Sumar(cargas_.por_bytes);
         return ultima.shader;
       }
     }
@@ -414,12 +580,12 @@ gr::Shader* Deko3dCommandProcessor::LoadShader(gr::xenos::ShaderType shader_type
           std::memcmp(version.crudo.data(), host_address, bytes) == 0) {
         std::rotate(ultimo.versiones.begin(), ultimo.versiones.begin() + std::ptrdiff_t(v),
                     ultimo.versiones.begin() + std::ptrdiff_t(v) + 1);
-        ++cargas_.por_version;
+        Sumar(cargas_.por_version);
         return ultimo.versiones[0].shader;
       }
     }
   }
-  ++cargas_.con_huella;
+  Sumar(cargas_.con_huella);
   // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
   const uint64_t hash = XXH3_64bits(host_address, bytes) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
   auto it = shaders_.find(hash);
@@ -616,6 +782,7 @@ bool Deko3dCommandProcessor::DropsLaterTileDraws() const {
 }
 
 void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length) {
+  // Depth 0: a segment of the primary ring (Direct3D's own stream); 1 and deeper: the display lists it runs.
   // The outermost buffer entered in a later tile is timed, at any depth (the [fh1-dk] later-tile time line every 600
   // swaps); the buffers nested in it are inside its time.
   static thread_local bool midiendo = false;
@@ -660,56 +827,77 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
     CommandProcessor::ExecuteIndirectBuffer(ptr, length);
     return;
   }
-  bool repetido = false;
-  if (b.valido && (!b.predicado || (b.bin_select == bin_select_ && b.bin_mask == bin_mask_))) {
-    repetido = HuellaBufferMosaico(ptr, length, b) == b.huella;
-    if (!repetido) ++cuentas_.rechazos_cambiado;
-    // Its scratch registers: replaced only while none of them is written back to memory.
-    if (repetido && (b.rasgunos & register_file_->values[gr::XE_GPU_REG_SCRATCH_UMSK])) {
-      repetido = false;
-      ++cuentas_.rechazos_rasgunos;
-    }
-    // Its waits: each condition true now, or the buffer is decoded (and waits) as it is.
-    for (const EsperaMosaico& e : b.esperas) {
-      if (repetido && !EsperaCumplida(e)) {
-        repetido = false;
-        ++cuentas_.rechazos_espera;
-      }
-    }
-  } else if (b.valido) {
+  if (b.valido && b.predicado && (b.bin_select != bin_select_ || b.bin_mask != bin_mask_)) {
     ++cuentas_.rechazos_bins;
-  }
-  if (repetido) {
-    const uint32_t* t = b.tramos.data();
-    const uint32_t* fin = t + b.tramos.size();
-    while (t < fin) {
-      const uint32_t primero = t[0], cuantos = t[1];
-      WriteRegistersFromMem(primero, const_cast<uint32_t*>(t + 2), cuantos);
-      t += 2 + cuantos;
-    }
-    if (b.carga_vs) {
-      ++generacion_vs_;
-      active_vertex_shader_ = b.vs;
-    }
-    if (b.carga_ps) {
-      active_pixel_shader_ = b.ps;
-    }
-    if (b.cambia_bins) {
-      bin_select_ = b.salida_bin_select;
-      bin_mask_ = b.salida_bin_mask;
-    }
-    for (const auto& [direccion, bytes] : b.escrituras) {
-      std::memcpy(memory_->TranslatePhysical(direccion), bytes.data(), bytes.size());
-    }
+  } else if (b.valido && ReemplazarBufferMosaico(ptr, length, b)) {
     ++cuentas_.buffers_saltados;
-    cuentas_.palabras_saltadas += length;
-    for (const auto& [direccion, palabras] : b.anidados) {
-      cuentas_.palabras_saltadas += palabras;
-    }
+    cuentas_.palabras_saltadas += PalabrasBufferMosaico(length, b);
     return;
   }
-  // Decode it, capturing its effect.
-  const uint64_t entrada_select = bin_select_, entrada_mask = bin_mask_;
+  if (CapturarBufferMosaico(ptr, length, b)) {
+    ++cuentas_.buffers_capturados;
+  }
+}
+
+uint64_t Deko3dCommandProcessor::PalabrasBufferMosaico(uint32_t length, const BufferMosaico& b) {
+  uint64_t palabras = length;
+  for (const auto& [direccion, n] : b.anidados) palabras += n;
+  return palabras;
+}
+
+bool Deko3dCommandProcessor::ReemplazarBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b) {
+  if (HuellaBufferMosaico(ptr, length, b) != b.huella) {
+    ++cuentas_.rechazos_cambiado;
+    return false;
+  }
+  if (!EfectoAplicable(b)) {
+    return false;
+  }
+  AplicarEfecto(b);
+  return true;
+}
+
+bool Deko3dCommandProcessor::EfectoAplicable(const BufferMosaico& b) {
+  // Its scratch registers: replaced only while none of them is written back to memory.
+  if (b.rasgunos & register_file_->values[gr::XE_GPU_REG_SCRATCH_UMSK]) {
+    ++cuentas_.rechazos_rasgunos;
+    return false;
+  }
+  // Its waits: each condition true now, or the buffer is decoded (and waits) as it is.
+  for (const EsperaMosaico& e : b.esperas) {
+    if (!EsperaCumplida(e)) {
+      ++cuentas_.rechazos_espera;
+      return false;
+    }
+  }
+  return true;
+}
+
+void Deko3dCommandProcessor::AplicarEfecto(const BufferMosaico& b) {
+  const uint32_t* t = b.tramos.data();
+  const uint32_t* fin = t + b.tramos.size();
+  while (t < fin) {
+    const uint32_t primero = t[0], cuantos = t[1];
+    WriteRegistersFromMem(primero, const_cast<uint32_t*>(t + 2), cuantos);
+    t += 2 + cuantos;
+  }
+  if (b.carga_vs) {
+    ++generacion_vs_;
+    active_vertex_shader_ = b.vs;
+  }
+  if (b.carga_ps) {
+    active_pixel_shader_ = b.ps;
+  }
+  if (b.cambia_bins) {
+    bin_select_ = b.salida_bin_select;
+    bin_mask_ = b.salida_bin_mask;
+  }
+  for (const auto& [direccion, bytes] : b.escrituras) {
+    std::memcpy(memory_->TranslatePhysical(direccion), bytes.data(), bytes.size());
+  }
+}
+
+void Deko3dCommandProcessor::EmpezarCaptura() {
   CapturaMosaico& c = captura_;
   if (c.generaciones.empty()) {
     c.generaciones.resize(gr::RegisterFile::kRegisterCount);
@@ -727,6 +915,32 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
   c.predicado = c.cambia_bins = false;
   c.rasgunos = 0;
   c.limpia = true;
+}
+
+void Deko3dCommandProcessor::TramosDeCaptura(std::vector<uint32_t>& tramos) {
+  // The written registers as runs of their end values, in guest byte order (WriteRegistersFromMem's input).
+  CapturaMosaico& c = captura_;
+  std::sort(c.escritos.begin(), c.escritos.end());
+  tramos.clear();
+  for (size_t k = 0; k < c.escritos.size();) {
+    size_t f = k + 1;
+    while (f < c.escritos.size() && c.escritos[f] == c.escritos[f - 1] + 1) {
+      ++f;
+    }
+    tramos.push_back(c.escritos[k]);
+    tramos.push_back(uint32_t(f - k));
+    for (size_t j = k; j < f; ++j) {
+      tramos.push_back(rex::byte_swap(register_file_->values[c.escritos[j]]));
+    }
+    k = f;
+  }
+}
+
+bool Deko3dCommandProcessor::CapturarBufferMosaico(uint32_t ptr, uint32_t length, BufferMosaico& b) {
+  // Decode it, capturing its effect.
+  const uint64_t entrada_select = bin_select_, entrada_mask = bin_mask_;
+  CapturaMosaico& c = captura_;
+  EmpezarCaptura();
   c.limpia = EscanearBufferMosaico(ptr, length);
   capturando_ = true;
   CommandProcessor::ExecuteIndirectBuffer(ptr, length);
@@ -735,7 +949,7 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
   if (!c.limpia) {
     ++cuentas_.buffers_rechazados;
     ++b.rechazos;
-    return;
+    return false;
   }
   b.predicado = c.predicado;
   b.cambia_bins = c.cambia_bins;
@@ -756,24 +970,10 @@ void Deko3dCommandProcessor::ExecuteIndirectBuffer(uint32_t ptr, uint32_t length
   b.ps = active_pixel_shader_;
   b.salida_bin_select = bin_select_;
   b.salida_bin_mask = bin_mask_;
-  // The written registers as runs of their end values, in guest byte order (WriteRegistersFromMem's input).
-  std::sort(c.escritos.begin(), c.escritos.end());
-  b.tramos.clear();
-  for (size_t k = 0; k < c.escritos.size();) {
-    size_t f = k + 1;
-    while (f < c.escritos.size() && c.escritos[f] == c.escritos[f - 1] + 1) {
-      ++f;
-    }
-    b.tramos.push_back(c.escritos[k]);
-    b.tramos.push_back(uint32_t(f - k));
-    for (size_t j = k; j < f; ++j) {
-      b.tramos.push_back(rex::byte_swap(register_file_->values[c.escritos[j]]));
-    }
-    k = f;
-  }
+  TramosDeCaptura(b.tramos);
   b.huella = HuellaBufferMosaico(ptr, length, b);
   b.valido = true;
-  ++cuentas_.buffers_capturados;
+  return true;
 }
 
 // ---- Draws, resolves, swaps
@@ -809,9 +1009,8 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   if (alto) {
     // A later tile's draw: the first tile drew its objects over the whole height.
     const int32_t ventana_y = int32_t(((r[kRegWindowOffset] >> 16) & 0x7FFF) << 17) >> 17;
-    if (ventana_y && PaseDeMosaico() != 0) {
-      ++cuentas_.mosaicos_saltados;
-      ++untile_skipped_draws_;
+    if (ventana_y && DrawTilingPass() != 0) {
+      ++cuentas_.mosaicos_saltados;  // (untile_skipped_draws_ is the decoder's count)
       return true;
     }
   }
@@ -864,16 +1063,16 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   peticion.generacion_fetch = generacion_fetch_;
   peticion.generacion_encuadre = generacion_encuadre_;
   peticion.alto_destilado = alto;
-  peticion.primer_mosaico = alto && PaseDeMosaico() == 0;
+  peticion.primer_mosaico = alto && DrawTilingPass() == 0;  // the decoder's at this draw's packet
   destinos_->Dibujar(peticion);
   ++cuentas_.dibujos;
   VigilarPalabra("a draw", 0);
   for (auto it = literales_deshacer_.rbegin(); it != literales_deshacer_.rend(); ++it) {
-    WriteRegister(it->first, it->second);
+    escribir(it->first, it->second);
   }
   if (trazando_) {
     // Per (tile pass, window offset, color target base): how the traced frame's draws are spread.
-    const uint64_t clave = (uint64_t(uint32_t(PaseDeMosaico() + 1)) << 48) | (uint64_t(r[kRegWindowOffset]) << 16) |
+    const uint64_t clave = (uint64_t(uint32_t(DrawTilingPass() + 1)) << 48) | (uint64_t(r[kRegWindowOffset]) << 16) |
                            (r[kRegColorInfo] & 0xFFF);
     ++dibujos_trazados_[clave];
   }
@@ -923,7 +1122,7 @@ bool Deko3dCommandProcessor::IssueCopy() {
                 copias_trazadas_++, r.rb_copy_dest_base, r.rb_copy_dest_pitch, info, (info >> 7) & 0x3F,
                 int32_t(((info >> 16) & 0x3F) << 26) >> 26, r.rb_copy_control, r.rb_surface_info,
                 r.rb_color_info[0], r.rb_depth_info, r.pa_sc_window_offset, r.pa_sc_window_scissor_tl,
-                r.pa_sc_window_scissor_br, bin_mask(), bin_select(), PaseDeMosaico(), r.fetch_vertices[0],
+                r.pa_sc_window_scissor_br, bin_mask(), bin_select(), DrawTilingPass(), r.fetch_vertices[0],
                 r.fetch_vertices[1]);
   }
   destinos_->Copiar(r);
@@ -1075,29 +1274,60 @@ void Deko3dCommandProcessor::VolcadoAlSwap(uint32_t frontbuffer_ptr) {
     }
     return;
   }
-  // L3 + R3 dumps the next frame; each new press (the sticks released in between) another, up to kMaxVolcados a
-  // session (each is about 75 MB on the SD card).
+  if (record_split()) {
+    return;  // a frame dump records packets on the decoder and draws on the recorder: not with gpu_record_thread
+  }
+  // The Capture button (fh1_volcado_disparo captura, the default) or L3 + R3 dumps the next frame; each new press
+  // (for the sticks, released in between) another, up to kMaxVolcados a session (each is about 75 MB on the SD card).
   constexpr uint32_t kMaxVolcados = 8;
+  static const bool con_captura = REXCVAR_GET(fh1_volcado_disparo) != "palancas";
   if (volcados_hechos_ >= kMaxVolcados) {
+    // The dumps are used up: the Capture button goes back to the system's screenshots.
+    static bool devuelto = false;
+    if (con_captura && !devuelto) {
+      devuelto = true;
+      RexSwitchWantCaptureButton(false);
+    }
     return;
   }
-  static PadState mando{};
-  static bool preparado = false;
-  if (!preparado) {
-    padInitializeAny(&mando);  // HID is configured by the SDK's input driver
-    preparado = true;
+  const char* disparo = "Capture";
+  if (con_captura) {
+    // A short press of the Capture button, counted by the SDK's applet hook. Asking for the message is what makes the
+    // system leave its own screenshot out for it, so it is asked for only once a dump can happen.
+    static uint32_t vistas = 0;
+    static bool pedido = false;
+    if (!pedido) {
+      pedido = true;
+      vistas = RexSwitchCaptureButtonPresses();
+      REXLOG_INFO("[fh1-dk] the Capture button dumps a frame (fh1_volcado_disparo = captura): {}",
+                  RexSwitchWantCaptureButton(true) ? "asked the system for its press" : "refused");
+      return;
+    }
+    const uint32_t ahora = RexSwitchCaptureButtonPresses();
+    if (ahora == vistas) {
+      return;
+    }
+    vistas = ahora;
+  } else {
+    static PadState mando{};
+    static bool preparado = false;
+    if (!preparado) {
+      padInitializeAny(&mando);  // HID is configured by the SDK's input driver
+      preparado = true;
+    }
+    padUpdate(&mando);
+    const uint64_t botones = padGetButtons(&mando);
+    const bool pulsados = (botones & HidNpadButton_StickL) && (botones & HidNpadButton_StickR);
+    if (!pulsados) {
+      volcado_soltado_ = true;
+      return;
+    }
+    if (!volcado_soltado_) {
+      return;  // still held from the last dump
+    }
+    volcado_soltado_ = false;
+    disparo = "L3 + R3";
   }
-  padUpdate(&mando);
-  const uint64_t botones = padGetButtons(&mando);
-  const bool pulsados = (botones & HidNpadButton_StickL) && (botones & HidNpadButton_StickR);
-  if (!pulsados) {
-    volcado_soltado_ = true;
-    return;
-  }
-  if (!volcado_soltado_) {
-    return;  // still held from the last dump
-  }
-  volcado_soltado_ = false;
   ++volcados_hechos_;
   std::error_code error;
   const std::filesystem::path carpeta = rex::filesystem::GetExecutableFolder() / "captures";
@@ -1107,9 +1337,9 @@ void Deko3dCommandProcessor::VolcadoAlSwap(uint32_t frontbuffer_ptr) {
                                                 std::make_unique<EspejoCpu>(*memory_), cuadro,
                                                 carpeta / ("frame_" + std::to_string(cuadro) + ".fh1frame"));
   captura_de_volcado_ = cuadro;
-  REXLOG_INFO("[fh1-dk] L3 + R3: dumping frame {} to captures/frame_{}.fh1frame ({} of {} this session); its front "
+  REXLOG_INFO("[fh1-dk] {}: dumping frame {} to captures/frame_{}.fh1frame ({} of {} this session); its front "
               "buffer and resolved textures to captures/frame_{}.bin and frame_{}_res/",
-              cuadro, cuadro, volcados_hechos_, kMaxVolcados, cuadro, cuadro);
+              disparo, cuadro, cuadro, volcados_hechos_, kMaxVolcados, cuadro, cuadro);
 }
 
 // The draw's inputs for the frame dump: the vertex buffers its library entry fetches (ShaderDk is never analyzed,
@@ -1154,9 +1384,39 @@ void Deko3dCommandProcessor::LimitarRitmo() {
   const std::string limite = REXCVAR_GET(fh1_limite_fps);
   const uint64_t periodo = limite == "30" ? 1'000'000'000ull / 30 : limite == "60" ? 1'000'000'000ull / 60 : 0;
   uint64_t ahora = AhoraNs();
+  exceso_limite_ns_ = 0;
   if (periodo && proximo_swap_ns_ > ahora && proximo_swap_ns_ - ahora <= periodo) {
-    std::this_thread::sleep_for(std::chrono::nanoseconds(proximo_swap_ns_ - ahora));
-    ahora = AhoraNs();
+    static const bool precision = REXCVAR_GET(fh1_dk_limite_precision);
+    if (!precision) {
+      std::this_thread::sleep_for(std::chrono::nanoseconds(proximo_swap_ns_ - ahora));
+      ahora = AhoraNs();
+    } else {
+      // fh1_dk_limite_precision: a sleep that long woke after the slot on the console (veinte31's low-draw windows:
+      // about 1.7 ms of a 35.0 ms frame), so the sleep is aimed earlier by the lateness measured so far and the last
+      // stretch is held by yielding. Yielding costs the recorder thread (the one waiting, and here with the core to
+      // itself) the stretch's CPU, but only when the frame has that much slack: at 2,000+ draws the limiter does not
+      // wait at all and none of this runs.
+      constexpr uint64_t kPasoNs = 1'500'000, kCortoNs = 150'000;
+      const uint64_t giro = std::min<uint64_t>(uint64_t(REXCVAR_GET(fh1_dk_limite_giro_us)) * 1000, periodo / 2);
+      if (latencia_limite_ns_ > periodo / 4) latencia_limite_ns_ = periodo / 4;  // a stall, not this wait's shape
+      const uint64_t atraso = giro + latencia_limite_ns_;
+      const uint64_t objetivo = proximo_swap_ns_ > atraso ? proximo_swap_ns_ - atraso : 0;
+      uint64_t despierto = ahora;
+      for (uint32_t vueltas = 0; vueltas < 4096 && despierto < objetivo; ++vueltas) {
+        const uint64_t resto = objetivo - despierto;
+        std::this_thread::sleep_for(std::chrono::nanoseconds(resto > kPasoNs + kCortoNs ? resto - kPasoNs : kCortoNs));
+        despierto = AhoraNs();
+      }
+      if (despierto > objetivo && despierto - objetivo < periodo / 4) {
+        latencia_limite_ns_ = (latencia_limite_ns_ * 7 + (despierto - objetivo)) / 8;
+      }
+      ahora = despierto;
+      for (uint32_t vueltas = 0; vueltas < 65536 && ahora < proximo_swap_ns_; ++vueltas) {
+        std::this_thread::yield();
+        ahora = AhoraNs();
+      }
+    }
+    if (ahora > proximo_swap_ns_) exceso_limite_ns_ = ahora - proximo_swap_ns_;
   }
   // From the slot when on time (no drift), from now when late or after a change of cap.
   proximo_swap_ns_ = periodo ? (proximo_swap_ns_ + periodo > ahora ? proximo_swap_ns_ : ahora) + periodo : 0;
@@ -1165,8 +1425,17 @@ void Deko3dCommandProcessor::LimitarRitmo() {
 void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                        uint32_t frontbuffer_height) {
   Fase("swap (present)");
-  if (destinos_) {  // the movies' CPU boost, from the GPU time of the works finished since the last swap
-    static uint64_t ns_previos = 0, ultimo_ns = 0;
+  if (grabador_por_fijar_) {
+    // gpu_record_thread: this is the recorder (every draw, copy and swap runs here): the command thread's core.
+    grabador_por_fijar_ = false;
+    if (const int32_t nucleo = REXCVAR_GET(fh1_hilo_comandos_nucleo); nucleo >= 0) {
+      REXLOG_INFO("Recorder thread on core {}: {}", nucleo,
+                  RexSwitchPinCurrentThreadToCore(nucleo) ? "pinned" : "refused");
+    }
+  }
+  static uint64_t ultimo_ns = 0;  // GPU time of the works finished since the last swap
+  if (destinos_) {  // the movies' CPU boost, from it
+    static uint64_t ns_previos = 0;
     uint64_t ns = 0, trabajos = 0;
     destinos_->TiempoGpu(ns, trabajos);
     if (ns > ns_previos) {
@@ -1176,7 +1445,143 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
     fh1::video_nativo::AlSwap(ultimo_ns);
   }
   struct Fin { Deko3dCommandProcessor* c; ~Fin() { c->Fase("packets"); } } fin_fase{this};
+  // The command threads' CPU in this frame: this one's and, with gpu_record_thread, the decoder's (the busier one
+  // decides whether the CPU sets the frame rate).
+  double cpu_ms = 0.0, grabador_ms = 0.0, decodificador_ms = 0.0;
+  {
+    uint64_t propio = 0, decodificador = 0;
+    svcGetInfo(&propio, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, UINT64_MAX);
+    if (record_split() && hilo_decodificador_) {
+      svcGetInfo(&decodificador, InfoType_ThreadTickCount, hilo_decodificador_, UINT64_MAX);
+    }
+    if (ticks_grabador_ && propio >= ticks_grabador_) {
+      grabador_ms = double(armTicksToNs(propio - ticks_grabador_)) / 1e6;
+      cpu_ms = grabador_ms;
+    }
+    if (ticks_decodificador_ && decodificador >= ticks_decodificador_) {
+      decodificador_ms = double(armTicksToNs(decodificador - ticks_decodificador_)) / 1e6;
+      cpu_ms = std::max(cpu_ms, decodificador_ms);
+    }
+    ticks_grabador_ = propio;
+    ticks_decodificador_ = decodificador;
+  }
+  const uint64_t antes_de_esperar = AhoraNs();
   LimitarRitmo();
+  const double espera_ms = double(AhoraNs() - antes_de_esperar) / 1e6;
+  const double exceso_ms = double(exceso_limite_ns_) / 1e6;
+  fh1::perfil::AlSwap(double(ultimo_ns) / 1e6, destinos_ ? destinos_->HuecoGpuMs() : -1.0, 1.0, espera_ms, cpu_ms,
+                      cuentas_.dibujos);
+  fh1::perfil::Detalle(record_split() ? decodificador_ms : -1.0, grabador_ms,
+                       destinos_ ? destinos_->CuadrosSobre50() : 0.0);
+  static uint64_t inicio_muestra_ns = 0, swaps_muestra = 0;  // the decoder timing sample below
+  {
+    // The decoder's time by packet class, sampled for ~1 s after each 10 s report (decode_timing_: two counter reads a
+    // packet, so not left on). Per frame: the time and the number of packets of each class, and the time a packet takes.
+    if (decode_timing_.load(std::memory_order_relaxed) && AhoraNs() - inicio_muestra_ns >= 1'000'000'000ull) {
+      decode_timing_.store(false, std::memory_order_relaxed);
+      static constexpr const char* kClases[kDecodeTimingClasses] = {"type-0 registers", "draws", "constants",
+                                                                    "shader loads", "bin masks", "other type-3",
+                                                                    "type-1/2", "-"};
+      const double cuadros_m = double(std::max<uint64_t>(1, cuentas_.swaps - swaps_muestra));
+      double total_ms = 0.0;
+      std::string lista;
+      for (uint32_t k = 0; k < 7; ++k) {
+        const double ms = double(armTicksToNs(decode_timing_ticks_[k])) / 1e6 / cuadros_m;
+        total_ms += ms;
+        if (decode_timing_calls_[k]) {
+          lista += fmt::format(" {} {:.2f} ms ({:.0f} packets, {:.2f} us each);", kClases[k], ms,
+                               double(decode_timing_calls_[k]) / cuadros_m,
+                               double(armTicksToNs(decode_timing_ticks_[k])) / 1e3 / double(decode_timing_calls_[k]));
+        }
+      }
+      REXLOG_INFO("[fh1-dk] decoder time by packet class (sampled {:.1f} s, {:.0f} frames), a frame:{} timed in all "
+                  "{:.1f} ms (the rest of the decoder's CPU is the loop between packets, indirect buffers and waits)",
+                  double(AhoraNs() - inicio_muestra_ns) / 1e9, cuadros_m, lista, total_ms);
+    }
+  }
+  {
+    // Every 10 s: where the command threads' time went, a frame (2026-11-13, for the 20 FPS work).
+    static double suma_dec = 0.0, suma_grab = 0.0, suma_espera = 0.0, max_dec = 0.0, max_grab = 0.0;
+    static double suma_exceso = 0.0, max_exceso = 0.0;
+    static uint64_t cuadros = 0, desde_ns = 0, dibujos_antes = 0;
+    suma_dec += decodificador_ms, suma_grab += grabador_ms, suma_espera += espera_ms;
+    suma_exceso += exceso_ms, max_exceso = std::max(max_exceso, exceso_ms);
+    max_dec = std::max(max_dec, decodificador_ms), max_grab = std::max(max_grab, grabador_ms);
+    ++cuadros;
+    const uint64_t ahora_ns = AhoraNs();
+    if (!desde_ns) desde_ns = ahora_ns;
+    if (ahora_ns - desde_ns >= 10'000'000'000ull) {
+      const double n = double(cuadros), s = double(ahora_ns - desde_ns) / 1e9;
+      REXLOG_INFO("[fh1-dk] command threads, last {:.0f} s: {:.1f} frames/s (frame {:.1f} ms), {:.0f} draws a frame; "
+                  "CPU a frame: {} {:.1f} ms (longest {:.1f}), {} {:.1f} ms (longest {:.1f}); the frame limiter "
+                  "waited {:.1f} ms a frame and woke {:.2f} ms late (longest {:.2f}); {}",
+                  s, n / s, 1000.0 * s / n, double(cuentas_.dibujos - dibujos_antes) / n,
+                  record_split() ? "decoder" : "(no decoder thread)", suma_dec / n, max_dec,
+                  record_split() ? "recorder" : "command thread", suma_grab / n, max_grab, suma_espera / n,
+                  suma_exceso / n, max_exceso,
+                  record_split() ? "two threads (gpu_record_thread)" : "one thread");
+      suma_exceso = 0.0, max_exceso = 0.0;
+      if (record_split() && !decode_timing_.load(std::memory_order_relaxed)) {
+        std::memset(decode_timing_ticks_, 0, sizeof(decode_timing_ticks_));
+        std::memset(decode_timing_calls_, 0, sizeof(decode_timing_calls_));
+        inicio_muestra_ns = AhoraNs();
+        swaps_muestra = cuentas_.swaps;
+        decode_timing_.store(true, std::memory_order_relaxed);
+      }
+      {
+        // The game's render thread against the fence the recorder stores (EVENT_WRITE_SHD): how often it found the
+        // fence not reached, how often it then blocked, and for how long, a frame.
+        static uint64_t llamadas_antes = 0, bloqueos_antes = 0, ns_antes = 0;
+        const uint64_t llamadas = g_fh1_fence_wait_calls.load(std::memory_order_relaxed);
+        const uint64_t bloqueos = g_fh1_fence_wait_blocks.load(std::memory_order_relaxed);
+        const uint64_t ns_fence = g_fh1_fence_wait_ns.load(std::memory_order_relaxed);
+        REXLOG_INFO("[fh1-dk] the game's fence waits, a frame: {:.1f} checks with the fence not reached, {:.1f} blocked, "
+                    "{:.2f} ms blocked ({:.2f} ms each)",
+                    double(llamadas - llamadas_antes) / n, double(bloqueos - bloqueos_antes) / n,
+                    double(ns_fence - ns_antes) / 1e6 / n,
+                    bloqueos > bloqueos_antes ? double(ns_fence - ns_antes) / 1e6 / double(bloqueos - bloqueos_antes) : 0.0);
+        llamadas_antes = llamadas;
+        bloqueos_antes = bloqueos;
+        ns_antes = ns_fence;
+        static uint64_t retro_antes = 0, interrupciones_antes = 0;
+        static uint64_t esperas_antes = 0;
+        REXLOG_INFO("[fh1-dk] D3D callbacks at decode time (gpu_decode_time_callbacks), a frame: {:.1f} scratch "
+                    "write-backs, {:.1f} interrupts; the recorder was at most {} batches behind at one (limit {}), the "
+                    "decoder waited for it {} times",
+                    double(decode_time_writebacks_ - retro_antes) / n,
+                    double(decode_time_interrupts_ - interrupciones_antes) / n, decode_lag_max_,
+                    decode_time_max_lag(), decode_lag_waits_ - esperas_antes);
+        decode_lag_max_ = 0;
+        esperas_antes = decode_lag_waits_;
+        retro_antes = decode_time_writebacks_;
+        interrupciones_antes = decode_time_interrupts_;
+        // The D3D-level draw path (pinyon_shift_d3d_draw / _slice, off by default): the draws the decoder issued from the
+        // game's draw-call descriptions instead of parsing their PM4, against all the draws a frame.
+        static uint64_t descritos_antes = 0, saltados_antes = 0, rodajas_antes = 0;
+        const std::string modo_d3d = rex::cvar::GetFlagByName("pinyon_shift_d3d_draw");
+        const std::string rodaja_d3d = rex::cvar::GetFlagByName("pinyon_shift_d3d_slice");
+        if (modo_d3d != "0" || rodaja_d3d != "0" || d3d_draw_drawn_ != descritos_antes ||
+            d3d_draw_slice_drawn_ != rodajas_antes) {
+          const double total = double(cuentas_.dibujos - dibujos_antes) / n;
+          const double descritos = double(d3d_draw_drawn_ - descritos_antes) / n;
+          const double rodajas = double(d3d_draw_slice_drawn_ - rodajas_antes) / n;
+          REXLOG_INFO("[fh1-dk] D3D draw path (pinyon_shift_d3d_draw {} scope {}, slice {}), a frame: {:.1f} draws "
+                      "issued from a description ({:.1f} % of {:.0f} draws), {:.1f} slice draws, {:.1f} PM4 packets "
+                      "skipped",
+                      modo_d3d, rex::cvar::GetFlagByName("pinyon_shift_d3d_draw_scope"), rodaja_d3d, descritos,
+                      total > 0 ? 100.0 * (descritos + rodajas) / total : 0.0, total, rodajas,
+                      double(d3d_draw_skipped_ - saltados_antes) / n);
+        }
+        descritos_antes = d3d_draw_drawn_;
+        saltados_antes = d3d_draw_skipped_;
+        rodajas_antes = d3d_draw_slice_drawn_;
+      }
+      suma_dec = suma_grab = suma_espera = max_dec = max_grab = 0.0;
+      cuadros = 0;
+      desde_ns = ahora_ns;
+      dibujos_antes = cuentas_.dibujos;
+    }
+  }
   ++cuentas_.swaps;
   swaps_atomicos_.store(cuentas_.swaps);
   dibujos_atomicos_.store(cuentas_.dibujos);
@@ -1247,10 +1652,34 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
       palabras_antes = cuentas_.mosaico_palabras;
       swaps_antes = cuentas_.swaps;
     }
+    {
+      // What the decoder ran, per frame since the last report (docs/command-thread-plan.md step 0).
+      static DecodeCounts antes;
+      static uint64_t swaps_antes = 0;
+      const double cuadros = double(std::max<uint64_t>(1, cuentas_.swaps - swaps_antes));
+      const DecodeCounts& c = decode_counts_;
+      std::vector<std::pair<uint64_t, uint32_t>> opcodes;
+      for (uint32_t o = 0; o < 128; ++o) {
+        if (c.type3[o] > antes.type3[o]) opcodes.emplace_back(c.type3[o] - antes.type3[o], o);
+      }
+      std::sort(opcodes.rbegin(), opcodes.rend());
+      std::string lista;
+      for (size_t k = 0; k < opcodes.size() && k < 10; ++k) {
+        lista += fmt::format(" 0x{:02X}: {:.0f}", opcodes[k].second, double(opcodes[k].first) / cuadros);
+      }
+      REXLOG_INFO("[fh1-dk] decoder per frame: {:.0f} type-0, {:.0f} type-1, {:.0f} type-3 packets; {:.0f} indirect "
+                  "buffers ({:.0f} dwords); {:.1f} waits for the recorder; type-3 by opcode:{}",
+                  double(c.packets[0] - antes.packets[0]) / cuadros, double(c.packets[1] - antes.packets[1]) / cuadros,
+                  double(c.packets[3] - antes.packets[3]) / cuadros, double(c.ibs - antes.ibs) / cuadros,
+                  double(c.ib_dwords - antes.ib_dwords) / cuadros,
+                  double(c.record_syncs - antes.record_syncs) / cuadros, lista);
+      antes = c;
+      swaps_antes = cuentas_.swaps;
+    }
     REXLOG_INFO("[fh1-dk] shader loads: {} in total; {} pixel shaders by a sample (sampling {}, {} checked whole), {} by "
                 "their bytes, {} vertex shaders by an earlier version, {} hashed",
-                cargas_.cargas, cargas_.por_muestra, cargas_muestreo_ ? "on" : "OFF", cargas_.guardia,
-                cargas_.por_bytes, cargas_.por_version, cargas_.con_huella);
+                cargas_.cargas.load(), cargas_.por_muestra.load(), cargas_muestreo_.load() ? "on" : "OFF",
+                cargas_.guardia.load(), cargas_.por_bytes.load(), cargas_.por_version.load(), cargas_.con_huella.load());
     REXLOG_INFO("[fh1-dk] later-tile buffers: {} replaced by their effect ({} dwords not decoded), {} captured, {} "
                 "captures refused (packets {}, registers {}, draws or resolves kept {}), {} changed since their "
                 "capture, {} entered with other bins, {} with a wait not yet met, {} with a scratch register written "

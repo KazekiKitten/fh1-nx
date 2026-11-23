@@ -37,6 +37,9 @@ bool SteamInputHidesDualSense();
 #include <rex/ui/vulkan/presenter.h>
 
 #include "cheats.h"
+#if defined(__SWITCH__)
+#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE and DEVELOPER rows (app/src)
+#endif
 #include "config/default_keys.h"
 #include "mod/mod_host.h"
 #include "pinyon_shift_diagnostics.h"
@@ -177,6 +180,12 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   bool BuiltinModInstalled(const std::string& name) const;
 
   std::unique_ptr<MenuScreen> Display();
+#if defined(__SWITCH__)
+  // FH1-nx: the Switch's own pages (app/src/fh1_menu_filas.h).
+  MenuRow FilaDeTabla(const fh1nx::menu::Fila& fila);
+  std::unique_ptr<MenuScreen> Performance();
+  std::unique_ptr<MenuScreen> Developer();
+#endif
   std::unique_ptr<MenuScreen> HdrCalibration();
   std::unique_ptr<MenuScreen> Graphics();
   std::unique_ptr<MenuScreen> Audio();
@@ -349,13 +358,17 @@ std::string SettingsPages::ResolutionLine() const {
 void SettingsPages::Save() {
   if (!config_.Save()) {
     REXLOG_ERROR("Settings: could not write {}", rex::path_to_utf8(config_.path()));
+#if defined(__SWITCH__)
+    // FH1-nx: the player sees it (a full or read-only SD card); the change stays live until the game closes.
+    host_ui_.ShowToast("SETTINGS", "NOT SAVED", "COULD NOT WRITE FH1NX.TOML ON THE SD CARD", nullptr);
+#endif
   }
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Display() {
   std::vector<MenuRow> rows;
-  // An Android activity is always full screen on its one display.
-#if !defined(__ANDROID__)
+  // An Android activity is always full screen on its one display; FH1-nx: so is the Switch's.
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
   rows.push_back(Toggle("FULLSCREEN", "fullscreen"));
   rows.push_back(Setting("MONITOR",
                          {{"DEFAULT", {{"monitor", "0"}}},
@@ -372,6 +385,8 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
   }
   rows.push_back(Setting("WINDOW SIZE", std::move(sizes)));
 #endif
+  // FH1-nx: the deko3d presenter has its own scaling; these presenter settings do nothing on the Switch.
+#if !defined(__SWITCH__)
   // Letterbox keeps the guest's aspect with bars, crop fills the window by
   // cutting into the title's overscan margin, stretch fills it by scaling.
   rows.push_back(Setting("ASPECT RATIO",
@@ -388,6 +403,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
                           {"WIDER VIEW", {{"pinyon_shift_hor_plus", "true"},
                                           {"present_letterbox", "false"},
                                           {"present_allow_overscan_cutoff", "false"}}}}));
+#endif
   // Every camera's vertical field of view, applied at once (NP-4.4).
   {
     std::vector<Choice> fov;
@@ -425,6 +441,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
       rows.push_back(Setting(labels[i], std::move(amounts)));
     }
   }
+  // FH1-nx: vsync, output scaling, HDR and the frame rate limits are the PC presenter's; on the Switch the
+  // frame rate limit is on PERFORMANCE.
+#if !defined(__SWITCH__)
   rows.push_back(Toggle("VSYNC", "vsync"));
   rows.push_back(Setting("FRAME RATE LIMIT",
                          {{"OFF", {{"host_present_fps_limit", "0"}}},
@@ -520,6 +539,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
                           {"40", {{"pinyon_shift_fh1_render_fps_limit", "40"}}},
                           {"60", {{"pinyon_shift_fh1_render_fps_limit", "60"}}},
                           {"120", {{"pinyon_shift_fh1_render_fps_limit", "120"}}}}));
+#endif
   rows.push_back(Page("HUD", &SettingsPages::Hud));
   auto note = [this, restart = RestartNote(rows)] {
     const std::string pending = restart ? restart() : std::string();
@@ -540,6 +560,42 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
   };
   return std::make_unique<MenuScreen>("DISPLAY", std::move(rows), std::move(note));
 }
+
+#if defined(__SWITCH__)
+MenuRow SettingsPages::FilaDeTabla(const fh1nx::menu::Fila& fila) {
+  std::vector<Choice> choices;
+  for (const auto& opcion : fila.opciones) {
+    if (!opcion.etiqueta) continue;
+    Choice choice{opcion.etiqueta, {}};
+    for (const auto& [cvar, literal] : opcion.valores) {
+      if (cvar) choice.values.push_back({cvar, literal});
+    }
+    choices.push_back(std::move(choice));
+  }
+  return Setting(fila.etiqueta, std::move(choices));
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Performance() {
+  std::vector<MenuRow> rows;
+  for (const auto& fila : fh1nx::menu::kRendimiento) rows.push_back(FilaDeTabla(fila));
+  rows.push_back(Toggle(fh1nx::menu::kSombrasArboles.etiqueta, fh1nx::menu::kSombrasArboles.cvar, true));
+  auto note = RestartNote(rows);
+  return std::make_unique<MenuScreen>("PERFORMANCE", std::move(rows), std::move(note));
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Developer() {
+  std::vector<MenuRow> rows;
+  for (const auto& interruptor : fh1nx::menu::kDesarrollo) {
+    rows.push_back(Toggle(interruptor.etiqueta, interruptor.cvar));
+  }
+  for (const auto& fila : fh1nx::menu::kDesarrolloFilas) rows.push_back(FilaDeTabla(fila));
+  auto note = RestartNote(rows);
+  auto screen = std::make_unique<MenuScreen>("DEVELOPER", std::move(rows), std::move(note));
+  screen->set_body("Test switches of the current build. Each one is a line in fh1nx.toml, where its comment says "
+                   "what it does.");
+  return screen;
+}
+#endif
 
 std::unique_ptr<MenuScreen> SettingsPages::HdrCalibration() {
   // Test patterns the HDR pass draws under the menu (#442), in three steps:
@@ -927,6 +983,8 @@ std::unique_ptr<MenuScreen> SettingsPages::Hud() {
   std::vector<MenuRow> rows;
   // The same switch as F2: the HUD's elements hide while it is off.
   rows.push_back(Toggle("HUD", "hud_hidden", true));
+  // FH1-nx: HUD SCALE and SAFE ZONE are read by the Vulkan command processor only; not on the Switch.
+#if !defined(__SWITCH__)
   // Size around the screen's centre, over the game world; menus without one
   // keep theirs. Vulkan renderer only; applies at once.
   std::vector<Choice> scales;
@@ -941,6 +999,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Hud() {
                                        {"5%", {{"fh1_hud_safe_zone", "0.05"}}},
                                        {"7.5%", {{"fh1_hud_safe_zone", "0.075"}}},
                                        {"10%", {{"fh1_hud_safe_zone", "0.1"}}}}));
+#endif
   return std::make_unique<MenuScreen>("HUD", std::move(rows));
 }
 
@@ -993,6 +1052,14 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   }
   rows.push_back(Setting("MASTER VOLUME", std::move(volumes)));
   rows.push_back(Toggle("MUTE", "audio_mute"));
+#if defined(__SWITCH__)
+  // FH1-nx: the rate FMOD mixes the game's sound at (fh1_audio_mezcla_hz, read when FMOD starts: a restart). 32 kHz is
+  // about two thirds of FMOD's mixing work and loses what is above 16 kHz, 24 kHz about half and 12 kHz; 48 kHz is the
+  // game's own.
+  rows.push_back(Setting("AUDIO QUALITY", {{"32 KHZ", {{"fh1_audio_mezcla_hz", "32000"}}},
+                                           {"24 KHZ", {{"fh1_audio_mezcla_hz", "24000"}}},
+                                           {"48 KHZ", {{"fh1_audio_mezcla_hz", "48000"}}}}));
+#endif
   // The mixer (#486): the game's own level of each category, scaled; the
   // game reads the levels when it starts.
   const auto mix = [&](std::string label, std::string name) {
@@ -1009,6 +1076,8 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   mix("AMBIENCE", "pinyon_shift_mix_ambience");
   mix("GAME MUSIC", "pinyon_shift_mix_music");
   rows.push_back(Toggle("FULL DYNAMIC RANGE", "pinyon_shift_mix_full_dynamic_range"));
+  // FH1-nx: the host music player (music::Install) is not started on the Switch.
+#if !defined(__SWITCH__)
   // Your music (#420): the player's own files instead of the game's radio,
   // which the game mutes once the host player has the music.
   rows.push_back(Toggle("YOUR MUSIC", "pinyon_shift_music"));
@@ -1027,9 +1096,14 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   previous.label = "PREVIOUS TRACK";
   previous.activate = [] { music::Previous(); };
   rows.push_back(std::move(previous));
+#endif
   auto note = [restart = RestartNote(rows)] {
     const std::string pending = restart ? restart() : std::string();
+#if defined(__SWITCH__)
+    return pending;
+#else
     return pending.empty() ? music::StatusLine() : pending;
+#endif
   };
   return std::make_unique<MenuScreen>("AUDIO", std::move(rows), std::move(note));
 }
@@ -1548,7 +1622,12 @@ std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
   std::vector<MenuRow> rows;
   rows.push_back(Toggle("TRAINER", "pinyon_shift_cheats"));
   return std::make_unique<MenuScreen>("CHEATS", std::move(rows), [] {
+#if defined(__SWITCH__)
+    return std::string("TURN ON, RESTART: A TRAINER ROW APPEARS IN THIS MENU. CHEATS PLAY A SEPARATE MODDED PROFILE, A "
+                       "COPY OF YOUR SAVE MADE AT THE FIRST START (IT CAN TAKE A WHILE: LET IT FINISH)");
+#else
     return std::string("F10 OPENS THE TRAINER; CHEATS PLAY THE SEPARATE MODDED PROFILE");
+#endif
   });
 }
 
@@ -1787,6 +1866,8 @@ std::unique_ptr<MenuScreen> SettingsPages::DualSense() {
 
 std::unique_ptr<MenuScreen> SettingsPages::Controls() {
   std::vector<MenuRow> rows;
+  // FH1-nx: on the Switch only RUMBLE applies (no SDL pads, wheels, mouse or keyboard; tilt is a stub there).
+#if !defined(__SWITCH__)
   MenuRow controller;
   controller.label = "CONTROLLER BUTTONS";
   controller.activate = [this] { host_ui_.Push(ControllerButtons()); };
@@ -1809,12 +1890,14 @@ std::unique_ptr<MenuScreen> SettingsPages::Controls() {
       rows.push_back(Page("DUALSENSE", &SettingsPages::DualSense));
     }
   }
+#endif
   rows.push_back(Setting("RUMBLE",
                          {{"OFF", {{"pad_rumble_strength", "0"}}},
                           {"25%", {{"pad_rumble_strength", "25"}}},
                           {"50%", {{"pad_rumble_strength", "50"}}},
                           {"75%", {{"pad_rumble_strength", "75"}}},
                           {"100%", {{"pad_rumble_strength", "100"}}}}));
+#if !defined(__SWITCH__)
   rows.push_back(Toggle("MOUSE AND KEYBOARD", "mnk_mode"));
   rows.push_back(Setting("MOUSE",
                          {{"OFF", {{"mnk_mouse", "false"}, {"mnk_mouse_steering", "false"}}},
@@ -1891,6 +1974,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Controls() {
     Save();
   };
   rows.push_back(std::move(reset));
+#endif
   return std::make_unique<MenuScreen>("CONTROLS", std::move(rows));
 }
 
@@ -2067,12 +2151,22 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   resume.label = "RESUME";
   resume.activate = [self = shared_from_this()] { self->host_ui_.Close(); };
   rows.push_back(std::move(resume));
+#if defined(__SWITCH__)
+  // FH1-nx: PERFORMANCE replaces GRAPHICS (the Vulkan renderer's); the CHEATS page and the TRAINER row come back.
+  rows.push_back(Page("PERFORMANCE", &SettingsPages::Performance));
+  rows.push_back(Page("DISPLAY", &SettingsPages::Display));
+  rows.push_back(Page("AUDIO", &SettingsPages::Audio));
+  rows.push_back(Page("CONTROLS", &SettingsPages::Controls));
+  rows.push_back(Page("PROFILE", &SettingsPages::Profile));
+  rows.push_back(Page("CHEATS", &SettingsPages::Cheats));  // Pinyon Shift's trainer, the same code and modded profile
+#else
   rows.push_back(Page("DISPLAY", &SettingsPages::Display));
   rows.push_back(Page("GRAPHICS", &SettingsPages::Graphics));
   rows.push_back(Page("AUDIO", &SettingsPages::Audio));
   rows.push_back(Page("CONTROLS", &SettingsPages::Controls));
   rows.push_back(Page("PROFILE", &SettingsPages::Profile));
   rows.push_back(Page("CHEATS", &SettingsPages::Cheats));
+#endif
   if (!pinyon_shift::mod::MenuActions().empty()) {
     rows.push_back(Page("MOD ACTIONS", &SettingsPages::ModActions));
   }
@@ -2111,6 +2205,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   if (PinyonShiftUseBuiltinRallyAdapter()) rows.push_back(Page("HORIZON RALLY", &SettingsPages::Rally));
   // Last, so the rows above keep their places for scripted routes.
   rows.push_back(Page("GAMEPLAY", &SettingsPages::Gameplay));
+#if defined(__SWITCH__)
+  rows.push_back(Page("DEVELOPER", &SettingsPages::Developer));  // last, in every build (public releases too)
+#endif
   return std::make_unique<MenuScreen>("SETTINGS", std::move(rows));
 }
 

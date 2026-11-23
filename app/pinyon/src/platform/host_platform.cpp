@@ -39,6 +39,15 @@ bool ReplaceFileAtomically(const std::filesystem::path& temporary,
   if (!error) {
     return true;
   }
+  // FH1-nx: Horizon's rename refuses to replace an existing file (as the SDK's host_path_index.cpp notes): the old one
+  // is removed and the rename retried. In between there is no file, so a crash there loses the settings, not the game.
+  if (std::filesystem::is_regular_file(temporary, error)) {
+    std::filesystem::remove(destination, error);
+    std::filesystem::rename(temporary, destination, error);
+    if (!error) {
+      return true;
+    }
+  }
 #endif
   std::filesystem::remove(temporary, error);
   return false;

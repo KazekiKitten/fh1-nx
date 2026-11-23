@@ -79,6 +79,12 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   bool IssueCopy() override;
   void ExecuteIndirectBuffer(uint32_t ptr, uint32_t length) override;
   bool DropsLaterTileDraws() const override;
+  // gpu_record_thread (the SDK's decoder / recorder split): see their definitions.
+  bool SupportsRecordThread() const override;
+  bool SupportsDecoderShaderIdentity() const override { return true; }
+  rex::graphics::Shader* IdentifyShaderOnDecoder(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
+                                                 const uint32_t* host_address, uint32_t dword_count) override;
+  void OnIdentifiedShaderLoaded(rex::graphics::xenos::ShaderType shader_type, rex::graphics::Shader* shader) override;
 
   // The game's gamma ramp (the base class keeps the 256-entry table from the DC_LUT registers): handed to the
   // renderer, which applies it in its output pass as the Xbox 360's display does, at the next swap.
@@ -97,7 +103,13 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
 
   // Generations the renderer caches by (fh1_nativo_peticion.h): bumped when a register range may have changed.
   void Tocar(uint32_t primero, uint32_t ultimo);
+  void TocarUno(uint32_t indice);  // Tocar(indice, indice), inlined into WriteRegister (single writes: ~10 % of the recorder)
   int32_t PaseDeMosaico() const;
+  ShaderDk* IdentificarShader(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
+                              const uint32_t* host_address, uint32_t dword_count);
+  bool grabador_por_fijar_ = false;  // gpu_record_thread: the recorder pins itself at its first swap
+  uint32_t hilo_decodificador_ = 0;   // its kernel handle (libnx Handle): the thread that runs SetupContext (decodes; with the split, only that)
+  uint64_t ticks_decodificador_ = 0, ticks_grabador_ = 0;  // their CPU ticks at the last swap
 
   Deko3dGraphicsSystem* sistema_;
   std::unique_ptr<fh1::deko::PaqueteGlsl> paquete_;
@@ -119,10 +131,13 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // Pixel shaders load unpatched: a load whose sample matches the last bytes there is that shader (fh1_cargas_por_bytes
   // >= 2). The first kMuestrasCargaGuardia sampled compares compare everything too; one disagreement turns it off.
   static constexpr uint64_t kMuestrasCargaGuardia = 20000;
-  bool cargas_muestreo_ = true;
+  // Written by the decoding thread (IdentificarShader), read by the report on the recording one (gpu_record_thread):
+  // one writer, so a relaxed load and store (Sumar) instead of an atomic increment.
+  std::atomic<bool> cargas_muestreo_{true};
   struct CuentasCargas {
-    uint64_t cargas = 0, por_muestra = 0, por_bytes = 0, por_version = 0, con_huella = 0, guardia = 0;
+    std::atomic<uint64_t> cargas{0}, por_muestra{0}, por_bytes{0}, por_version{0}, con_huella{0}, guardia{0};
   } cargas_;
+  static void Sumar(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
   std::unordered_map<uint64_t, UltimoCargado> ultimos_cargados_;
   fh1::nativo::CacheDirecta<uint64_t, UltimoCargado> cache_cargados_;  // in front of it (fh1_hash_corto.h)
 
@@ -199,9 +214,22 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     if (capturando_) MarcarEscritosCaptura(primero, cuantos);
   }
   void MarcarEscritosCaptura(uint32_t primero, uint32_t cuantos);
+  // The capture's effect written instead of decoding the buffer; false if its bytes, waits or scratch registers
+  // keep it from replacing the decode (counted).
+  bool ReemplazarBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b);
+  // Its two halves: whether the effect may be written now (scratch registers, waits; counted), and writing it.
+  bool EfectoAplicable(const BufferMosaico& b);
+  void AplicarEfecto(const BufferMosaico& b);
+  // Decodes the buffer, capturing its effect into b; false if the capture was refused.
+  bool CapturarBufferMosaico(uint32_t ptr, uint32_t length, BufferMosaico& b);
+  // The capture's set-up, and its written registers as runs of end values (BufferMosaico::tramos' layout).
+  void EmpezarCaptura();
+  void TramosDeCaptura(std::vector<uint32_t>& tramos);
+  static uint64_t PalabrasBufferMosaico(uint32_t length, const BufferMosaico& b);
   std::unordered_map<uint64_t, BufferMosaico> buffers_mosaico_;
   CapturaMosaico captura_;
   bool capturando_ = false;
+
   bool registros_rapidos_ = true;  // fh1_registros_rapidos, read in SetupContext
   uint64_t informe_swaps_ = 0;
   // Builds the renderer's 256-entry ramp from the PWL ramp or the table and sends it.
@@ -245,6 +273,8 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // fh1_limite_fps: the swap waits for its slot (1/30 or 1/60 s after the previous one).
   void LimitarRitmo();
   uint64_t proximo_swap_ns_ = 0;
+  uint64_t exceso_limite_ns_ = 0;  // the last slot's wake overshoot (fh1_dk_limite_precision), for the 10 s report
+  uint64_t latencia_limite_ns_ = 0;  // how late the limiter's sleep wakes, averaged: the aim of the next wait
   void VolcadoAlSwap(uint32_t frontbuffer_ptr);
   void VolcadoDeDibujo(IndexBufferInfo* index_buffer_info);
   std::unique_ptr<rex::graphics::Fh1FrameDump> volcado_;

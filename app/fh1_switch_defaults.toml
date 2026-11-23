@@ -16,6 +16,12 @@ asset_pack_build = false
 # Face buttons by letter: the Switch's A acts as the Xbox A (confirm), B as B (back), X as X, Y as Y. true would
 # match them by position instead, as on an Xbox pad (the bottom button, B, acting as A).
 input_xbox_layout = false
+# The settings menu (app/src/fh1_menu.cpp): L + R + Minus, through the SDK's chord, which hides those buttons from the
+# game while all three are held (the SDK's default, BACK+START, is Minus + Plus).
+pad_chord_game_menu = "LB+RB+BACK"
+# The SDK's debug overlay chord (LS+RS, both sticks clicked) is off: on the console its image checks read back
+# hundreds of images and the GPU hung (2026-11-06, a few seconds after the chord, likely pressed by accident).
+pad_chord_debug_overlay = ""
 
 # The renderer's draw-by-draw GPU profile of one frame every 20 s is for performance work: off while playing.
 fh1_dk_perfil_gpu_s = 0
@@ -41,11 +47,26 @@ pinyon_shift_fh1_env_map_rate = 0.25
 # Trees, bushes and wire fences cast shadows too (2026-11-02). More draws in the shadow maps, so some FPS; true leaves them out.
 fh1_sombras_sin_vegetacion = false
 
-# Four-core mode (only under a forwarder that grants core 3): FMOD's mixer thread, sub_82FB4AF8.
+# The GPU commands on two threads (since 2026-11-16 the default again): the decoder walks the game's PM4 and keeps the
+# register state, the recorder (core 1) records deko3d. 2026-11-10: heavy scenes (2,600+ draws) 15.0 -> 18.5 FPS; the
+# 2026-11-14 sessions ran it with no hang. It had been off only while the black lines were hunted (a frame dump needs
+# one thread: put gpu_record_thread = false in fh1nx.toml for that), which cost heavy scenes about 10 % (the one command
+# thread at 98 % of core 1: 75 ms of a 79 ms frame at 4,000 draws, 2026-11-16).
+gpu_record_thread = true
+
+# Four-core mode (only under a forwarder that grants core 3): FMOD's mixer thread, sub_82FB4AF8. It keeps the priority
+# switch_system_core_mixer_priority (0x2D) there: switch_guest_priority_entries below used to overwrite it with 0x3A
+# (2026-11-16: the profile showed "Guest 82FB4AF8 ... priority 0x3A, preferred core 3").
 switch_system_core_guest_entry = 2197506808
-# Off: on the console (2026-11-03, handheld, stock clocks) audio on core 3 cost 3-6 ms a frame, about 6 % FPS, against
-# leaving core 3 to the system. 1 puts it back.
-switch_system_core = 0
+# More guest threads for core 3, each with its priority: NOT set. The 2026-11-16 profile has FMOD's second thread
+# 82BAF5C8 (13 % of a core) and the world streamer 82E4B478 (11 %) on the game cores, which are about 93 % full in
+# heavy scenes while core 3 is 60 % idle, but renut-nx found core 3 "full, audio stuttered" with more on it and 82E4B478
+# spins when raised (it cost 19 ms of CPU a frame at 0x3A). To try, in fh1nx.toml: switch_system_core_entries =
+# "82BAF5C8:2E,82E4B478:3B"; watch the profiler's "audio:" line (requests without data must stay 0).
+# On (the user, 2026-11-13): audio and FMOD's mixer on core 3, the game threads on cores 0-2. The 2026-11-03 A/B
+# (handheld, stock clocks) measured it 3-6 ms a frame slower, about 6 % FPS, than leaving core 3 to the system: check
+# again on this build's log ("system core" line, FPS by draws). 0 turns it off.
+switch_system_core = 1
 
 # The main thread (8255AE10), the render thread (825A6320) and FMOD's mixer (82FB4AF8) one priority step above the
 # other game threads (0x3A against 0x3B), and the audio threads kept off core 1, the GPU commands thread's. From the
