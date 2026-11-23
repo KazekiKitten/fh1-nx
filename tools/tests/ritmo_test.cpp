@@ -25,7 +25,8 @@ int main() {
   // Never more than kCompilacionesEnVuelo queued and unfinished.
   COMPROBAR(PuedeCompilar(5, 0, 5000 * ms, 0));
   COMPROBAR(!PuedeCompilar(6, 0, 5000 * ms, 0));
-  COMPROBAR(PuedeCompilar(106, 100, 5000 * ms, 0));  // counters that have grown: the difference counts
+  COMPROBAR(PuedeCompilar(105, 100, 5000 * ms, 0));  // counters that have grown: the difference counts
+  COMPROBAR(!PuedeCompilar(106, 100, 5000 * ms, 0));
   COMPROBAR(!PuedeCompilar(106, 100 - 1, 5000 * ms, 0));
   // The settings are what the notes say.
   COMPROBAR(kTextosPorCuadro == 2 && kCodigoLlenoPorMil == 800 && kEntreCompilacionesNs == 500 * ms);
