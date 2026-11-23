@@ -3819,6 +3819,7 @@ void RenderDk::InformePeriodico() {
     informe_subidas_ = texturas_subidas_;
     informe_bytes_subidos_ = bytes_subidos_;
     informe_ns_grabando_ = ns_grabando_;
+    informe_dibujos_medidos_ = dibujos_medidos_;
     informe_lecturas_ = lecturas_escritas_;
     informe_gpu_ns_ = gpu_ns_;
     informe_gpu_trabajos_ = gpu_trabajos_;
@@ -3865,6 +3866,7 @@ void RenderDk::InformePeriodico() {
   const double segundos = double(ahora - informe_ns_) / 1e9;
   const double fotogramas = std::max(1.0, double(fotograma_ - informe_fotogramas_));
   const uint64_t dibujos = dibujados_ - informe_dibujos_;
+  const uint64_t medidos = dibujos_medidos_ - informe_dibujos_medidos_;  // the draws whose recording time was read (one in eight)
   const deko::EstadisticasNucleo n = nucleo_.TomarEstadisticas();
   FH1_INFORME_ANILLO(
       "[deko3d] last {:.0f} s: {:.1f} frames/s, {:.0f} draws per frame ({} rejected in total); GPU "
@@ -3879,7 +3881,7 @@ void RenderDk::InformePeriodico() {
       double(borrados_ + borrados_profundidad_ - informe_borrados_) / fotogramas,
       double(barreras_ - informe_barreras_) / fotogramas,
       n.trabajos ? double(n.bytes_subida) / fotogramas / 1048576.0 : 0.0,
-      dibujos ? double(ns_grabando_ - informe_ns_grabando_) / double(dibujos) / 1000.0 : 0.0, texturas_.size(),
+      medidos ? double(ns_grabando_ - informe_ns_grabando_) / double(medidos) / 1000.0 : 0.0, texturas_.size(),
       bytes_texturas_ >> 20, texturas_creadas_ - informe_creadas_, texturas_subidas_ - informe_subidas_,
       (bytes_subidos_ - informe_bytes_subidos_) >> 20, lecturas_escritas_ - informe_lecturas_, n.trabajos,
       cambios_ranura_, n.bytes_comandos_max >> 10, n.bytes_imagenes >> 20, n.trozos_imagenes, aciertos_cache_,
@@ -3945,7 +3947,7 @@ void RenderDk::InformePeriodico() {
       double(nucleo_.NsEsperandoValla() - informe_espera_ns_) / 1e6 / fotogramas,
       double(borrados_saltados_ - informe_saltados_) / fotogramas,
       double(dibujos_z_temprana_ - informe_z_temprana_) / fotogramas);
-  const auto us = [&](uint32_t e) { return dibujos ? double(ns_etapas_[e] - informe_etapas_[e]) / double(dibujos) / 1e3 : 0.0; };
+  const auto us = [&](uint32_t e) { return medidos ? double(ns_etapas_[e] - informe_etapas_[e]) / double(medidos) / 1e3 : 0.0; };
   static constexpr const char* kFasesSm[3] = {"watching", "APPLYING", "off"};
   FH1_INFORME_ANILLO(
       "[deko3d] per frame: {:.2f} swaps instead of copies, {:.2f} restores, {:.2f} cubes from resolved "

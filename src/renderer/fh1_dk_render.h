@@ -1028,6 +1028,8 @@ class RenderDk final : public DestinosNativos {
   double peor_swap_ms_ = 0;
   uint64_t ultimo_swap_ns_ = 0;
   uint64_t ns_grabando_ = 0;
+  uint32_t cuenta_medida_ = 0;      // Dibujar times one draw in eight (ns_grabando_, ns_etapas_)
+  uint64_t dibujos_medidos_ = 0, informe_dibujos_medidos_ = 0;  // the draws it timed (to the end)
   std::unordered_map<uint32_t, uint64_t> causas_;
   std::unordered_map<uint32_t, bool> avisados_;
   uint64_t informe_ns_ = 0;

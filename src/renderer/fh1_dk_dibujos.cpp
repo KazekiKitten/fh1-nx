@@ -1423,11 +1423,17 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   if (!r || !p.vs || !p.vs->shader) {
     return false;
   }
-  const uint64_t inicio_ns = deko::AhoraNs();
-  const uint64_t espera_inicio_ns = nucleo_.NsEsperandoValla();  // waits for the GPU are not recording time
+  // The stage times and the recording time are read for one draw in eight (the counter reads and the waits' reads were
+  // 16 a draw, ~0.3 us of 8 on the ring thread; the report divides by the draws it timed).
+  const bool medir = (++cuenta_medida_ & 7u) == 0;
+  const uint64_t inicio_ns = medir ? deko::AhoraNs() : 0;
+  const uint64_t espera_inicio_ns = medir ? nucleo_.NsEsperandoValla() : 0;  // waits for the GPU are not recording time
   // Stage times (ns_etapas_), without the waits for the GPU that may happen inside a stage.
   uint64_t marca_etapa = inicio_ns, espera_etapa = espera_inicio_ns;
   auto cortar_etapa = [&](uint32_t etapa) {
+    if (!medir) {
+      return;
+    }
     const uint64_t ahora = deko::AhoraNs(), espera = nucleo_.NsEsperandoValla();
     ns_etapas_[etapa] += (ahora - marca_etapa) - (espera - espera_etapa);
     marca_etapa = ahora;
@@ -2845,7 +2851,10 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     }
   }
   cortar_etapa(5);
-  ns_grabando_ += deko::AhoraNs() - inicio_ns - (nucleo_.NsEsperandoValla() - espera_inicio_ns);
+  if (medir) {
+    ns_grabando_ += deko::AhoraNs() - inicio_ns - (nucleo_.NsEsperandoValla() - espera_inicio_ns);
+    ++dibujos_medidos_;
+  }
   return true;
 }
 
