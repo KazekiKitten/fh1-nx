@@ -866,6 +866,7 @@ class RenderDk final : public DestinosNativos {
   uint64_t vs_espec_ = 0, vs_espec_esperando_ = 0, stencil_inertes_ = 0, ps_espec_ = 0, ps_espec_esperando_ = 0;
   uint64_t informe_ps_espec_ = 0, informe_ps_espec_esperando_ = 0;
   uint64_t informe_vs_espec_ = 0, informe_vs_espec_esperando_ = 0, informe_stencil_inertes_ = 0;
+  uint64_t ps_recortados_ = 0, informe_ps_recortados_ = 0;  // draws given constant 901
   uint64_t enlaces_vs_ = 0, enlaces_ps_ = 0, informe_enlaces_vs_ = 0, informe_enlaces_ps_ = 0;
   // fh1_nativo_omitir_resueltas_repetidas: the serial number of the last write to any image (ImagenDk::escritura).
   uint64_t escrituras_ = 0;

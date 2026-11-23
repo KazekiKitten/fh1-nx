@@ -29,6 +29,7 @@
 #include "fh1_dk_compilador.h"
 #include "fh1_dk_glsl.h"
 #include "fh1_dk_render.h"
+#include "fh1_dk_salidas.h"
 #include "fh1_nativo_shaders.h"
 #include "fh1_nativo_xenos.h"
 #include "fh1_shader_library.h"
@@ -73,6 +74,12 @@ REXCVAR_DEFINE_BOOL(fh1_dk_enlace_parcial, true, "FH1",
 REXCVAR_DEFINE_BOOL(fh1_dk_vs_solo_posicion, true, "FH1",
                     "Draws without a pixel shader (shadows, depth pre-pass) use the vertex shader variant that computes "
                     "only the position (constant 905 = 0; needs a shader package with the vsout pass, inert otherwise)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_recorte_salidas, true, "FH1",
+                    "The colour channels of a pixel shader's outputs that nothing receives (not in the colour write mask, an "
+                    "output without a target, with the target not blended) are written as zero (constant 901): what computed "
+                    "only them goes (the colour of alpha-tested depth draws, the alpha of RGB-only passes). The alpha test "
+                    "still sees the shader's alpha. renut-nx banjo_gpu_output_trim; the same pixels")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_vs_salidas, true, "FH1",
                     "A draw's vertex shader writes only the outputs its pixel shader reads (constant 905 = the pixel shader's input "
@@ -2230,6 +2237,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   size_t n_ps = kN_ps_generico;
   if (ps && booleanos_constantes) {
     n_ps = AnadirBooleanos(InfoDe(*ps).declaradas, compartidas, valores_ps, n_ps, 16);
+  }
+  static const bool recorte_salidas = REXCVAR_GET(fh1_dk_recorte_salidas);
+  if (ps && recorte_salidas) {
+    const uint32_t mezclas[4] = {r[kMezcla[0]], r[kMezcla[1]], r[kMezcla[2]], r[kMezcla[3]]};
+    const uint32_t recorte = RecorteDeSalidas(claves, mascaras, ps->salidas, mezclas);
+    if (recorte) {
+      valores_ps[n_ps++] = {901, recorte};
+      ++ps_recortados_;
+    }
   }
   if (con_salidas) {
     // The inputs its vertex shader writes as a constant zero are zeros, not interpolated.
