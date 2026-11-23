@@ -1213,39 +1213,9 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   // fh1_dk_tabla_entradas = false by the inputs it rebuilds in its text.
   static const bool por_tabla = REXCVAR_GET(fh1_dk_tabla_entradas);
   const bool fijas = !por_tabla && entrada.vertices && entrada_vs && entrada_vs->clave_entradas;
-  // The variant of these values: found by a hash of the draw's whole list (a vertex shader's inputs key too) instead of
-  // walking the declared constants against the list on every draw (tens of constants by tens of values, twice a draw,
-  // since the booleans were specialised: ~0.4 us a draw). Hash and entrada must both match; a collision of the 64-bit
-  // hash would give a draw another variant's shader (~2^-64 a draw).
-  static_assert(sizeof(fh1::deko::ConstanteEspecializacion) == 8);
-  const uint64_t clave_valores = HuellaCorta(valores.data(), valores.size_bytes(),
-                                             fijas ? entrada_vs->clave_entradas : 0x5CA1AB1Eull);
-  MemoVariante& memo = memo_variantes_[(clave_valores ^ uint64_t(uintptr_t(&entrada)) * 0x9E3779B97F4A7C15ull) >>
-                                       (64 - kBitsMemoVariantes)];
-  uint64_t variante;
-  if (memo.entrada == &entrada && memo.valores == clave_valores) {
-    variante = memo.variante;
-  } else {
-    std::array<uint32_t, 2 * 64 + 2> datos_variante;
-    size_t n_datos = 0;
-    if (fijas) {
-      std::memcpy(&datos_variante[0], &entrada_vs->clave_entradas, sizeof(uint64_t));
-      n_datos = 2;
-    }
-    for (const fh1::deko::ConstanteEspecializacion& d : info.declaradas) {
-      for (const fh1::deko::ConstanteEspecializacion& v : valores) {
-        if (v.id == d.id) {
-          if (v.valor != d.valor && n_datos + 2 <= datos_variante.size()) {
-            datos_variante[n_datos++] = d.id;
-            datos_variante[n_datos++] = v.valor;
-          }
-          break;
-        }
-      }
-    }
-    variante = n_datos ? HuellaCorta(datos_variante.data(), n_datos * sizeof(uint32_t)) : 0;
-    memo = {&entrada, clave_valores, variante};
-  }
+  // The variant of these values (fh1_dk_variante.h): memoised by the draw's whole list of values.
+  const uint64_t variante =
+      memo_variantes_.Variante(&entrada, info.declaradas, valores, fijas ? entrada_vs->clave_entradas : 0);
   const ClaveCargado clave{&entrada, variante};
   const uint64_t hash_cargado = Mezclar64(uint64_t(uintptr_t(&entrada)) ^ variante);
   if (const std::unique_ptr<DkShader>* c = cache_cargados_.Buscar(clave, hash_cargado)) {
