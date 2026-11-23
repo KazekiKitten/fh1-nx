@@ -136,6 +136,7 @@ void RegistrarZcull() {
   }
 }
 
+
 bool Reproducir() {
   const std::string carpeta = kCarpeta;
   fh1::replay::Volcado volcado;
@@ -316,6 +317,7 @@ bool Reproducir() {
   std::free(memoria);
   return ok;
 }
+
 
 }  // namespace
 

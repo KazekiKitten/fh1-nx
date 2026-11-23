@@ -1987,6 +1987,134 @@ def pass_aw4(text):
     return text[:decl.end()] + '\n' + AW4_DECL + text[decl.end():]
 
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Passes taken from renut_nx_ultimate_base's tools/deko3d_glsl_opt.py (sasrt-nx's GPU rounds, vivapinata-nx's fetch spec): each
+# replaces a read of a shared-constant word by a constant of the draw, the draw's own value, with 0 (the default) leaving
+# the read as it was, so a draw that gives no constant runs the shader as before. FH1-nx's RenderDk::Dibujar gives them.
+
+FETCH_WORDS = ['g_UboShared.v[%du].w' % (66 + k) for k in range(4)]
+
+
+def pass_fetchspec(text):
+    """banjo-nx (banjo_gpu_fetch_spec, 2026-10-31; vivapinata-nx 2026-11-03): the type words of the first four bound fetches
+    (SharedConstants.bound_fetch[k][3], rows 66-69: the format in bits 0-5, signed in bit 8, integer in bit 9) as
+    specialization constants 920-923, each the word + 1 (0: read at run time). render/pipeline.cpp gives them to a
+    tessellated draw's pipeline from its key (render/draw.cpp FetchSpecWords, the draw's own words): the generic fetch's
+    switch over fifteen formats becomes one format's decode."""
+    if FETCH_WORDS[0] not in text or 'g_DkAddressWindow' not in text:
+        return text
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    body = text[a:b]
+    decl = ''
+    for k, word in enumerate(FETCH_WORDS):
+        if word not in body:
+            continue
+        body = body.replace(word, 'DK_FETCH_TYPE%d' % k)
+        c = 920 + k
+        decl += (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{c}\n#define SPIRV_CROSS_CONSTANT_ID_{c} 0u\n#endif\n'
+                 f'const uint g_banjoFetchType{k} = SPIRV_CROSS_CONSTANT_ID_{c};\n'
+                 f'#define DK_FETCH_TYPE{k} ((g_banjoFetchType{k} != 0u) ? (g_banjoFetchType{k} - 1u) : {word})\n')
+    return insert_before_main(text[:a] + body + text[b:], decl)
+
+
+VSEPI_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_932\n#define SPIRV_CROSS_CONSTANT_ID_932 0u\n#endif\n'
+              'const uint g_sasrtVsEpi = SPIRV_CROSS_CONSTANT_ID_932;\n')
+VSEPI_SCREEN = 'if (g_UboShared.v[60u].z != 0u)'
+VSEPI_REMAP_VAR = re.compile(r'float (_\d+) = uintBitsToFloat\(g_UboShared\.v\[94u\]\.x\);')
+
+
+def pass_vsepi(text):
+    """Every vertex shader ends with Renut's screen-space branch (SharedConstants.screen_space, v[60].z: positions in
+    pixels, mapped to clip space by the shader with the scale and offset it then reads) and the depth remap branch
+    (depth_remap[0], v[94].x, never set on deko3d). Constant 932 (render/draw.cpp SasrtSpecWordsOf): bit 0 set, bit 1 is
+    the screen-space test's answer; bit 2 set, bit 3 the remap test's. Its default 0 leaves both tests as they were.
+    The draw's own answer: same pixels."""
+    if 'SPIRV_CROSS_CONSTANT_ID_932' in text or text.count(VSEPI_SCREEN) != 1:
+        return text
+    text = text.replace(VSEPI_SCREEN, 'if (((g_sasrtVsEpi & 1u) != 0u) ? ((g_sasrtVsEpi & 2u) != 0u) : '
+                                      '(g_UboShared.v[60u].z != 0u))')
+    m = VSEPI_REMAP_VAR.search(text)
+    if m:
+        test = f'if ({m.group(1)} != 0.0)'
+        if text.count(test) == 1:
+            text = text.replace(test, f'if (((g_sasrtVsEpi & 4u) != 0u) ? ((g_sasrtVsEpi & 8u) != 0u) : '
+                                      f'({m.group(1)} != 0.0))')
+    return insert_globals(text, VSEPI_DECL)
+
+# pass: fetchendian — a vertex fetch by address's byte order as constants of the draw (sasrt-nx, 2026-11-08, the third
+# GPU round: sasrt_gpu_fetch_endian_spec, constants 937-939). Renut's translator output: any port's.
+
+FETCHENDIAN_DECL = ('#ifndef SPIRV_CROSS_CONSTANT_ID_937\n#define SPIRV_CROSS_CONSTANT_ID_937 0u\n#endif\n'
+                    'const uint g_sasrtEndianSet = SPIRV_CROSS_CONSTANT_ID_937;\n'
+                    '#ifndef SPIRV_CROSS_CONSTANT_ID_938\n#define SPIRV_CROSS_CONSTANT_ID_938 0u\n#endif\n'
+                    'const uint g_sasrtEndianLo = SPIRV_CROSS_CONSTANT_ID_938;\n'
+                    '#ifndef SPIRV_CROSS_CONSTANT_ID_939\n#define SPIRV_CROSS_CONSTANT_ID_939 0u\n#endif\n'
+                    'const uint g_sasrtEndianHi = SPIRV_CROSS_CONSTANT_ID_939;\n')
+FETCHENDIAN_RE = re.compile(r'\b(uint _\d+ = )(g_UboShared\.v\[(\d+)u\]\.([xyzw]) & 3u);')
+
+
+def pass_fetchendian(text):
+    """Renut's vfetchMemory reads a fetch slot's word (SharedConstants.vertex_fetch_slots[64 + i], bytes 832-959: its copy
+    offset, and its byte order in bits 0-1) and swaps each fetched word all four ways, picking one by the order at run
+    time: the race's skinning exports fetch 64 words a vertex so. Constant 937 (render/draw.cpp SasrtSpecWordsOf): bit i
+    set: slot 64 + i's order is two bits of 938 (i < 16) or 939; the order becomes that constant and uam keeps one swap a
+    word. Its default 0 leaves the order read at run time. The draw's own order: same values."""
+    if 'SPIRV_CROSS_CONSTANT_ID_937' in text or 'g_DkAddressWindow' not in text:
+        return text
+
+    def sub(m):
+        byte = int(m.group(3)) * 16 + 'xyzw'.index(m.group(4)) * 4
+        if not 832 <= byte < 960:
+            return m.group(0)
+        i = (byte - 832) // 4
+        word = 'g_sasrtEndianLo' if i < 16 else 'g_sasrtEndianHi'
+        return (f'{m.group(1)}(((g_sasrtEndianSet >> {i}u) & 1u) != 0u) ? (({word} >> {2 * (i % 16)}u) & 3u) : '
+                f'({m.group(2)});')
+
+    new = FETCHENDIAN_RE.sub(sub, text)
+    if new == text:
+        return text
+    return insert_globals(new, FETCHENDIAN_DECL)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: constwords — the words of the shared constant block that the renderer never writes, or writes with one value, as
+# literals (2026-11-23).
+# RenderDk::Dibujar pushes only the byte ranges {512-576, 576-960, 960-976, 1040-1056, 1056-1312, 1312-1344, 1360-1520} of the
+# shared block (EmpujarCompartidas, with a static_assert that every word it writes is inside them): the rest of the block
+# is zero in the draw's copy and in the GPU's, always. The texture and sampler words (bytes 0-511: Renut's per-texture scale
+# code, the low 26 bits, the 3D and cube flags) are such words, as are 976-1040 and 1344-1360 (the tile origin v[84].xy). Dibujar also
+# writes 0 to the fetch data's offset (v[35].xy) and FLT_MAX to v[83].w every draw. A read of one of these is that value:
+# folded, uam drops the shifts, masks and selects after it (the scale chains of the fetches with a texel offset, the
+# stacked 3D tests, the address add of every vertex fetch). Reads with a computed index are left as they are.
+CONSTWORDS_ZERO = [(0, 512), (976, 1040), (1344, 1360)]  # byte ranges of the block, never written
+CONSTWORDS_RE = re.compile(r'g_UboShared\.v\[(\d+)u\](\.[xyzw]+)?')
+FLT_MAX_LITERAL = '3.4028234663852886e+38'
+
+
+def pass_constwords(text):
+    def sub(m):
+        n = int(m.group(1))
+        if n == 35 and m.group(2) in ('.x', '.y'):  # the fetch data's address, written 0
+            return '0u'
+        if n == 65 and m.group(2) in ('.x', '.y', '.z'):  # the tessellation kind, factor and instance base: only .w (vmin) is written
+            return '0u'
+        if n == 60 and m.group(2) in ('.x', '.y'):  # 960-967: between the ranges' words, never assigned
+            return '0u'
+        if not any(a <= n * 16 < b for a, b in CONSTWORDS_ZERO):
+            return m.group(0)
+        sw = m.group(2)
+        if sw is None:
+            return 'uvec4(0u)'
+        return '0u' if len(sw) == 2 else 'uvec%d(0u)' % (len(sw) - 1)
+    new = CONSTWORDS_RE.sub(sub, text)
+    new = new.replace('uintBitsToFloat(g_UboShared.v[83u].w)', FLT_MAX_LITERAL)
+    return new
+
 PASSES = [
     ('scale1', pass_scale1),
     ('fragscale', pass_fragscale),
@@ -2015,12 +2143,19 @@ PASSES = [
     ('gpr32', pass_gpr32),
     ('bonesel', pass_bonesel),
     ('aw4', pass_aw4),
+    ('fetchspec', pass_fetchspec),
+    ('vsepi', pass_vsepi),
+    ('fetchendian', pass_fetchendian),
+    ('constwords', pass_constwords),
 ]
-DEFAULT = ','.join(name for name, _ in PASSES)
+# The p4 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
+# package for a build that does not specialise per draw (p2) stays what it was.
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords'}
+DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
 # The passes for one stage only.
-STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag'}
+STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):

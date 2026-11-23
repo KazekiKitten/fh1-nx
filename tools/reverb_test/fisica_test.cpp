@@ -12,6 +12,7 @@
 #include <sys/mman.h>
 
 #include <chrono>
+#include <limits>
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -29,6 +30,9 @@ extern "C" REX_FUNC(__imp__sub_82D2F070);
 FH1_IEEE_STUB(sub_82D2F070)
 extern "C" REX_FUNC(__imp__sub_82D1D4E8);
 extern "C" REX_FUNC(__imp__sub_82D123D0);
+extern "C" REX_FUNC(__imp__sub_82D145B8);
+FH1_IEEE_STUB(sub_82D145B8)
+extern "C" REX_FUNC(rexcrt_memcpy) { std::memcpy(base + ctx.r3.u32, base + ctx.r4.u32, ctx.r5.u32); }
 FH1_IEEE_STUB(sub_82D1D4E8)
 extern "C" REX_FUNC(__imp__sub_82D2EC70);
 FH1_IEEE_STUB(sub_82D2EC70)
@@ -396,6 +400,86 @@ int ProbarCarga(int casos) {
   return fallos;
 }
 
+// sub_82D145B8, the box contact: a random box object, point and collector; the native's "contact" against whether the
+// copy called the collector's two members (callees of the test's own that count their calls), and r3 without one.
+constexpr uint32_t kMiembro4 = 0x82D31000, kMiembro8 = 0x82D32000;
+int g_llamadas_4 = 0, g_llamadas_8 = 0;
+extern "C" void Miembro4(PPCContext& ctx, uint8_t*) { ++g_llamadas_4; ctx.r3.u64 = 0x5678; }
+extern "C" void Miembro8(PPCContext& ctx, uint8_t*) { ++g_llamadas_8; ctx.r3.u64 = 1; }
+
+int ProbarChoque(int casos) {
+  constexpr uint32_t kCaja = 0x40200000, kPunto = 0x40210000, kColector = 0x40220000, kVtabla = 0x40221000,
+                     kSp = 0x70300000;
+  const auto ranura = [](uint32_t destino) {
+    return reinterpret_cast<PPCFunc**>(g_base + 0x82000000ull + 0x1620000ull + (uint64_t(destino - 0x823E0000u) * 2));
+  };
+  *ranura(kMiembro4) = Miembro4;
+  *ranura(kMiembro8) = Miembro8;
+  auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
+  int fallos = 0, contactos = 0, lados[4] = {};
+  double ns_copia = 0, ns_nativo = 0;
+  for (int caso = 0; caso < casos; ++caso) {
+    const int forma = Ent(4);
+    for (uint32_t k = 0; k < 320; k += 4) Ef(kCaja + k, Valor());
+    for (uint32_t k = 0; k < 48; k += 4) Ef(kPunto + k, Valor());
+    if (forma == 1) {
+      // A box-like object: unit planes with small offsets, a near-identity matrix, a small point.
+      for (uint32_t k = 16; k < 80; k += 16) {
+        Ef(kCaja + k, Uni(-2.0f, 2.0f));
+        for (uint32_t j = 4; j < 16; j += 4) Ef(kCaja + k + j, Uni(-1.0f, 1.0f));
+      }
+      for (uint32_t k = 176; k < 240; k += 4) Ef(kCaja + k, Uni(-1.0f, 1.0f));
+      for (uint32_t k = 16; k < 32; k += 4) Ef(kPunto + k, Uni(-3.0f, 3.0f));
+    } else if (forma == 2) {
+      for (uint32_t k = 0; k < 320; k += 4) Ef(kCaja + k, Uni(-1.0f, 1.0f));
+      for (uint32_t k = 0; k < 48; k += 4) Ef(kPunto + k, Uni(-1.0f, 1.0f));
+    }
+    if (Ent(8) == 0) Ef(kPunto + 28, std::numeric_limits<float>::quiet_NaN());
+    if (Ent(16) == 0) Ef(kCaja + 16 + 4 * Ent(16), std::numeric_limits<float>::infinity());
+    fh1::fisica::Store32(g_base + kCaja + 160, kPunto);
+    fh1::fisica::Store32(g_base + kColector, kVtabla);
+    fh1::fisica::Store32(g_base + kVtabla + 4, kMiembro4);
+    fh1::fisica::Store32(g_base + kVtabla + 8, kMiembro8);
+    for (uint32_t k = 0; k < 16; k += 4) {
+      Ef(0x834A9900u + k, Valor());
+      Ef(0x834A9930u + k, Ent(2) ? 0.01f : Valor());
+    }
+    for (uint32_t k = 0; k < 512; k += 4) fh1::fisica::Store32(g_base + kSp - 512 + k, rng());
+    fh1::fisica::Regiones145B8 m;
+    if (!fh1::fisica::Resolver145B8(g_base, kCaja, kSp, m)) {
+      std::fprintf(stderr, "the box contact native declined a valid case\n");
+      return 1;
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    const fh1::fisica::Choque145B8 c = fh1::fisica::ChoqueCaja(m);
+    ns_nativo += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    std::memset(ctx, 0, sizeof(*ctx));
+    ctx->r1.u64 = kSp;
+    ctx->r3.u64 = kCaja;
+    ctx->r4.u64 = kColector;
+    ctx->lr = 0x82D15000;
+    g_llamadas_4 = g_llamadas_8 = 0;
+    t0 = std::chrono::steady_clock::now();
+    __imp__sub_82D145B8(*ctx, g_base);
+    ns_copia += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    const bool contacto_copia = g_llamadas_4 == 1 && g_llamadas_8 == 1;
+    const bool bien = (g_llamadas_4 == g_llamadas_8) && contacto_copia == c.contacto &&
+                      (contacto_copia || ctx->r3.s64 == c.r3) && ctx->r1.u64 == kSp;
+    contactos += contacto_copia;
+    ++lados[c.r3 >= 0 && c.r3 <= 2 ? int(c.r3) : 3];
+    if (!bien) {
+      std::printf("box contact case %d (shape %d): copy %d/%d calls, native %s; r3 copy %lld native %lld\n", caso, forma,
+                  g_llamadas_4, g_llamadas_8, c.contacto ? "contact" : "none", (long long)ctx->r3.s64, (long long)c.r3);
+      if (++fallos >= 10) break;
+    }
+  }
+  std::printf("box contact: %d cases (%d contacts; sides 0/1/2/other %d/%d/%d/%d): %d differing; host time a call: copy "
+              "%.1f ns, native %.1f ns (x%.2f)\n",
+              casos, contactos, lados[0], lados[1], lados[2], lados[3], fallos, ns_copia / casos, ns_nativo / casos,
+              ns_copia / ns_nativo);
+  return fallos;
+}
+
 int main(int argc, char** argv) {
   const int casos = argc > 1 ? std::atoi(argv[1]) : 20000;
   void* p = mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -467,5 +551,6 @@ int main(int argc, char** argv) {
   const int fallos_separacion = ProbarSeparacion(casos);
   const int fallos_carga = ProbarCarga(casos);
   const int fallos_planos = ProbarPlanos(casos);
-  return (fallos || fallos_medias || fallos_impulso || fallos_separacion || fallos_carga || fallos_planos) ? 1 : 0;
+  const int fallos_choque = ProbarChoque(casos);
+  return (fallos || fallos_medias || fallos_impulso || fallos_separacion || fallos_carga || fallos_planos || fallos_choque) ? 1 : 0;
 }
