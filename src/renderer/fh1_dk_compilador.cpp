@@ -123,10 +123,10 @@ Compilador::~Compilador() {
   threadClose(&datos_->hilo);
 }
 
-void Compilador::Encolar(bool vertices, std::string glsl, Hecho hecho) {
+void Compilador::Encolar(bool vertices, std::string glsl, Hecho hecho, bool urgente) {
   {
     std::lock_guard<std::mutex> cerrojo(datos_->candado);
-    datos_->cola.push_back({vertices, false, false, std::move(glsl), std::move(hecho)});
+    datos_->cola.push_back({vertices, false, urgente, std::move(glsl), std::move(hecho)});
     ++datos_->pendientes;
   }
   datos_->hay_trabajo.notify_one();

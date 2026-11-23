@@ -35,7 +35,9 @@ class Compilador {
   // GLSL to DKSH, waiting for the result (the presenter's own shaders, at start).
   Resultado Compilar(bool vertices, std::string glsl);
   // The same without waiting: `hecho` runs on the worker thread.
-  void Encolar(bool vertices, std::string glsl, Hecho hecho);
+  // `urgente`: no rest after it and it ends the rest the thread is taking (a generic shader draws wait for); the speculative
+  // variants are not, and the thread rests twice as long as each took.
+  void Encolar(bool vertices, std::string glsl, Hecho hecho, bool urgente = false);
   // A geometry shader, waiting (the renderer's point sprite and rectangle list shaders, at start).
   Resultado CompilarGeometria(std::string glsl);
   // Compiles waiting or queued and not finished.

@@ -1408,7 +1408,8 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada,
                             } else {
                               ++bandeja->fallidas;
                             }
-                          });
+                          },
+                          !especulativa);  // a generic shader is what a draw cannot do without: no rest for the thread
     }
     ++dibujos_esperando_shader_;
     return nullptr;
