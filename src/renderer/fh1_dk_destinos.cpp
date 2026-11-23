@@ -3842,6 +3842,8 @@ void RenderDk::InformePeriodico() {
     informe_copias_unidas_ = copias_unidas_;
     informe_copias_repetidas_ = copias_repetidas_;
     informe_vs_espec_ = vs_espec_;
+    informe_enlaces_vs_ = enlaces_vs_;
+    informe_enlaces_ps_ = enlaces_ps_;
     informe_vs_espec_esperando_ = vs_espec_esperando_;
     informe_stencil_inertes_ = stencil_inertes_;
     informe_ps_espec_ = ps_espec_;
@@ -3994,12 +3996,14 @@ void RenderDk::InformePeriodico() {
   FH1_INFORME_ANILLO(
       "[deko3d] per frame: {:.1f} draws with a specialised vertex shader ({:.2f} on the generic one while the variant "
       "compiled), {:.1f} with a pixel shader given the draw's booleans ({:.2f} on the generic one), {:.2f} draws with a "
-      "stencil test that cannot change anything (drawn without it); shader code memory {} of {} KB",
+      "stencil test that cannot change anything (drawn without it); {:.0f} vertex and {:.0f} pixel shader binds; shader code memory {} of {} KB",
       double(vs_espec_ - informe_vs_espec_) / fotogramas,
       double(vs_espec_esperando_ - informe_vs_espec_esperando_) / fotogramas,
       double(ps_espec_ - informe_ps_espec_) / fotogramas,
       double(ps_espec_esperando_ - informe_ps_espec_esperando_) / fotogramas,
-      double(stencil_inertes_ - informe_stencil_inertes_) / fotogramas, n.bytes_codigo >> 10, n.bytes_codigo_total >> 10);
+      double(stencil_inertes_ - informe_stencil_inertes_) / fotogramas,
+      double(enlaces_vs_ - informe_enlaces_vs_) / fotogramas, double(enlaces_ps_ - informe_enlaces_ps_) / fotogramas,
+      n.bytes_codigo >> 10, n.bytes_codigo_total >> 10);
   {
     // The copies by shape, a frame (2026-11-18): which resolves the frame is made of, to see what can be saved.
     std::vector<std::pair<uint64_t, uint64_t>> formas;

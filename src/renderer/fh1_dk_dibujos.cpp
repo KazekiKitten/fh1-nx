@@ -2247,6 +2247,8 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   }
   nucleo_.InvalidarCodigoSiHaceFalta();  // code copied in the middle of a frame (fh1_dk_nucleo.h)
   MarcarPasoBarrera(20);
+  enlaces_vs_ += vs != g_.vs;  // the report's shader binds a frame (the output masks make a vertex variant per pixel mask)
+  enlaces_ps_ += fs != g_.ps;
   if (vs != g_.vs || fs != g_.ps || geometria != g_.gs) {
     // The stages of the mask not given are turned off: a draw without a geometry shader unbinds the last one.
     // FH1-nx: only the stages that changed (renut-nx); after the sky or a clear nothing tracked holds, so all.
