@@ -2482,6 +2482,7 @@ void RenderDk::CompletarBanda(ImagenDk& destino, uint32_t hasta, bool ligado, ui
   if (ligado) {
     BorrarFilas(destino, i, desde, hasta_banda);  // the target is bound in the current pass
     g_.valido = false;  // the scissor is the clear's
+    g_.vtx_mascara = 0;
     return;
   }
   AntesDeCambiarDestino(&destino);

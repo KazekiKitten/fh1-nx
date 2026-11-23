@@ -1059,6 +1059,7 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch) {
   if (borrado) {
     MarcarGpu(categoria);
     g_.valido = false;  // the scissor is the clear's: this draw emits all of its state again
+    g_.vtx_mascara = 0;
   }
   imagenes_pase_ = imagenes;
   // A new pass for the deferred sky's "first draw of the pass" only when the targets change, not when the same ones
@@ -1142,6 +1143,7 @@ void RenderDk::EmitirCieloPendiente() {
   // The next draw emits all of its own state again; the pass stays bound. What it compares without g_.valido (the
   // shaders and the uniform buffers) is what the sky left bound.
   g_.valido = false;
+  g_.vtx_mascara = 0;
   g_.vs = e.vs;
   g_.ps = e.ps;
   std::copy(std::begin(e.ubo), std::end(e.ubo), std::begin(g_.ubo));
@@ -2549,7 +2551,12 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   // overwrites them and the GPU reads that command's header as data (the console's GPU method error of 2026-10-09,
   // HowToDeko3d.md, section 6, item 17). With one buffer, the 5 reserved words leave room for the sixth.
   for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
+    if (((g_.vtx_mascara >> b) & 0x1) && g_.vtx[b].addr == bufers[b].addr && g_.vtx[b].size == bufers[b].size) {
+      continue;  // the range already bound there (fh1_dk_vtx_dedupe in renut-nx)
+    }
     dkCmdBufBindVtxBuffers(cmd, uint32_t(b), &bufers[b], 1);
+    g_.vtx[b] = bufers[b];
+    g_.vtx_mascara |= uint16_t(1u << b);
   }
   std::memcpy(&compartidas[fh1::deko::kPalabraTablaEntradas], entrada->tabla_entradas.data(),
               sizeof(entrada->tabla_entradas));

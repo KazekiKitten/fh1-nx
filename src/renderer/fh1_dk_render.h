@@ -720,6 +720,10 @@ class RenderDk final : public DestinosNativos {
   // What the draw path has emitted in the current command list
   struct Grabado {
     bool valido = false;
+    // The vertex buffer ranges bound to each slot (bit k of vtx_mascara: slot k is known): a draw does not bind again what is
+    // there (renut-nx's banjo_deko3d_vtx_dedupe). Whatever sets valido = false, or forgets g_, forgets these too.
+    std::array<DkBufExtents, 16> vtx{};
+    uint16_t vtx_mascara = 0;
     uint64_t pase[5] = {};
     bool pase_valido = false;
     uint32_t pase_ancho = 0, pase_alto = 0;
