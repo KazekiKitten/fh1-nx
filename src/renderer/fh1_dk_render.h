@@ -33,6 +33,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "fh1_dk_copia.h"
+#include "fh1_dk_dr.h"
 #include "fh1_dk_entrada.h"
 #include "fh1_dk_shaders.h"
 #include "fh1_dk_cache_dksh.h"
@@ -74,6 +76,14 @@ struct ImagenDk {
   int32_t sesgo = 0;
   uint64_t serie = 0;  // unique per creation: the key of its descriptors
   uint64_t version = 0;  // resolved textures: goes up every time a resolve writes it (the cubemaps' faces)
+  // fh1_nativo_omitir_resueltas_repetidas: the serial number of the last 3D work that wrote this image (a draw into it as
+  // a target, a clear, a copy into it). It only ever goes up; 0 = never written. A copy whose source has not moved
+  // since the previous one into the same image is the same copy twice.
+  uint64_t escritura = 0;
+  // The last copy made into this image: if the guest asks for the same region of the same source again and nothing has
+  // written either image since, the image already holds those pixels and the copy is not repeated (Copiar3D).
+  using UltimaCopia = fh1::nativo::UltimaCopia;
+  UltimaCopia ultima_copia;
   // Render targets only, and they stay with the target when its image is swapped (IntercambiarImagenes):
   //  - contenido_invalido: a resolve without copying gave this target's image to the resolved texture at
   //    resuelta_base; if the game draws on it or resolves it again without clearing, it is brought back first.
@@ -94,6 +104,15 @@ struct ImagenDk {
   uint32_t alto_usado = 0;
   uint32_t alto_borrado = 0;
   bool banda_sucia = false;
+  // fh1_msaa: samples a pixel (1, 2 or 4). A multisampled target is never sampled as a texture by the game: its resolves
+  // read it with Copiar3D's multisampled shaders (fs_copia_*_ms_).
+  uint32_t muestras = 1;
+  // Dynamic resolution (fh1_dk_dr): ancho / alto stay the GUEST's size (every rule of the renderer reads them); the
+  // image itself is escala times that (ancho_h x alto_h, set by CrearImagen). H turns a guest column or row into the
+  // image's, rounded the same way for both edges of a rectangle so adjacent bands meet.
+  float escala = 1.0f;
+  uint32_t ancho_h = 0, alto_h = 0;
+  uint32_t H(uint32_t v) const { return fh1::dr::Redondear(escala, v); }
 };
 
 // A texture the game reads from its memory, with what decides when to look at its bytes again.
@@ -239,12 +258,42 @@ class RenderDk final : public DestinosNativos {
   bool copia3d_pendiente_ = false;
   uint64_t copias_3d_ = 0, barreras_fragmentos_ = 0;
   DkShader fs_copia_color_{}, fs_copia_profundidad_{};
+  // Dynamic resolution: a colour copy between two scales (a bilinear stretch on the 3D engine, kFsCopiaEstirada).
+  DkShader fs_copia_estirada_{};
+  bool fs_copia_estirada_valido_ = false;
   bool fs_copia_color_valido_ = false, fs_copia_profundidad_valido_ = false;
+  // fh1_msaa: the same copies reading a multisampled source (sampler2DMS): color averaged over the samples or one of
+  // them (seleccion_muestras_ = the resolve's RB_COPY_CONTROL sample select, set by Copiar), depth sample 0.
+  DkShader fs_copia_color_ms_{}, fs_copia_profundidad_ms_{};
+  bool fs_copia_ms_valido_ = false;
+  uint32_t seleccion_muestras_ = 6;
+  // The multisample state the GPU has (1, 2 or 4; 0xFF: not known, after the start of a work). Every pass or clear that
+  // binds a target sets the one of its samples, every other bind (copies, the output pass) the 1x one.
+  uint32_t ms_actual_ = 1;
+  void FijarMuestras(uint32_t n);
+  // fh1_msaa, live: the value in force (0, 2 or 4). It changes only at the end of a Swap (AplicarMsaaPedido), so a frame
+  // never mixes counts. ms_usado_: the multisample state has been touched (MSAA was on at some time): until then
+  // nothing is bound, as before the option existed.
+  int32_t msaa_ = 0;
+  bool ms_usado_ = false;
+  bool fs_copia_ms_intentado_ = false;
+  // The samples a pass or resolve with this RB_SURFACE_INFO has here: 1 (MSAA off, or a 1x surface), else the game's
+  // count (2 or 4) at most msaa_.
+  uint32_t MuestrasDeSuperficie(uint32_t rb_surface_info) const;
+  // At the end of a Swap: when fh1_msaa was changed (the menu), the multisampled targets go (they are made again at
+  // the new count when a pass asks for them) and the multisampled copy shaders are compiled if needed.
+  void AplicarMsaaPedido();
+  bool CompilarCopiasMs();
+  // A multisampled target made: its single-sample twin (same base, format and pitch) is not used any more and goes at
+  // the end of the next Swap (about 25 MB for the scene's), unless its image is held by a resolve without a copy.
+  bool ms_gemelos_pendientes_ = false;
+  void SoltarGemelos1x();
+  uint64_t pases_ms_ = 0, copias_ms_ = 0;  // for the report
   deko::Subida Reservar(uint32_t bytes, uint32_t alineacion);
 
   // ---- Render targets and resolved textures (fh1_dk_destinos.cpp)
-  ImagenDk* DestinoColor(uint32_t base, uint32_t formato, uint32_t pitch);
-  ImagenDk* DestinoProfundidad(uint32_t base, uint32_t formato, uint32_t pitch);
+  ImagenDk* DestinoColor(uint32_t base, uint32_t formato, uint32_t pitch, uint32_t muestras = 1);
+  ImagenDk* DestinoProfundidad(uint32_t base, uint32_t formato, uint32_t pitch, uint32_t muestras = 1);
   // The resolved texture at that address, if one exists and has content.
   const ImagenDk* TexturaResuelta(uint32_t direccion);
   struct Resuelta {
@@ -253,15 +302,27 @@ class RenderDk final : public DestinosNativos {
     bool escrita = false;
   };
   Resuelta* ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato, bool intercambio_rb,
-                            bool profundidad, int32_t sesgo = 0);
+                            bool profundidad, int32_t sesgo = 0, float escala = 1.0f);
   bool CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat formato, uint32_t ancho, uint32_t alto,
-                   uint32_t capas, uint32_t niveles, uint32_t flags, const char* que);
+                   uint32_t capas, uint32_t niveles, uint32_t flags, const char* que, uint32_t muestras = 1,
+                   float escala = 1.0f);
+  // Dynamic resolution (fh1_dk_destinos.cpp, "Dynamic resolution"): the scale a render target of this pitch and sample
+  // count is made at now (1 for everything but the screen-sized targets), the governor at each Swap, and the targets
+  // dropped when the scale changes.
+  float EscalaDeClase(uint32_t pitch, uint32_t muestras) const;
+  void GobernarResolucion();
+  void SoltarDestinosEscalados();
   void DestruirImagen(ImagenDk& imagen);
   // A new render target starts as the Vulkan path's: color 0, depth 1 and stencil 0.
   void PrepararDestino(ImagenDk& imagen);
   bool Rectangulo(const RegistrosCopia& reg, uint32_t pitch, int32_t& x0, int32_t& y0, int32_t& x1, int32_t& y1);
   void BorrarProfundidad(const RegistrosCopia& reg, uint32_t pitch);
   void CopiarProfundidad(const RegistrosCopia& reg, uint32_t pitch, bool borrara);
+  // fh1_nativo_omitir_resueltas_repetidas: true when `destino` already holds this exact copy (same source region, same
+  // place, same scale, and neither image written since it was made); `guardar` remembers it as the destination's last
+  // copy (Copiar3D records one after a copy it made).
+  bool CopiaRepetida(const ImagenDk& origen, ImagenDk& destino, uint32_t x0, uint32_t y0, uint32_t ancho,
+                     uint32_t alto, uint32_t dx, uint32_t dy, float escala, bool guardar);
   // A pending depth clear (ImagenDk::borrado_pendiente) recorded now on its own: before a copy or a swap reads it.
   void HacerBorradoPendiente(ImagenDk& destino);
   // The rows of a clear: the useful area, if known.
@@ -360,6 +421,7 @@ class RenderDk final : public DestinosNativos {
     uint32_t ancho = 0, alto = 0;
     uint32_t pitch = 0, alto_destino = 0;  // RB_COPY_DEST_PITCH
     uint32_t info = 0;                     // RB_COPY_DEST_INFO
+    bool congelada = false;                // recorded just after a change of scale: measured and logged, not written to the game
   };
   struct LecturasRanura {
     std::vector<LecturaDk> pendientes;
@@ -372,6 +434,10 @@ class RenderDk final : public DestinosNativos {
   const DkShader* ShaderRampa(uint32_t variante);
   bool PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alto_salida, const ImagenDk& origen, uint32_t ancho,
                     uint32_t alto);
+  // SMAA on the output (fh1_dk_smaa.cpp): origen (ancho x alto) smoothed into smaa_salida_.
+  bool CrearShadersSmaa();
+  bool CrearImagenesSmaa(uint32_t ancho, uint32_t alto);
+  bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado);
   void RecalcularRampa();
   void GuardarCacheSiHaceFalta(bool ya);
   void InformePeriodico();
@@ -469,12 +535,25 @@ class RenderDk final : public DestinosNativos {
   uint8_t* lectura_cpu_ = nullptr;
   DkGpuAddr lectura_gpu_ = 0;
   uint64_t lecturas_hechas_ = 0, lecturas_escritas_ = 0, lecturas_sin_sitio_ = 0;
+  std::unordered_map<uint32_t, float> media_lectura_;  // per RB_COPY_DEST_BASE: the mean byte of its last read-back written to the game
+  uint32_t lecturas_registradas_ = 0;                    // frozen read-backs logged (capped)
   // GPU time: timestamps at the start and the end of each work's command list (the pre-list's uploads before it are
   // not counted). Totals since start, as TiempoGpu gives them.
   std::vector<std::vector<uint8_t>> marcas_;  // per slot: the category starting at each timestamp
   uint64_t gpu_ns_ = 0, gpu_trabajos_ = 0;
   std::array<uint64_t, kGpuCategorias> gpu_categorias_ns_{};
   uint64_t marca_fin_previa_ = 0;  // raw end timestamp of the last work read
+  std::atomic<double> hueco_gpu_ms_{0.0};  // the last gap between two works (read by the profiler window)
+ public:
+  double HuecoGpuMs() const override { return hueco_gpu_ms_.load(std::memory_order_relaxed); }
+  double CuadrosSobre50() const override { return sobre_50_pct_.load(std::memory_order_relaxed); }
+ private:
+  std::atomic<double> sobre_50_pct_{0.0};
+  // The report's detail (2026-11-13): draws by the bound pass's GPU category, depth-only draws outside the shadow
+  // maps, and every frame's time in the interval (for its percentiles).
+  std::array<uint64_t, kGpuCategorias> dibujos_cat_{}, informe_dibujos_cat_{};
+  uint64_t dibujos_solo_z_ = 0, informe_solo_z_ = 0;
+  std::vector<uint32_t> cuadros_us_;
   // fh1_nativo_saltar_borrados_repetidos: per image (its serie), the last clear value while nothing has been
   // drawn since (the global draw count then).
   struct EstadoBorrado {
@@ -495,6 +574,8 @@ class RenderDk final : public DestinosNativos {
   uint64_t borrados_saltados_ = 0;
   // Pixel shader variants in use (report): early depth, glow natural or soft.
   uint64_t dibujos_z_temprana_ = 0, dibujos_resplandor_ = 0;
+  // fh1_dk_recorte_faros: headlight pool passes cut to their light, off screen, left full screen; pixels not drawn.
+  uint64_t faros_vistos_ = 0, faros_fuera_ = 0, faros_sin_recorte_ = 0, faros_pixeles_ahorrados_ = 0;
 
   // Textures, samplers, descriptors. Image descriptors: 0-2 the empty 2D, 3D and cube textures, then on demand.
   // A freed slot waits for the fence of the slot it was freed in.
@@ -591,6 +672,9 @@ class RenderDk final : public DestinosNativos {
     uint64_t serie = UINT64_MAX, version = UINT64_MAX;
   };
   std::unordered_map<uint64_t, Escalada> escaladas_;
+  // The image a derived texture (ResueltaEscalada, ResueltaBytesProfundidad) is drawn into: made again when the source's size,
+  // scale or the format changes, at the source's scale. `nueva`: made now. False: it could not be made.
+  bool PrepararImagenDerivada(Escalada& e, DkImageFormat formato, const ImagenDk& fuente, const char* que, bool& nueva);
   // FH1-nx: a depth resolve sampled as 8_8_8_8 (ResueltaBytesProfundidad).
   std::unordered_map<uint32_t, Escalada> bytes_profundidad_;
   DkShader fs_bytes_{};
@@ -700,6 +784,14 @@ class RenderDk final : public DestinosNativos {
     // 0: the draw. Otherwise an extra copy of the draw before it (the repeat test): 1 identical, 2 with sampler 0,
     // 3 with the empty 1x1 textures, 4 writing only target 0 (fh1_dk_perfil_variantes).
     uint32_t repeticion;
+    // Not zero: a 3D engine copy (Copiar3D), timed whole (the barrier, the state, the draw): ancho/alto its size,
+    // tex_ancho/tex_alto its source's size, tex_formato its source's samples, texturas 1 when it writes depth,
+    // tex_sampler its exponent scale as bits (2026-11-18: where the copies' 6-8 ms a frame go).
+    uint32_t copia = 0;
+    // Not zero: SMAA pass `smaa` (1 edges, 2 weights, 3 blend; fh1_dk_smaa.cpp), timed whole like a copy.
+    uint32_t smaa = 0;
+    // A copy mark: the images' series (low 32 bits) and how many draws were made since the last copy from the same source.
+    uint32_t cop_origen = 0, cop_destino = 0, cop_dibujos = 0;
   };
   static constexpr uint32_t kMarcasPerfil = 4096;
   std::vector<MarcaPerfil> perfil_marcas_;
@@ -736,6 +828,48 @@ class RenderDk final : public DestinosNativos {
   std::unordered_set<uint64_t> saltados_vs_;  // fh1_dk_saltar_vs: the VS already logged
   uint64_t saltados_vs_cuenta_ = 0;
   void CortarTrabajoSiToca();
+  void EnviarParcialSiToca();  // fh1_dk_envio_parcial
+  // Colour resolves in tile bands (fh1_dk_copias_union): FH1 resolves its scene in three bands of one target into one texture
+  // (1280x256, 256, 208 rows), one after another with no draw between (the host drew the whole frame in the first tile).
+  // Once that chain has been seen, the first band copies all of its rows and the next two are skipped, while nothing wrote
+  // the source's rows or the destination in between (draws, clears of those rows, a restore, another copy).
+  bool Copiar3DBandas(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto, ImagenDk& destino,
+                      uint32_t dx, uint32_t dy, float escala);
+  void UnionBorrado(uint64_t serie, uint32_t desde, uint32_t hasta);  // a clear of rows of the image `serie`
+  struct CadenaBandas {  // a chain of adjacent bands: seen (ultima_banda_, patron_) or in use (union_copia_)
+    bool viva = false;
+    uint64_t serie_origen = 0, serie_destino = 0;
+    uint64_t dibujos = 0, version_destino = 0;
+    int32_t desfase_x = 0, desfase_y = 0;
+    uint32_t x0 = 0, ancho = 0;
+    uint32_t y_ini = 0, y_fin = 0, alto0 = 0;  // chain rows; the first band's height
+    uint32_t desde = 0, hasta = 0;             // union: the rows still valid in the source (not yet served)
+    float escala = 1.0f;
+    uint32_t n = 0;
+  };
+  CadenaBandas ultima_banda_, patron_, union_copia_;
+  uint64_t copias_unidas_ = 0, informe_copias_unidas_ = 0;
+  uint64_t copias_repetidas_ = 0, informe_copias_repetidas_ = 0;
+  // fh1_dk_vs_especializar / fh1_dk_stencil_inerte: draws whose vertex shader got the draw's constants, draws that fell back to the
+  // generic variant while it compiled, and draws whose stencil test was a no-op (in total and at the last report).
+  uint64_t vs_espec_ = 0, vs_espec_esperando_ = 0, stencil_inertes_ = 0, ps_espec_ = 0, ps_espec_esperando_ = 0;
+  uint64_t informe_ps_espec_ = 0, informe_ps_espec_esperando_ = 0;
+  uint64_t informe_vs_espec_ = 0, informe_vs_espec_esperando_ = 0, informe_stencil_inertes_ = 0;
+  // fh1_nativo_omitir_resueltas_repetidas: the serial number of the last write to any image (ImagenDk::escritura).
+  uint64_t escrituras_ = 0;
+  // Every write into an image goes through this one (a draw, a clear, a copy, a swap): the stamp is what invalidates ImagenDk::ultima_copia.
+  void Escribio(ImagenDk& imagen) { imagen.escritura = ++escrituras_; }
+  // The 3D engine copies by shape since the last report (Copiar3D): kind, size, the source's size and samples -> count.
+  struct ShapeCopia { uint64_t veces = 0; };
+  std::unordered_map<uint64_t, ShapeCopia> censo_copias_;
+  std::unordered_map<uint64_t, uint64_t> dibujos_ultima_copia_;  // source serie -> dibujados_ at its last copy (profiled frames)
+  uint32_t dibujos_desde_envio_ = 0;
+  uint64_t envios_parciales_ = 0, informe_envios_parciales_ = 0;
+  // Copies in a row without a barrier between them (Copiar3D): the images of those since the last barrier.
+  std::array<const ImagenDk*, 16> copias_cadena_{};  // per copy: its source, its destination
+  std::array<std::array<uint32_t, 4>, 8> rects_cadena_{};  // per copy: the destination rectangle x, y, width, height
+  uint32_t n_copias_cadena_ = 0;
+  uint64_t barreras_evitadas_ = 0, informe_barreras_evitadas_ = 0;
   // Untiled tiling's resolves: the tile's band, and a resolve's clear limited to its rows (BorradoDeBanda).
   static int32_t BandaDeMosaico(const RegistrosCopia& reg);
   bool BorradoDeBanda(ImagenDk& destino, int32_t desde, int32_t hasta, int32_t izquierda = 0,
@@ -755,7 +889,15 @@ class RenderDk final : public DestinosNativos {
     }
   }
   // The same after a full barrier, with fh1_dk_barrera_cada_evento: done means everything before it finished.
-  void MarcarPasoBarrera(uint32_t paso);
+  // A debug barrier + mark (fh1_dk_barrera_cada_evento): ~14 calls a draw, so the test is inline and the work out of line
+  // (the call and its static guard were 1.7 % of the recorder, console profile 2026-11-18).
+  void MarcarPasoBarrera(uint32_t paso) {
+    if (__builtin_expect(barrera_cada_evento_, 0)) {
+      MarcarPasoBarreraLento(paso);
+    }
+  }
+  void MarcarPasoBarreraLento(uint32_t paso);
+  bool barrera_cada_evento_ = false;  // set once at start-up (fh1_dk_barrera_cada_evento, needs the progress block)
   // After a copy engine or 2D engine transfer: a full barrier and an 'X' mark (site, formats, size), so a transfer
   // that never ends is named. Only with fh1_dk_progreso_gpu.
   void MarcarTransferencia(uint32_t sitio, const ImagenDk* origen, const ImagenDk* destino, uint32_t ancho,
@@ -818,12 +960,33 @@ class RenderDk final : public DestinosNativos {
   DkGpuAddr compartidas_gpu_ = 0;
   uint64_t compartidas_trabajo_ = UINT64_MAX;
   float pase_escala_ = 1.0f;
+  // Dynamic resolution: the scale of the screen-sized targets now (escala_dr_) and what the governor wants next.
+  float escala_dr_ = 1.0f;
+  uint32_t dr_paso_ = 0;                // index into dr_escalas_ (0 = full)
+  std::array<float, fh1::dr::kMaxPasos> dr_escalas_{};  // fh1::dr::PasosDe's table, built at the first Swap
+  uint32_t dr_pasos_ = 1;
+  double dr_minimo_ = -1.0;
+  uint64_t dr_ultimo_cambio_ns_ = 0;
+  uint64_t dr_encaja_desde_ns_ = 0;     // since when the GPU time has fitted the step above
+  double dr_gpu_ms_ = 0.0;              // smoothed GPU ms a frame at the current step
+  uint32_t dr_cuadros_ = 0;
+  uint64_t dr_informe_ns_ = 0;
+  uint64_t dr_gpu_ns_previo_ = 0, dr_ultimo_cuadro_ns_ = 0, dr_hueco_ns_previo_ = 0;
+  double dr_hueco_ms_ = 0.0;  // smoothed GPU idle time between works a frame
+  double dr_cuadro_ms_ = 0.0;
+  uint32_t dr_cuadros_tras_cambio_ = 0;
+  uint32_t dr_mantener_ = 0;             // Swaps left in which Presentar leaves the last picture on the screen after a change of scale
+  uint32_t dr_lecturas_congeladas_ = 0;  // Swaps left in which the game's exposure read-backs are not refreshed after a change of scale
+  double dr_espera_subir_s_ = 30.0;      // the wait before a step up that follows a step down (doubles when the step down came soon after a step up)
+  bool dr_ultimo_fue_bajada_ = false;
+  uint64_t dr_ultima_subida_ns_ = 0;
+  uint64_t dr_aviso_holgura_ns_ = 0;
 
   // Output: the guest output pass and the game's gamma ramp
   DkShader vs_salida_{};
   bool vs_salida_valido_ = false;
-  std::array<std::unique_ptr<DkShader>, 8> rampas_{};  // by variant: exact, grading, FXAA
-  std::array<bool, 8> rampas_intentadas_{};
+  std::array<std::unique_ptr<DkShader>, 16> rampas_{};  // by variant: exact, grading, FXAA, sharpen
+  std::array<bool, 16> rampas_intentadas_{};
   std::array<std::array<uint16_t, 3>, 256> rampa_juego_{};
   std::array<float, 256 * 4 + 8> rampa_valores_{};
   ImagenDk rampa_tabla_;     // the ramp as a 256x1 RGBA32F texture (kFsRampa)
@@ -831,7 +994,15 @@ class RenderDk final : public DestinosNativos {
   uint64_t version_posproceso_ = UINT64_MAX;
   bool graduacion_ = false;
   bool rampa_gamma_ = true;
-  bool fxaa_anotado_ = false;
+  // SMAA (fh1_dk_smaa.cpp): the three passes' shaders, the lookup textures and the targets.
+  DkShader fs_smaa_[3]{};
+  bool smaa_shaders_valido_ = false;
+  bool smaa_fallo_ = false;  // a compile or image failure: SMAA stays off for the run
+  bool smaa_tamano_avisado_ = false;
+  bool smaa_subir_ = false;  // the lookup textures are uploaded in the pre-list at the first use
+  uint32_t smaa_ancho_ = 0, smaa_alto_ = 0;
+  ImagenDk smaa_area_, smaa_busqueda_, smaa_bordes_, smaa_pesos_, smaa_salida_, smaa_profundidad_;
+  int smaa_anotado_ = -1;
   uint64_t serie_salida_ = UINT64_MAX;  // the guest output image's version, for its descriptor
   uint32_t ranura_salida_ = 3;            // image descriptor 3: the output pass's source
 

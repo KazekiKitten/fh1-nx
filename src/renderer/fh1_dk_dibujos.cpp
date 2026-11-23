@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 
 #include "fh1_ajustes_graficos.h"
@@ -42,13 +43,20 @@ REXCVAR_DEFINE_INT32(fh1_dk_voltear_y, 0, "FH1",
                      "deko3d: el viewport de los dibujos con transformacion (no los de pantalla) volteado en y: 0 nunca, "
                      "1 siempre, 2 solo en pases con destino de profundidad, 3 solo con centros de pixel de D3D9")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_recorte_faros, true, "FH1",
+                    "deko3d: the cars' headlight pools (a full-screen pass each) drawn only over their light's frustum "
+                    "on screen (exact: the pass changes nothing outside it); false = full screen as the game draws them")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_alfa_constante, true, "FH1",
                     "deko3d: la funcion de la prueba de alfa como constante 903 de los pixel shaders (sin ella la leen "
                     "en marcha y conservan su discard)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_STRING(fh1_dk_saltar_vs, "", "FH1",
+// Default: 6E099F7CC5089164, the spinning-tire blur's vertex shader (shaders_v16: tireRotation, tireDeformation): its
+// draws made the black wedges under the AI cars (2026-11-17), so the wheels are not drawn while blurred. "" skips nothing.
+REXCVAR_DEFINE_STRING(fh1_dk_saltar_vs, "6E099F7CC5089164", "FH1",
                       "deko3d: hashes de VS (hex, separados por comas) cuyos dibujos no se emiten; el primero de cada "
-                      "uno vuelca al registro su primitiva, cuenta y constantes compartidas")
+                      "uno vuelca al registro su primitiva, cuenta y constantes compartidas. Por defecto el de los "
+                      "neumaticos girando borrosos (lineas negras bajo los coches de la IA); \"\" = ninguno")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
 // The same settings as the Vulkan build's (fh1_nativo_dibujos.cpp): names, types and defaults.
@@ -65,6 +73,25 @@ REXCVAR_DEFINE_BOOL(fh1_dk_enlace_parcial, true, "FH1",
 REXCVAR_DEFINE_BOOL(fh1_dk_vs_solo_posicion, true, "FH1",
                     "Draws without a pixel shader (shadows, depth pre-pass) use the vertex shader variant that computes "
                     "only the position (constant 905 = 0; needs a shader package with the vsout pass, inert otherwise)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_vs_especializar, true, "FH1",
+                    "Vertex shaders get the draw's own values as specialization constants (tools/deko3d_glsl_opt.py fetchspec, "
+                    "vsepi, fetchendian: the bound fetches' format words, the screen-space test, the byte order of the memory "
+                    "fetches): the same values the shader would read at run time, with fewer instructions and registers (the "
+                    "tessellation vertex shader E793A9827BEEFBA3 64,256 -> 38,400 bytes). The variant is compiled in the "
+                    "background and the generic one draws meanwhile. Inert with a package made without those passes")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_booleanos_constantes, true, "FH1",
+                    "The Xenos boolean constants a shader declares (specialization constants 1000-1255, default 2 = read at run "
+                    "time) are given the draw's own bit, as sa2-nx's render/pipeline.cpp does: every `if (boolean)` and the code "
+                    "it keeps alive fold away in uam (uam on 50 random pixel shaders: code -26 to -30 %, GPRs -5 to -9 %). A "
+                    "race frame draws each pixel shader with one set of booleans. The variant is compiled in the background and "
+                    "the generic one draws meanwhile; the same pixels")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_stencil_inerte, true, "FH1",
+                    "A stencil test that passes everything and cannot change the stencil (compare ALWAYS with every operation KEEP "
+                    "or a write mask of 0) is drawn with the stencil off: the same pixels, and the draw can use the early depth "
+                    "test (909)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_geometria_anticipar, true, "FH1",
                     "Ask for a draw's geometry-store lookups (cache slot, then entry) ahead of the lookup itself, so the "
@@ -114,6 +141,7 @@ REXCVAR_DECLARE(bool, fh1_dk_perfil_barrera);
 REXCVAR_DECLARE(bool, fh1_dk_perfil_variantes);
 REXCVAR_DECLARE(int32_t, fh1_dk_volcar_copia);  // fh1_dk_destinos.cpp
 REXCVAR_DECLARE(std::string, fh1_dk_volcar_pases);  // fh1_dk_destinos.cpp
+REXCVAR_DECLARE(int32_t, fh1_msaa);  // fh1_dk_destinos.cpp
 REXCVAR_DECLARE(bool, fh1_nativo_ps_solo_alfa);
 // deko3d only.
 REXCVAR_DEFINE_BOOL(fh1_dk_compilar_en_fondo, true, "FH1",
@@ -148,6 +176,74 @@ constexpr uint64_t kHuellaBrightPass = 0xE849A9F6D3323B87ull;
 // SkyAlphaTag), the dome's index count (160 triangles) and the frames the guard watches.
 constexpr uint64_t kHuellaCielo = 0x28AA3CDAC6C19705ull;
 constexpr uint32_t kIndicesDomoCielo = 480;
+// fh1_dk_recorte_faros: the cars' headlight pools on the road (PS n54). The game draws each light as a full-screen
+// triangle; the shader writes exp2(-cookie * colour * ramp(|L| / range) * att) with blend src * dst, which is 1 (no
+// change) outside the light's frustum. The scissor is cut to that frustum's screen rectangle.
+constexpr uint64_t kHuellaFaroProyectado = 0x032DEA5937773AFFull;
+
+// The light's frustum on screen, in guest window pixels (x0, y0, x1, y1), from the pixel shader's constants as the
+// shader uses them: view = (z (ndc.x - c1.x) c0.x, z (ndc.y - c1.y) c0.y, z), z = c0.w / (c0.z - 1 + depth); light
+// L = M view + t with rows c3 (x), c2 (y), c4 (z); lit only where L.z > c5.w, |L.x c5.y| <= L.z, |L.y c5.x| <= L.z
+// (the cookie clamps to a black border) and |L| < 1 / c6.y (the ramp's last texel is 0). False: no safe rectangle
+// (the frustum reaches behind the camera, or a constant is not as expected), the draw keeps its scissor.
+bool RectanguloFaro(const uint32_t* r, float rect[4]) {
+  auto c = [r](uint32_t n, uint32_t k) { return Flotante(r[kRegConstantesPs + n * 4 + k]); };
+  const float c0x = c(0, 0), c0y = c(0, 1), c0z = c(0, 2), c0w = c(0, 3);
+  const float rango = c(6, 1) > 0.0f ? 1.0f / c(6, 1) : 0.0f;
+  const float cerca = std::max(c(5, 3), 0.0f);
+  const float kx = c(5, 1), ky = c(5, 0);
+  // z > 0 for every depth only with c0.w > 0 and c0.z >= 1; the other cases are not FH1's.
+  if (!(c0w > 0.0f && c0z >= 1.0f && std::fabs(c0x) > 1e-6f && std::fabs(c0y) > 1e-6f && rango > cerca &&
+        rango < 1e5f && std::fabs(kx) > 1e-6f && std::fabs(ky) > 1e-6f)) {
+    return false;
+  }
+  // The light's matrix and its inverse.
+  const float m[3][3] = {{c(3, 0), c(3, 1), c(3, 2)}, {c(2, 0), c(2, 1), c(2, 2)}, {c(4, 0), c(4, 1), c(4, 2)}};
+  const float t[3] = {c(3, 3), c(2, 3), c(4, 3)};
+  const float det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) -
+                    m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) +
+                    m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  if (!(std::fabs(det) > 1e-6f)) {
+    return false;
+  }
+  const float inv[3][3] = {
+      {(m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det,
+       (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det},
+      {(m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det,
+       (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det},
+      {(m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det,
+       (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det}};
+  // Half-widths per unit of L.z, widened by 2 % for the cookie's bilinear edge against its border.
+  const float ax = 1.02f / std::fabs(kx), ay = 1.02f / std::fabs(ky);
+  // The guest viewport transform (window = ndc * scale + offset): every scale and offset enabled, or nothing.
+  const uint32_t vte = r[gr::XE_GPU_REG_PA_CL_VTE_CNTL];
+  if ((vte & 0xF) != 0xF) {
+    return false;
+  }
+  const float sx = Flotante(r[gr::XE_GPU_REG_PA_CL_VPORT_XSCALE]), ox = Flotante(r[gr::XE_GPU_REG_PA_CL_VPORT_XOFFSET]);
+  const float sy = Flotante(r[gr::XE_GPU_REG_PA_CL_VPORT_YSCALE]), oy = Flotante(r[gr::XE_GPU_REG_PA_CL_VPORT_YOFFSET]);
+  float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+  for (const float s : {cerca, rango}) {
+    for (int i = 0; i < 4; ++i) {
+      const float l[3] = {(i & 1 ? s : -s) * ax - t[0], (i & 2 ? s : -s) * ay - t[1], s - t[2]};
+      const float v[3] = {inv[0][0] * l[0] + inv[0][1] * l[1] + inv[0][2] * l[2],
+                          inv[1][0] * l[0] + inv[1][1] * l[1] + inv[1][2] * l[2],
+                          inv[2][0] * l[0] + inv[2][1] * l[1] + inv[2][2] * l[2]};
+      if (!(v[2] > 1e-3f)) {
+        return false;  // a corner at or behind the camera: its projection is unbounded
+      }
+      const float nx = v[0] / (v[2] * c0x) + c(1, 0), ny = v[1] / (v[2] * c0y) + c(1, 1);
+      const float wx = nx * sx + ox, wy = ny * sy + oy;
+      x0 = std::min(x0, wx), x1 = std::max(x1, wx), y0 = std::min(y0, wy), y1 = std::max(y1, wy);
+    }
+  }
+  if (!(x1 > x0) || !(y1 > y0) || !std::isfinite(x0 + x1 + y0 + y1)) {
+    return false;
+  }
+  // Two pixels around it: the half-pixel centre and rounding.
+  rect[0] = x0 - 2.0f, rect[1] = y0 - 2.0f, rect[2] = x1 + 2.0f, rect[3] = y1 + 2.0f;
+  return true;
+}
 constexpr uint64_t kCieloFotogramasPrueba = 90;
 // SPEC_CONSTANT_SOMBRA_MINIMO (shader_common.h): tfetch2DSombraMin takes the minimum with its pair (binding 16 + R).
 constexpr uint32_t kSpecSombraMinimo = uint32_t(1) << 23;
@@ -829,6 +925,12 @@ uint32_t RenderDk::CalcularEncuadre(const PeticionDibujo& p, uint32_t vte, uint3
 
 // ---- Render targets of a draw. Nothing to close or open: binding others is all a pass change costs.
 
+// fh1_msaa: the pass key's bits 14-15 hold the samples (0: 1x, 1: 2x, 2: 4x).
+static uint32_t MuestrasDeClave(uint64_t clave) {
+  const uint32_t m = uint32_t(clave >> 14) & 0x3;
+  return m == 1 ? 2u : m == 2 ? 4u : 1u;
+}
+
 bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch) {
   EmitirCieloPendiente();  // the deferred sky belongs to the pass that ends here
   {
@@ -851,14 +953,16 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch) {
   std::array<ImagenDk*, 5> imagenes{};
   for (uint32_t i = 0; i < 4; ++i) {
     if (claves[i]) {
-      imagenes[i] = DestinoColor(uint32_t(claves[i] >> 24) & 0xFFF, uint32_t(claves[i] >> 16) & 0xF, pitch);
+      imagenes[i] = DestinoColor(uint32_t(claves[i] >> 24) & 0xFFF, uint32_t(claves[i] >> 16) & 0xF, pitch,
+                                 MuestrasDeClave(claves[i]));
       if (!imagenes[i]) {
         return Rechazar(40, "no color target");
       }
     }
   }
   if (claves[4]) {
-    imagenes[4] = DestinoProfundidad(uint32_t(claves[4] >> 24) & 0xFFF, uint32_t(claves[4] >> 16) & 0x1, pitch);
+    imagenes[4] = DestinoProfundidad(uint32_t(claves[4] >> 24) & 0xFFF, uint32_t(claves[4] >> 16) & 0x1, pitch,
+                                     MuestrasDeClave(claves[4]));
     if (!imagenes[4]) {
       return Rechazar(41, "no depth target");
     }
@@ -884,15 +988,15 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch) {
       dkImageViewDefaults(&vistas[n], &imagenes[i]->imagen);
       colores[n] = &vistas[n];
       ++n;
-      ancho = std::min(ancho, imagenes[i]->ancho);
-      alto = std::min(alto, imagenes[i]->alto);
+      ancho = std::min(ancho, imagenes[i]->ancho_h);  // the image's own pixels (dynamic resolution)
+      alto = std::min(alto, imagenes[i]->alto_h);
     }
   }
   DkImageView vista_z;
   if (imagenes[4]) {
     dkImageViewDefaults(&vista_z, &imagenes[4]->imagen);
-    ancho = std::min(ancho, imagenes[4]->ancho);
-    alto = std::min(alto, imagenes[4]->alto);
+    ancho = std::min(ancho, imagenes[4]->ancho_h);
+    alto = std::min(alto, imagenes[4]->alto_h);
   }
   const uint32_t categoria = CategoriaDeDestino(pitch, claves);  // GPU time by pass type (the C2 report)
   categoria_pase_ = categoria;
@@ -900,6 +1004,14 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch) {
   MarcarGpu(borrar_z ? kGpuBorrados : categoria);
   DkCmdBuf cmd = nucleo_.comandos();
   dkCmdBufBindRenderTargets(cmd, colores, n, imagenes[4] ? &vista_z : nullptr);
+  {
+    // fh1_msaa: the pass's samples (its color and depth targets have the same count).
+    const ImagenDk* modelo = imagenes[4] ? imagenes[4] : imagenes[0] ? imagenes[0] : imagenes[1] ? imagenes[1]
+                                                       : imagenes[2] ? imagenes[2] : imagenes[3];
+    const uint32_t muestras = modelo ? modelo->muestras : 1;
+    FijarMuestras(muestras);
+    pases_ms_ += muestras > 1;
+  }
   MarcarPasoBarrera(16);
   // The clears the game asked for when it resolved, done now that the targets are bound (fh1_dk_borrado_z_aplazado,
   // fh1_dk_borrado_color_aplazado): the depth's ZCULL data starts the pass valid. Only the useful area.
@@ -1067,6 +1179,26 @@ RenderDk::InfoShader& RenderDk::InfoDe(const EntradaShader& entrada) {
     }
   }
   return info;
+}
+
+// Points (1), lines (2, 3), rectangles (8) and quads (12) are not polygons: always front-facing, so the back-face stencil is
+// not theirs (xenia's IsPrimitivePolygonal). Used by the stencil state and by the no-op stencil test.
+static constexpr bool EsPoligono(uint32_t tipo) { return tipo != 1 && tipo != 2 && tipo != 3 && tipo != 8 && tipo != 12; }
+
+// FH1-nx (2026-11-23): the Xenos booleans (ids 1000 + n, n the boolean's index, VS 0-127 and PS 128-255) a shader declares, each
+// with the draw's own bit from the shared block's boolean words (BOOL_BIT(n): word n / 32, bit n % 32); appended to `valores`
+// from `n` (at most `maximo` of them: the others stay 2, read at run time). Returns the new count.
+static size_t AnadirBooleanos(std::span<const fh1::deko::ConstanteEspecializacion> declaradas, const uint32_t* compartidas,
+                              fh1::deko::ConstanteEspecializacion* valores, size_t n, size_t maximo) {
+  size_t puestos = 0;
+  for (const fh1::deko::ConstanteEspecializacion& d : declaradas) {
+    if (d.id >= 1000 && d.id <= 1255 && puestos < maximo) {
+      const uint32_t b = d.id - 1000;
+      valores[n++] = {d.id, (compartidas[kPalabraBooleanos + (b >> 5)] >> (b & 31)) & 1u};
+      ++puestos;
+    }
+  }
+  return n;
 }
 
 const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
@@ -1452,6 +1584,16 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   if (!hay_destino || !pitch) {
     return true;  // writes nothing visible
   }
+  // fh1_msaa: the pass's samples go into the keys (bits 14-15), so a pass at another count is another pass. The 4x
+  // rectangle redirect below takes them out again: those clears go to the 1x twins.
+  const uint32_t muestras_pase = MuestrasDeSuperficie(r[gr::XE_GPU_REG_RB_SURFACE_INFO]);
+  if (muestras_pase > 1) {
+    for (uint64_t& clave : claves) {
+      if (clave) {
+        clave |= uint64_t(muestras_pase == 2 ? 1 : 2) << 14;
+      }
+    }
+  }
   // FH1-nx: a 4x MSAA rectangle list whose targets all have a 1x twin of twice the pitch (the same EDRAM) is drawn
   // into the twins, twice as wide and high (a pixel's 2x2 samples are their texels; the pass scale scales the
   // viewport and scissor). FH1 clears that way, one rectangle at half the pitch: each shadow cascade (depth, pitch
@@ -1461,21 +1603,38 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   // Rectangles only: the twin is not looked for any 4x draw (the cockpit's grey windows were first blamed on that).
   float escala_muestras = 1.0f;
   if (((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2 && tipo == 8) {
-    bool gemelos = false;
-    bool todos = true;
-    for (uint32_t i = 0; i < 4 && todos; ++i) {
-      if (claves[i]) {
-        const uint32_t formato = uint32_t(claves[i] >> 16) & 0xF;
-        const uint64_t base = (claves[i] >> 24) & 0xFFF;
-        todos = destinos_.count((base << 32) | (uint64_t(FormatoDestinoColor(formato)) << 16) | (2 * pitch)) != 0;
-        gemelos = true;
-      }
-    }
-    if (todos && claves[4]) {
-      const uint32_t info = r[gr::XE_GPU_REG_RB_DEPTH_INFO];
-      todos = profundidades_.count((uint64_t(info & 0xFFF) << 20) | (uint64_t((info >> 16) & 0x1) << 16) |
+    // fh1_msaa: with it on, the twin of a scene clear is the multisampled image of twice the pitch if there is one (the
+    // scene's depth is 4x now, and its clear must clear all its samples: a full-target rectangle does), else the 1x one.
+    const auto buscar = [&](uint32_t bits_ms) {
+      bool hay = false;
+      bool todos_ = true;
+      for (uint32_t i = 0; i < 4 && todos_; ++i) {
+        if (claves[i]) {
+          const uint32_t formato = uint32_t(claves[i] >> 16) & 0xF;
+          const uint64_t base = (claves[i] >> 24) & 0xFFF;
+          todos_ = destinos_.count((base << 32) | (uint64_t(FormatoDestinoColor(formato)) << 16) | bits_ms |
                                    (2 * pitch)) != 0;
-      gemelos = true;
+          hay = true;
+        }
+      }
+      if (todos_ && claves[4]) {
+        const uint32_t info = r[gr::XE_GPU_REG_RB_DEPTH_INFO];
+        todos_ = profundidades_.count((uint64_t(info & 0xFFF) << 20) | (uint64_t((info >> 16) & 0x1) << 16) | bits_ms |
+                                      (2 * pitch)) != 0;
+        hay = true;
+      }
+      return todos_ && hay;
+    };
+    uint32_t bits_gemelo = 0;
+    bool todos = false;
+    bool gemelos = false;
+    if (muestras_pase > 1) {
+      bits_gemelo = muestras_pase == 2 ? 0x4000u : 0x8000u;
+      todos = gemelos = buscar(bits_gemelo);
+    }
+    if (!todos) {
+      bits_gemelo = 0;
+      todos = gemelos = buscar(0);
     }
     if (todos && gemelos) {
       const uint64_t aviso = (uint64_t(r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0xFFF) << 32) |
@@ -1489,12 +1648,15 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
       pitch *= 2;
       for (uint64_t& clave : claves) {
         if (clave) {
-          clave = (clave & ~uint64_t(0xFFFF)) | pitch;
+          clave = (clave & ~uint64_t(0xFFFF)) | bits_gemelo | pitch;
         }
       }
       escala_muestras = 2.0f;
     }
   }
+  // Dynamic resolution: the screen-sized targets are escala_dr_ of the guest's size (EscalaDeClase, the one made them),
+  // so the pass draws at that scale: viewport, scissor and the shaders' resolution-scale constant.
+  escala_muestras *= EscalaDeClase(pitch, muestras_pase);
   const bool destino_sombras = pitch >= 1600 && claves[4] && !claves[0] && !claves[1] && !claves[2] && !claves[3];
 
   // --- Depth bias (GetPreferredFacePolygonOffset and command_processor.cpp's scale, as the Vulkan backend)
@@ -1739,6 +1901,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     CambiarDeRanura();
   } else {
     CortarTrabajoSiToca();
+    EnviarParcialSiToca();
   }
 
   // --- Render targets
@@ -1749,6 +1912,8 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     }
     pase_escala_ = escala_muestras;
   }
+  ++dibujos_cat_[std::min<uint32_t>(categoria_pase_, kGpuCategorias - 1)];
+  dibujos_solo_z_ += categoria_pase_ == kGpuEscena && !claves[0] && !claves[1] && !claves[2] && !claves[3];
   DkCmdBuf cmd = nucleo_.comandos();
 
   // --- Framing (cached while generacion_encuadre and the pass do not change)
@@ -1787,6 +1952,44 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   }
   if (vacio) {
     return true;  // empty viewport or scissor
+  }
+  // fh1_dk_recorte_faros: a headlight pool's pass only over its light's frustum (the cached framing keeps the game's
+  // scissor; only this draw's is cut). Guarded by what makes it exact: the cookie clamps to a black border, the ramp's
+  // last texel is 0, blend src * dst, no window offset. The rectangle is in guest pixels; the pass may be scaled (dynamic
+  // resolution), so it is scaled too and widened by a host pixel.
+  static const bool recorte_faros = REXCVAR_GET(fh1_dk_recorte_faros);
+  if (recorte_faros && ps && ps->shader->huella == kHuellaFaroProyectado  &&
+      !(((modo_sc >> 16) & 0x1) && !p.alto_destilado) &&
+      (p.alto_destilado || r[gr::XE_GPU_REG_PA_SC_WINDOW_OFFSET] == 0) && (r[gr::XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) == 0x00080008) {
+    const uint32_t* galleta = r + kRegFetch + 1 * 6;  // b2, the cookie (texb 2:4)
+    const uint32_t* rampa = r + kRegFetch + 2 * 6;    // b1, the distance ramp (texb 1:8)
+    const bool galleta_borde_negro = ((galleta[0] >> 10) & 0x7) == 6 && ((galleta[0] >> 13) & 0x7) == 6 &&
+                                     (galleta[5] & 0x3) != 1;
+    bool rampa_a_cero = false;
+    if ((rampa[1] & 0x3F) == 24 && !(rampa[0] >> 31) && ((rampa[0] >> 10) & 0x7) == 2) {  // k_16, linear, clamped
+      const uint32_t ancho = (rampa[2] & 0x1FFF) + 1;
+      if (const uint8_t* texel = memoria_->TranslatePhysical(((rampa[1] & 0x1FFFF000u) + (ancho - 1) * 2))) {
+        rampa_a_cero = texel[0] == 0 && texel[1] == 0;
+      }
+    }
+    float rect[4];
+    if (galleta_borde_negro && rampa_a_cero && RectanguloFaro(r, rect)) {
+      const float e = pase_escala_;
+      const int32_t margen = e == 1.0f ? 0 : 1;
+      const int32_t x0 = std::max(int32_t(tijera.x), int32_t(std::floor(rect[0] * e)) - margen);
+      const int32_t y0 = std::max(int32_t(tijera.y), int32_t(std::floor(rect[1] * e)) - margen);
+      const int32_t x1 = std::min(int32_t(tijera.x + tijera.width), int32_t(std::ceil(rect[2] * e)) + margen);
+      const int32_t y1 = std::min(int32_t(tijera.y + tijera.height), int32_t(std::ceil(rect[3] * e)) + margen);
+      ++faros_vistos_;
+      if (x1 <= x0 || y1 <= y0) {
+        ++faros_fuera_;
+        return true;  // the light's frustum is off screen: the pass would change nothing
+      }
+      faros_pixeles_ahorrados_ += uint64_t(tijera.width) * tijera.height - uint64_t(x1 - x0) * (y1 - y0);
+      tijera = DkScissor{uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0)};
+    } else {
+      ++faros_sin_recorte_;
+    }
   }
   // The useful area of the bound targets: nothing is drawn below the scissor. If this draw reaches rows the last
   // clear of a target left as they were, they are cleared first (fh1_dk_borrar_area_util).
@@ -1878,14 +2081,89 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   AntesDe3D();  // a transfer recorded since the pass began (a cubemap's faces) is finished first
   MarcarPasoBarrera(19);
 
+  // A stencil test that cannot change a pixel or the stencil plane: ALWAYS with every outcome KEEP, or with the write mask 0
+  // (the back face's own state only for polygons, as the depth/stencil block below takes it).
+  bool stencil_inerte = false;
+  if ((control_profundidad & 0x1) && claves[4]) {
+    static const bool activo = REXCVAR_GET(fh1_dk_stencil_inerte);
+    const uint32_t d = control_profundidad;
+    const auto inerte = [](uint32_t comparacion, uint32_t fallo, uint32_t paso, uint32_t fallo_z, uint32_t refmascara) {
+      return comparacion == 7 && ((fallo | paso | fallo_z) == 0 || ((refmascara >> 16) & 0xFF) == 0);
+    };
+    const bool frente_inerte = inerte((d >> 8) & 7, (d >> 11) & 7, (d >> 14) & 7, (d >> 17) & 7,
+                                      r[gr::XE_GPU_REG_RB_STENCILREFMASK]);
+    const bool dorso_inerte = ((d >> 7) & 0x1) && EsPoligono(tipo)
+                                  ? inerte((d >> 20) & 7, (d >> 23) & 7, (d >> 26) & 7, (d >> 29) & 7,
+                                           r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF])
+                                  : frente_inerte;
+    stencil_inerte = activo && frente_inerte && dorso_inerte;
+    stencil_inertes_ += stencil_inerte;
+  }
+
   // --- Shaders
   const uint64_t esperando_antes = dibujos_esperando_shader_;
   // renut-nx 2.7 (constant 905, vsout): a draw with no pixel shader (shadow maps, the depth pre-pass) gets the variant
   // that computes only gl_Position. Not with a geometry shader, which reads every output.
   static const bool solo_posicion = REXCVAR_GET(fh1_dk_vs_solo_posicion);
   static constexpr fh1::deko::ConstanteEspecializacion kValoresSoloPosicion[] = {{908, 0}, {905, 0}};
-  const DkShader* vs = (solo_posicion && !ps && !geometria) ? ShaderDe(*p.vs, kValoresSoloPosicion, entrada)
-                                                            : ShaderDe(*p.vs, kValores, entrada);
+  const bool solo_posicion_ahora = solo_posicion && !ps && !geometria;
+  // FH1-nx (2026-11-23): the vertex shader's constants of this draw (tools/deko3d_glsl_opt.py: vsepi 932, fetchspec 920-923,
+  // fetchendian 937-939), each the value the shader would read from the shared block at run time. A shader that does not
+  // declare one ignores it (ShaderDe).
+  static const bool especializar_vs = REXCVAR_GET(fh1_dk_vs_especializar);
+  fh1::deko::ConstanteEspecializacion valores_vs[48];
+  size_t n_vs = 0;
+  valores_vs[n_vs++] = {908, 0};
+  if (solo_posicion_ahora) {
+    valores_vs[n_vs++] = {905, 0};
+  }
+  const size_t n_vs_generico = n_vs;
+  static const bool booleanos_constantes = REXCVAR_GET(fh1_dk_booleanos_constantes);
+  if (booleanos_constantes) {
+    n_vs = AnadirBooleanos(info_vs.declaradas, compartidas, valores_vs, n_vs, 16);
+  }
+  if (especializar_vs) {
+    valores_vs[n_vs++] = {932, 1u | (renut.pantalla ? 2u : 0u) | 4u};  // the screen-space test's answer; no depth remap on deko3d
+    if (info_vs.uso.lee_atados) {
+      for (uint32_t k = 0; k < 4; ++k) {
+        valores_vs[n_vs++] = {920 + k, entrada->atados[k][3] + 1u};  // the type word of bound fetch k
+      }
+    }
+    if (n_copias_ventana) {
+      uint32_t fijadas = 0, bajas = 0, altas = 0;  // slots 64 + i: set, and their byte orders two bits each
+      for (uint32_t i = 0; i < n_copias_ventana; ++i) {
+        const uint32_t ranura = copias_ventana[i].ranura;
+        if (ranura >= 64 && ranura < 96) {
+          const uint32_t i64 = ranura - 64;
+          fijadas |= 1u << i64;
+          (i64 < 16 ? bajas : altas) |= (copias_ventana[i].orden & 3u) << (2 * (i64 % 16));
+        }
+      }
+      if (fijadas) {
+        valores_vs[n_vs++] = {937, fijadas};
+        valores_vs[n_vs++] = {938, bajas};
+        valores_vs[n_vs++] = {939, altas};
+      }
+    }
+  }
+  // A specialised variant that is not there (compiling in the background, or failed to load: code memory full) falls back
+  // to the generic shader, which draws the same pixels. A fallback that is not ready either counts as waiting.
+  const auto especializada = [&](const EntradaShader& sh, const fh1::deko::ConstanteEspecializacion* valores, size_t n,
+                                 size_t n_generico, const EntradaVerticesDk* atados, uint64_t& listas,
+                                 uint64_t& cayeron) -> const DkShader* {
+    using Valores = std::span<const fh1::deko::ConstanteEspecializacion>;
+    if (n > n_generico) {
+      const uint64_t antes = dibujos_esperando_shader_;
+      if (const DkShader* s = ShaderDe(sh, Valores(valores, n), atados)) {
+        ++listas;
+        return s;
+      }
+      dibujos_esperando_shader_ = antes;
+      ++cayeron;
+    }
+    return ShaderDe(sh, Valores(valores, n_generico), atados);
+  };
+  const DkShader* vs = especializada(*p.vs, valores_vs, n_vs, n_vs_generico, entrada, vs_espec_, vs_espec_esperando_);
   // The pixel shader's speed constants, as sa2-nx's render/pipeline.cpp sets them. 903 = the alpha function + 1
   // (7 = off): with the function known, uam folds the alpha test's discard away, and a shader that cannot discard
   // lets the GPU test depth and stencil before shading (FH1's stencil-masked light passes shaded the whole screen,
@@ -1894,10 +2172,16 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
   static const bool z_temprana = REXCVAR_GET(fh1_nativo_z_temprana);
   static const bool alfa_constante = REXCVAR_GET(fh1_dk_alfa_constante);
   const bool temprana = z_temprana && ps && prueba_z_dibujo && claves[4] && !escribe_z_dibujo &&
-                        !(control_profundidad & 0x1) && !(ps->salidas & 0x10);
-  const fh1::deko::ConstanteEspecializacion valores_ps[] = {
+                        (!(control_profundidad & 0x1) || stencil_inerte) && !(ps->salidas & 0x10);
+  fh1::deko::ConstanteEspecializacion valores_ps[48] = {
       {908, 0}, {903, alfa_constante ? compartidas[kPalabraFuncionAlfa] + 1 : 0u}, {909, temprana ? 1u : 0u}};
-  const DkShader* fs = ps ? ShaderDe(*ps, valores_ps) : (fs_vacio_valido_ ? &fs_vacio_ : nullptr);
+  constexpr size_t kN_ps_generico = 3;
+  size_t n_ps = kN_ps_generico;
+  if (ps && booleanos_constantes) {
+    n_ps = AnadirBooleanos(InfoDe(*ps).declaradas, compartidas, valores_ps, n_ps, 16);
+  }
+  const DkShader* fs = ps ? especializada(*ps, valores_ps, n_ps, kN_ps_generico, nullptr, ps_espec_, ps_espec_esperando_)
+                          : (fs_vacio_valido_ ? &fs_vacio_ : nullptr);
   if (!vs || !fs) {
     if (dibujos_esperando_shader_ != esperando_antes) {
       return Rechazar(61, "shader compiling in the background: not drawn until it is ready");
@@ -2020,7 +2304,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
       ds.depthTestEnable = (d >> 1) & 0x1;
       ds.depthWriteEnable = ((d >> 1) & 0x1) && ((d >> 2) & 0x1);
       ds.depthCompareOp = DkCompareOp(((d >> 4) & 0x7) + 1);  // the Xenos functions in deko3d's order, from 1
-      ds.stencilTestEnable = d & 0x1;
+      ds.stencilTestEnable = (d & 0x1) && !stencil_inerte;
       repetible = repetible && !ds.depthWriteEnable && !ds.stencilTestEnable;
       ds.stencilFrontFailOp = DkStencilOp(((d >> 11) & 0x7) + 1);
       ds.stencilFrontPassOp = DkStencilOp(((d >> 14) & 0x7) + 1);
@@ -2032,7 +2316,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
       // back state: FH1's cockpit camera resets the depth outside its windows with a rectangle list whose front
       // stencil passes where the stencil is not 3 and whose back stencil always passes, so the reset covered the
       // windows too, nearer than the world, and the world was not drawn through them (grey windows).
-      const bool poligonal = tipo != 1 && tipo != 2 && tipo != 3 && tipo != 8 && tipo != 12;
+      const bool poligonal = EsPoligono(tipo);
       if (((d >> 7) & 0x1) && poligonal) {
         ds.stencilBackCompareOp = DkCompareOp(((d >> 20) & 0x7) + 1);
         ds.stencilBackFailOp = DkStencilOp(((d >> 23) & 0x7) + 1);
@@ -2524,6 +2808,14 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     ++dibujos_en_pase_;
   }
   ++dibujados_;
+  // fh1_nativo_omitir_resueltas_repetidas: the pass's targets hold other texels now, so a resolve of one of them is
+  // not the copy it last made (the stamp is what invalidates ImagenDk::ultima_copia; a draw that wrote nothing is
+  // stamped too, which only costs the copy that would have been skipped).
+  for (ImagenDk* destino : imagenes_pase_) {
+    if (destino) {
+      Escribio(*destino);
+    }
+  }
   cortar_etapa(5);
   ns_grabando_ += deko::AhoraNs() - inicio_ns - (nucleo_.NsEsperandoValla() - espera_inicio_ns);
   return true;

@@ -147,7 +147,8 @@ struct EstadisticasNucleo {
   uint64_t desbordes_comandos = 0;   // slots that needed more than kb_comandos
   uint64_t bytes_imagenes = 0;       // image heap in use (totals, not reset)
   uint64_t trozos_imagenes = 0;
-  uint64_t bytes_codigo = 0;
+  uint64_t bytes_codigo = 0;         // shader code memory in use (bump allocated, never freed)
+  uint64_t bytes_codigo_total = 0;   // and its size
 };
 
 class Nucleo {
@@ -229,6 +230,10 @@ class Nucleo {
   DkGpuAddr ConsultasGpu() const { return consultas_gpu_; }
 
   EstadisticasNucleo TomarEstadisticas();
+  // What the image heap may still take before fh1_dk_imagenes_max_mb (the cap less the images in use).
+  uint64_t HolguraImagenes() const;
+  // The room at the top of the process heap (what sbrk can still give), O(1): the logs show how near deko3d's memalign is to failing.
+  static uint64_t SitioEnElHeapBytes();
 
   // Called by deko3d's command buffers when they run out of memory (dkCmdBufMaker::cbAddMem).
   void MasMemoriaDeComandos(DkCmdBuf cual, size_t minimo);
@@ -253,6 +258,7 @@ class Nucleo {
     DkMemBlock bloque = nullptr;
     uint32_t bytes = 0;
     std::vector<std::pair<uint32_t, uint32_t>> libres;  // offset, bytes; sorted by offset
+    uint32_t vacio = 0;  // consecutive works it has been entirely free (SoltarTrozosVacios); bloque null: released
   };
 
   DkMemBlock CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre);
@@ -260,7 +266,13 @@ class Nucleo {
   DkCmdList CerrarPrevios();
   // Waits for the slot's fence, logging every 2 s; past s_cuelgue, al_colgarse and Fatal.
   void EsperarValla(Ranura& r, uint32_t ranura, uint64_t trabajo);
-  void AnadirTrozo(uint32_t bytes);
+  // A new chunk (or a released one's place); false past fh1_dk_imagenes_max_mb or with no memory: the caller fails softly, since
+  // deko3d ends the process when a block cannot be made (the player's crash at "image chunk 32", 2026-11-19).
+  bool AnadirTrozo(uint32_t bytes);
+  void RecontarTrozos();
+  // Chunks after the first that have been entirely free for a few seconds are released: dynamic resolution and MSAA changes
+  // each made a set of targets, and the heap only grew.
+  void SoltarTrozosVacios();
   static void DevolverAlTrozo(Trozo& t, uint32_t offset, uint32_t bytes);
 
   ConfigNucleo config_;
@@ -284,6 +296,7 @@ class Nucleo {
   uint64_t trabajo_actual_ = 0;  // the work being recorded (EmpezarTrabajo)
   bool abierto_ = false;
   uint32_t codigo_usado_ = 0;
+  bool codigo_aviso_ = false;  // the 85 % warning was logged
   bool codigo_nuevo_ = false;
   std::vector<Trozo> trozos_;
   uint64_t comandos_este_trabajo_ = 0;

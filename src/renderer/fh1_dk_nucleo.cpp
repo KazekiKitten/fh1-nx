@@ -2,9 +2,13 @@
 
 #include "fh1_dk_nucleo.h"
 
+#include "fh1_dk_trozo.h"
+
 #include <rex/cvar.h>
 
+#include <malloc.h>
 #include <switch.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cstdarg>
@@ -17,8 +21,32 @@ REXCVAR_DEFINE_BOOL(fh1_dk_subida_con_cache, true, "FH1",
                     "(sa2-nx measured 5,251 MB/s of writes there against 2,506 uncached). False: uncached, as before")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
+REXCVAR_DEFINE_INT32(fh1_dk_trozo_vacio_trabajos, 1800, "FH1",
+                     "Works an image chunk of the image heap must be entirely free before it is given back to deko3d (30 works a "
+                     "second). A chunk made again later is a 32 MB memalign (17 ms, and the heap's holes get taken by small "
+                     "allocations): with dynamic resolution the old 150 (5 s) released and made chunks again at every few changes")
+    .range(30, 1000000)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+REXCVAR_DEFINE_INT32(fh1_dk_imagenes_max_mb, 704, "FH1",
+                     "The most the image heap (render targets, resolved and game textures) may hold in chunks, in MB. Past it an "
+                     "image is not made (the draw is skipped) instead of deko3d ending the process on an out of memory: the "
+                     "console died making its 33rd chunk of 32 MB with 785 MB of images in use, 2026-11-19, and the veinte28 run again at 24 chunks (23 made)")
+    .range(256, 2048)
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+
+extern "C" char* fake_heap_end;  // libnx: the end of the heap newlib's sbrk grows towards (renut-nx's plume_deko3d.cpp reads it the same way)
+
 namespace fh1::deko {
 namespace {
+
+// The room the heap has at its top for a new memory block: what sbrk can still give, O(1). deko3d makes its blocks with
+// memalign in newlib's heap and ends the process when one does not fit (renut-nx's console had 577 MB free in 170,000 small
+// pieces with no 32 MB one, and carved a region for its big blocks); this says how near that is.
+uint64_t SitioEnElHeap() {
+  const char* const brk = static_cast<const char*>(sbrk(0));
+  return fake_heap_end > brk ? uint64_t(fake_heap_end - brk) : 0;
+}
 
 FuncionRegistro g_escribir = nullptr;
 void (*g_vaciar)() = nullptr;
@@ -143,7 +171,11 @@ DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* 
   DkMemBlockMaker m;
   dkMemBlockMakerDefaults(&m, dispositivo_, bytes);
   m.flags = flags;
-  return dkMemBlockCreate(&m);
+  const DkMemBlock bloque = dkMemBlockCreate(&m);
+  // A log that ends on "creating" without this line is a failed creation (deko3d ends the process then).
+  Registro("[dk] created: %s%s", nombre, bloque ? "" : " (FAILED)");
+  VaciarRegistro();
+  return bloque;
 }
 
 void Dispositivo::DestruirBloque(DkMemBlock bloque) {
@@ -251,6 +283,7 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   subida_cpu_ = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(subida_));
   subida_gpu_ = dkMemBlockGetGpuAddr(subida_);
   codigo_ = CrearBloque(config_.mb_codigo << 20, kSinCacheCpu | DkMemBlockFlags_Code, "shader code");
+  estadisticas_.bytes_codigo_total = uint64_t(config_.mb_codigo) << 20;
   descriptores_ = CrearBloque((config_.descriptores_imagen + config_.descriptores_sampler) * 32, kSinCacheCpu,
                               "image and sampler descriptors");
   consultas_ = CrearBloque(config_.kb_consultas << 10, kSinCacheCpu, "GPU queries");
@@ -258,7 +291,7 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   consultas_gpu_ = dkMemBlockGetGpuAddr(consultas_);
   std::memset(consultas_cpu_, 0, config_.kb_consultas << 10);
   ranuras_.assign(n, Ranura{});
-  AnadirTrozo(config_.mb_trozo_imagenes << 20);
+  AnadirTrozo(config_.mb_trozo_imagenes << 20);  // (the first chunk is never released)
   Registro("[dk] core ready: %u slots; per slot %u MiB of upload, %u KiB of commands and %u KiB of pre-list; "
            "%u MiB of code",
            n, config_.mb_subida, config_.kb_comandos, previos_ ? config_.kb_previos : 0, config_.mb_codigo);
@@ -284,7 +317,7 @@ void Nucleo::Destruir() {
   }
   ranuras_.clear();
   for (Trozo& t : trozos_) {
-    disp_->DestruirBloque(t.bloque);
+    disp_->DestruirBloque(t.bloque);  // (null for a released chunk)
   }
   trozos_.clear();
   for (DkMemBlock b : bloques_lectura_) {
@@ -365,6 +398,7 @@ void Nucleo::EmpezarTrabajo(uint64_t trabajo) {
     DevolverAlTrozo(trozos_[size_t(b.trozo)], b.offset, b.bytes);
   }
   r.por_liberar.clear();
+  SoltarTrozosVacios();
   r.subida_usada = 0;
   r.subida_publicada = 0;
   // dkCmdBufClear rewinds to the start of the last piece of memory given (deko3d 0.5.0), which belongs to another
@@ -515,30 +549,100 @@ DkMemBlock Nucleo::CrearBloqueLectura(uint32_t bytes, const char* nombre) {
 
 // ---- Image heap: first fit in chunks, frees delayed until the slot's fence
 
-void Nucleo::AnadirTrozo(uint32_t bytes) {
-  char nombre[48];
-  std::snprintf(nombre, sizeof(nombre), "image chunk %zu", trozos_.size());
+void Nucleo::RecontarTrozos() {
+  estadisticas_.trozos_imagenes = 0;
+  for (const Trozo& c : trozos_) {
+    estadisticas_.trozos_imagenes += c.bloque != nullptr;
+  }
+}
+
+uint64_t Nucleo::SitioEnElHeapBytes() { return SitioEnElHeap(); }
+
+uint64_t Nucleo::HolguraImagenes() const {
+  const uint64_t maximo = uint64_t(REXCVAR_GET(fh1_dk_imagenes_max_mb)) << 20;
+  return maximo > estadisticas_.bytes_imagenes ? maximo - estadisticas_.bytes_imagenes : 0;
+}
+
+bool Nucleo::AnadirTrozo(uint32_t bytes) {
   bytes = Alinear(bytes, DK_MEMBLOCK_ALIGNMENT);
+  static const uint64_t maximo = uint64_t(REXCVAR_GET(fh1_dk_imagenes_max_mb)) << 20;
+  uint64_t en_trozos = 0;
+  size_t sitio = trozos_.size();
+  for (size_t i = 0; i < trozos_.size(); ++i) {
+    if (trozos_[i].bloque) {
+      en_trozos += trozos_[i].bytes;
+    } else if (sitio == trozos_.size()) {
+      sitio = i;  // a released chunk's place
+    }
+  }
+  if (en_trozos + bytes > maximo) {
+    static bool avisado = false;
+    if (!avisado) {
+      avisado = true;
+      Registro("[dk] the image heap is at its limit (%llu MB in chunks, %u KiB more asked, fh1_dk_imagenes_max_mb %llu): "
+               "images are not made past it",
+               (unsigned long long)(en_trozos >> 20), bytes >> 10, (unsigned long long)(maximo >> 20));
+    }
+    return false;
+  }
+  // deko3d ends the process when its memalign finds no room: with the heap's top and every free piece together under what the
+  // chunk needs (plus a margin for the CPU side), the creation fails softly instead (the caller skips the draw).
+  const uint64_t sitio_heap = SitioEnElHeap();
+  if (sitio_heap < uint64_t(bytes) + (uint64_t(64) << 20)) {
+    const struct mallinfo mi = mallinfo();  // under malloc's lock (a few ms): only when the top is nearly gone
+    const uint64_t libre_malloc = uint64_t(mi.fordblks);
+    Registro("[dk] heap before image chunk %zu (%u KiB): %llu MB at the top, %llu MB free in malloc's pieces (largest unknown)", sitio,
+             bytes >> 10, (unsigned long long)(sitio_heap >> 20), (unsigned long long)(libre_malloc >> 20));
+    if (sitio_heap + libre_malloc < uint64_t(bytes) + (uint64_t(24) << 20)) {
+      static bool avisado_heap = false;
+      if (!avisado_heap) {
+        avisado_heap = true;
+        Registro("[dk] the heap has no room for image chunk %zu: images are not made (soft failure, no abort)", sitio);
+      }
+      return false;
+    }
+  } else {
+    Registro("[dk] heap before image chunk %zu: %llu MB at the top", sitio, (unsigned long long)(sitio_heap >> 20));
+  }
+  char nombre[48];
+  std::snprintf(nombre, sizeof(nombre), "image chunk %zu", sitio);
   Trozo t;
   t.bloque = CrearBloque(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, nombre);
   t.bytes = bytes;
   t.libres.push_back({0, bytes});
-  trozos_.push_back(std::move(t));
-  estadisticas_.trozos_imagenes = trozos_.size();
+  if (sitio == trozos_.size()) {
+    trozos_.push_back(std::move(t));
+  } else {
+    trozos_[sitio] = std::move(t);
+  }
+  RecontarTrozos();
+  return true;
 }
 
-void Nucleo::DevolverAlTrozo(Trozo& t, uint32_t offset, uint32_t bytes) {
-  auto it = std::lower_bound(t.libres.begin(), t.libres.end(), std::make_pair(offset, 0u));
-  it = t.libres.insert(it, {offset, bytes});
-  if (it + 1 != t.libres.end() && it->first + it->second == (it + 1)->first) {
-    it->second += (it + 1)->second;
-    t.libres.erase(it + 1);
-  }
-  if (it != t.libres.begin() && (it - 1)->first + (it - 1)->second == it->first) {
-    (it - 1)->second += it->second;
-    t.libres.erase(it);
+void Nucleo::SoltarTrozosVacios() {
+  static const uint32_t kTrabajosVacio = uint32_t(REXCVAR_GET(fh1_dk_trozo_vacio_trabajos));
+  for (size_t i = 1; i < trozos_.size(); ++i) {
+    Trozo& t = trozos_[i];
+    if (!t.bloque) {
+      continue;
+    }
+    if (!trozo::Vacio(t.libres, t.bytes)) {
+      t.vacio = 0;
+      continue;
+    }
+    if (++t.vacio < kTrabajosVacio) {
+      continue;
+    }
+    Registro("[dk] releasing image chunk %zu (%u KiB, entirely free for %u works)", i, t.bytes >> 10, t.vacio);
+    disp_->DestruirBloque(t.bloque);
+    t.bloque = nullptr;
+    t.libres.clear();
+    t.vacio = 0;
+    RecontarTrozos();
   }
 }
+
+void Nucleo::DevolverAlTrozo(Trozo& t, uint32_t offset, uint32_t bytes) { trozo::Devolver(t.libres, offset, bytes); }
 
 BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion) {
   alineacion = std::max<uint32_t>(alineacion, 256);
@@ -546,26 +650,18 @@ BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion) {
   for (int pasada = 0; pasada < 2; ++pasada) {
     for (size_t i = 0; i < trozos_.size(); ++i) {
       Trozo& t = trozos_[i];
-      for (size_t k = 0; k < t.libres.size(); ++k) {
-        const auto [inicio, largo] = t.libres[k];
-        const uint32_t at = Alinear(inicio, alineacion);
-        if (uint64_t(at - inicio) + bytes > largo) {
-          continue;
-        }
-        t.libres.erase(t.libres.begin() + std::ptrdiff_t(k));
-        if (at > inicio) {
-          DevolverAlTrozo(t, inicio, at - inicio);
-        }
-        if (at + bytes < inicio + largo) {
-          DevolverAlTrozo(t, at + bytes, inicio + largo - at - bytes);
-        }
+      uint32_t at = 0;
+      if (trozo::Tomar(t.libres, bytes, alineacion, at)) {
         estadisticas_.bytes_imagenes += bytes;
+        t.vacio = 0;
         return {t.bloque, at, bytes, int32_t(i)};
       }
     }
-    AnadirTrozo(std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT)));
+    if (!AnadirTrozo(std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT)))) {
+      break;
+    }
   }
-  Fatal("[dk] the image heap cannot place %u bytes", bytes);
+  return {};  // no room: the image is not made (the caller checks)
 }
 
 void Nucleo::LiberarImagenLuego(const BloqueImagen& bloque) {
@@ -612,6 +708,11 @@ bool Nucleo::CargarShader(DkShader& shader, std::span<const uint8_t> dksh, const
   }
   codigo_usado_ = at + c.bytes_codigo;
   estadisticas_.bytes_codigo = codigo_usado_;
+  if (!codigo_aviso_ && uint64_t(codigo_usado_) * 100 >= estadisticas_.bytes_codigo_total * 85) {
+    codigo_aviso_ = true;  // specialised variants (booleans, vertex constants) load beside the generic ones
+    Registro("[dk] shader code memory 85 %% used (%u of %u KB): past it a shader is not loaded and its draws are lost",
+             codigo_usado_ >> 10, uint32_t(estadisticas_.bytes_codigo_total >> 10));
+  }
   codigo_nuevo_ = true;
   return true;
 }

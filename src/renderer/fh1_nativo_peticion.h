@@ -32,7 +32,11 @@ inline constexpr uint32_t kGpuBorrados = 7;  // C2 color and depth clears
 inline constexpr uint32_t kGpuEscenaSinProfundidad = 8;
 // Not a pass type but the GPU gap between the end of one submission and the start of the next.
 inline constexpr uint32_t kGpuHuecoEntreTrabajos = 9;
-inline constexpr uint32_t kGpuCategorias = 10;
+// SMAA's three passes (fh1_dk_smaa.cpp), told apart from the output pass that follows: a heavy frame runs out of marks
+// (kMarcasPorRanura) and the last segment absorbed the rest, so the end of the frame was counted under whichever
+// category was last (2026-11-18 console log). MarcarGpu keeps a few marks for this one, "other" and the work's end.
+inline constexpr uint32_t kGpuSmaa = 10;
+inline constexpr uint32_t kGpuCategorias = 11;
 // Buckets of the histogram of intervals between Swaps (originally <15, 15-18, 18-25, 25-30, 30-36, 36-50,
 // >=50 ms). Now 11 buckets: the top ones were all lumped into ">=50 ms", where 83 % of race frames fell,
 // so a 55 ms frame could not be told from a 150 ms one, which is exactly the difference between "slow"

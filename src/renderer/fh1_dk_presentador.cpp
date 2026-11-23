@@ -568,6 +568,9 @@ class DibujanteDeko3d final : public rex::ui::ImmediateDrawer {
     dkImageLayoutInitialize(&disposicion, &m);
     t.memoria = nucleo_.ReservarImagen(uint32_t(dkImageLayoutGetSize(&disposicion)),
                                        dkImageLayoutGetAlignment(&disposicion));
+    if (!t.memoria) {
+      return;  // the image heap is at its limit: this paint is skipped
+    }
     dkImageInitialize(&t.imagen, &disposicion, t.memoria.bloque, t.memoria.offset);
     DkCmdBuf cmd = nucleo_.comandos();
     const uint32_t bytes = ancho * alto * 4;

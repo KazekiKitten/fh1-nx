@@ -87,6 +87,7 @@ class DestinosNativos {
 
   // Parts C3-C6: records a ring draw with its shaders. false if it could not.
   virtual bool Dibujar(const PeticionDibujo& peticion) = 0;
+
   virtual EstadisticasDibujos EstadisticasDeDibujos() const = 0;
   // Deferred vertex copies finished: before returning the read pointer to the game.
   virtual void EsperarSubidas() = 0;
@@ -101,6 +102,10 @@ class DestinosNativos {
                             uint64_t& rechazos) const = 0;
   // GPU nanoseconds of the measured submissions, accumulated (0 without timestamps).
   virtual void TiempoGpu(uint64_t& nanosegundos, uint64_t& trabajos) const = 0;
+  // The GPU's idle time between the last two works read, in ms (0 without timestamps), and the share of the last
+  // report interval's frames over 50 ms (20 FPS), for the profiler window.
+  virtual double HuecoGpuMs() const { return 0.0; }
+  virtual double CuadrosSobre50() const { return 0.0; }
   // FH1-nx: logs where the GPU stopped (deko3d, fh1_dk_progreso_gpu). Safe from another thread while the recording
   // thread is blocked (the replay's watchdog); nothing to do for other back ends.
   virtual void InformeDeCuelgue() {}

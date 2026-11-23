@@ -151,10 +151,11 @@ REXCVAR_DEFINE_UINT32(fh1_intervalo_swap, 0, "Graficos",
 
 // Optional antialiasing on the output, applied live. The Xbox 360 draws the scene with 4x MSAA; the Switch
 // has none (it costs GPU time and hung NVK in another port), and FXAA smooths the edges with little work.
-REXCVAR_DEFINE_STRING(fh1_antialiasing, "off", "Graficos",
-                      "Anti-aliasing. off (default): none (the Xbox 360's 4x MSAA is not drawn here). fxaa: smooths "
-                      "jagged edges after the frame is drawn, for a little GPU time. apagado: the old name of off")
-    .allowed({"off", "fxaa", "apagado"});
+REXCVAR_DEFINE_STRING(fh1_antialiasing, "smaa", "Graficos",
+                      "Anti-aliasing of the output. smaa (default): SMAA 1x, three passes over the finished frame "
+                      "(from renut_nx_ultimate_base). fxaa: one cheaper pass, blurrier. off: none (fh1_msaa is the "
+                      "game's own MSAA, a separate setting). apagado: the old name of off")
+    .allowed({"off", "fxaa", "smaa", "apagado"});
 
 // Sky glow, applied live. The game's bright pass (PS n137) subtracts the threshold per channel: with an
 // intense blue sky only the blue channel passes and leaves blue edges over the trees. natural: the same
@@ -213,6 +214,7 @@ namespace {
 
 std::atomic<uint64_t> g_version_posproceso{1};
 std::atomic<bool> g_fxaa{false};
+std::atomic<bool> g_smaa{false};
 std::atomic<int> g_resplandor_cielo{0};  // 0 original, 1 natural, 2 soft
 std::atomic<int> g_tratamiento_visual{0};  // 0 original, 1 soft, 2 off
 
@@ -410,6 +412,10 @@ bool AntialiasingFxaa() {
   return g_fxaa.load(std::memory_order_relaxed);
 }
 
+bool AntialiasingSmaa() {
+  return g_smaa.load(std::memory_order_relaxed);
+}
+
 int ResplandorCielo() {
   return g_resplandor_cielo.load(std::memory_order_relaxed);
 }
@@ -426,8 +432,10 @@ void VigilarAjustesEnVivo() {
     });
   }
   g_fxaa.store(rex::cvar::GetFlagByName("fh1_antialiasing") == "fxaa", std::memory_order_relaxed);
+  g_smaa.store(rex::cvar::GetFlagByName("fh1_antialiasing") == "smaa", std::memory_order_relaxed);
   rex::cvar::RegisterChangeCallback("fh1_antialiasing", [](std::string_view, std::string_view valor) {
     g_fxaa.store(valor == "fxaa", std::memory_order_relaxed);
+    g_smaa.store(valor == "smaa", std::memory_order_relaxed);
   });
   g_resplandor_cielo.store(ModoResplandor(rex::cvar::GetFlagByName("fh1_resplandor_cielo")),
                           std::memory_order_relaxed);

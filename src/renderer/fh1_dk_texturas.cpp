@@ -794,7 +794,11 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
         }
         niveles = s + 1;
       }
-      TexturaDk& cubo_resuelto = texturas_[clave ^ 0x9E3779B97F4A7C15ull];
+      // FH1-nx: a named key. With the rvalue texturas_[clave ^ ...], GCC 16.1 LTO+PGO (the ct1 build of 2026-11-05 and
+      // veinte4 of 2026-11-14) dropped the key's store before the node allocation, which then read a stale stack slot
+      // and crashed on the first cube.
+      const uint64_t clave_cubo = clave ^ 0x9E3779B97F4A7C15ull;
+      TexturaDk& cubo_resuelto = texturas_[clave_cubo];
       if (cubo_resuelto.imagen.viva &&
           (cubo_resuelto.imagen.formato != caras[0]->formato || cubo_resuelto.imagen.niveles != niveles)) {
         bytes_texturas_ -= cubo_resuelto.bytes;
@@ -804,9 +808,8 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       if (!cubo_resuelto.imagen.viva) {
         if (!CrearImagen(cubo_resuelto.imagen, DkImageType_Cubemap, caras[0]->formato, ancho, alto, 1, niveles, 0,
                          "cube of resolved faces")) {
-          cache_texturas_.Olvidar(clave ^ 0x9E3779B97F4A7C15ull,
-                                  decltype(cache_texturas_)::HashDe(clave ^ 0x9E3779B97F4A7C15ull));
-          texturas_.erase(clave ^ 0x9E3779B97F4A7C15ull);
+          cache_texturas_.Olvidar(clave_cubo, decltype(cache_texturas_)::HashDe(clave_cubo));
+          texturas_.erase(clave_cubo);
           Avisar(32, "could not create a texture");
           return VaciaDe(tipo_shader);
         }

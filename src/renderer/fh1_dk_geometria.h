@@ -183,7 +183,7 @@ class AlmacenGeometria {
     uint64_t clave = 0;
     Entrada* entrada = nullptr;
   };
-  static constexpr size_t kRapidas = 8192;
+  static constexpr size_t kRapidas = 32768;  // was 8192: ~5,000 ranges looked up a frame out of ~40,000 known collided in it (2026-11-18)
   std::array<Rapida, kRapidas> rapida_{};
   uint64_t epoca_ = 1;
   uint64_t fotograma_ = 1;

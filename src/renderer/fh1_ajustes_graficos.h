@@ -49,6 +49,8 @@ uint64_t VersionPosproceso();
 
 // fh1_antialiasing = fxaa (lock-free: it can be checked every frame).
 bool AntialiasingFxaa();
+// fh1_antialiasing = smaa (SMAA 1x on the output, fh1_dk_smaa.cpp; lock-free).
+bool AntialiasingSmaa();
 
 // fh1_resplandor_cielo: 0 original, 1 natural, 2 suave (lock-free: it can be checked on every draw).
 int ResplandorCielo();
