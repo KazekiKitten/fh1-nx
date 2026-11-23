@@ -1203,7 +1203,7 @@ static size_t AnadirBooleanos(std::span<const fh1::deko::ConstanteEspecializacio
 
 const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
                                    std::span<const fh1::deko::ConstanteEspecializacion> valores,
-                                   const EntradaVerticesDk* entrada_vs) {
+                                   const EntradaVerticesDk* entrada_vs, bool especulativa) {
   InfoShader& info = InfoDe(entrada);
   if (info.glsl.empty()) {
     return nullptr;
@@ -1249,6 +1249,12 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     }
     esperando_compilacion_.erase(it);
   }
+  constexpr uint32_t kTextosPorCuadro = 2, kCompilacionesEnVuelo = 6;
+  if (especulativa && textos_especulativos_cuadro_ >= kTextosPorCuadro) {
+    ++dibujos_esperando_shader_;
+    return nullptr;
+  }
+  textos_especulativos_cuadro_ += especulativa;
   char nombre[64];
   std::snprintf(nombre, sizeof(nombre), "%s %016llX %016llX", entrada.vertices ? "VS" : "PS",
                 (unsigned long long)entrada.shader->huella, (unsigned long long)variante);
@@ -1296,6 +1302,10 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
     ++aciertos_cache_;
     return cargar(*dksh);
   }
+  if (especulativa && compilaciones_encoladas_ - compilaciones_terminadas_ >= kCompilacionesEnVuelo) {
+    ++dibujos_esperando_shader_;
+    return nullptr;
+  }
   // The recipe of this variant, for the PC tool's list (variantes_nuevas_).
   {
     char linea[96];
@@ -1327,6 +1337,7 @@ const DkShader* RenderDk::ShaderDe(const EntradaShader& entrada,
   if (en_fondo) {
     esperando_compilacion_.emplace(clave, clave_cache.huella);
     if (en_fondo_.emplace(clave_cache.huella, true).second) {
+      ++compilaciones_encoladas_;
       compilador_.Encolar(entrada.vertices, std::move(texto),
                           [bandeja = bandeja_, clave_cache](deko::Compilador::Resultado r) {
                             std::lock_guard<std::mutex> cerrojo(bandeja->candado);
@@ -1377,6 +1388,8 @@ void RenderDk::RecogerCompilaciones() {
     fallidas = bandeja_->fallidas;
     bandeja_->fallidas = 0;
   }
+  compilaciones_terminadas_ += hechas.size() + fallidas;
+  textos_especulativos_cuadro_ = 0;  // RecogerCompilaciones runs once a frame (Swap)
   for (auto& [clave, dksh] : hechas) {
     cache_propia_.Anadir(clave, dksh);
     cache_.Anadir(clave, std::move(dksh));
@@ -2154,7 +2167,7 @@ bool RenderDk::Dibujar(const PeticionDibujo& p) {
     using Valores = std::span<const fh1::deko::ConstanteEspecializacion>;
     if (n > n_generico) {
       const uint64_t antes = dibujos_esperando_shader_;
-      if (const DkShader* s = ShaderDe(sh, Valores(valores, n), atados)) {
+      if (const DkShader* s = ShaderDe(sh, Valores(valores, n), atados, true)) {
         ++listas;
         return s;
       }

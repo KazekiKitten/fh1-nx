@@ -464,7 +464,7 @@ class RenderDk final : public DestinosNativos {
   // at their defaults) and, for a vertex shader, its inputs rebuilt from the draw's table (RemapearEntradas).
   // nullptr if it cannot be compiled (logged once).
   const DkShader* ShaderDe(const EntradaShader& entrada, std::span<const fh1::deko::ConstanteEspecializacion> valores,
-                           const EntradaVerticesDk* entrada_vs = nullptr);
+                           const EntradaVerticesDk* entrada_vs = nullptr, bool especulativa = false);
   // FH1-nx: a game shader's GLSL (from the package, by the container's hash), the constants it declares and what it
   // binds. `listo` once read; `glsl` empty if the package does not have it.
   struct InfoShader {
@@ -652,6 +652,11 @@ class RenderDk final : public DestinosNativos {
   uint64_t cache_guardada_ns_ = 0;
   uint32_t compilados_en_el_acto_ = 0, compilados_en_fondo_ = 0, aciertos_cache_ = 0;
   uint64_t dibujos_esperando_shader_ = 0;
+  // Specialised variants (ShaderDe `especulativa`): the GLSL of one is built on the render thread and a compile takes the
+  // CPU of a core, so a frame builds a few and a few compiles are in flight; the draws use the generic shader meanwhile.
+  // The first run with the p4 package queued ~600 at once (veinte39: 11-17 FPS for ten minutes, the cache cold).
+  uint32_t textos_especulativos_cuadro_ = 0;
+  uint64_t compilaciones_encoladas_ = 0, compilaciones_terminadas_ = 0;
   bool cubo_sin_caras_avisado_ = false;
   // FH1-nx: textures of resolved pieces (ResueltaCompuesta), by base, and the fetches whose size is not the resolved
   // texture's that made none (logged once each).
