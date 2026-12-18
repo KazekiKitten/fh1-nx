@@ -14,11 +14,6 @@ World, Co-op Festival, friends/chat/car clubs, leaderboards and Rivals, storefro
 natively on the Switch, ported from ForzaHorizon1-ReImagined (see [docs/online-switch.md](docs/online-switch.md));
 it is off unless `live_server` is set in `fh1nx.toml`, so offline play has no network cost. Known problems:
 
-- random blurry lines and black lines that sometimes appear on the screen;
-- the lighting at night looks wrong: flat and washed out, with a cyan tint (much like the daytime lighting looked
-  before it was fixed);
-- in the first-person (cockpit) view, shadows still smear;
-- one part of the world draws completely black (found 2026-10-28, frame dumps kept for the fix);
 - it doesn't reach a locked 30 FPS at stock clocks yet: about 24-26 FPS in typical play (p50 ≈ 37-40 ms), dropping
   to about 18-23 FPS in heavy races (3,500+ draws a frame). Both the CPU pipeline (decoder/recorder) and the GPU
   scene pass share the limit, so overclocking helps — see [Performance](#performance) for the measured numbers and
