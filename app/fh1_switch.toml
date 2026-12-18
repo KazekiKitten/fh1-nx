@@ -134,7 +134,7 @@
 # about two thirds of FMOD's mixing work and loses what is above 16 kHz; 24000 is about half and loses what is above
 # 12 kHz (the native audio output only plays 24000 and 48000: at 32000 the game's own XAudio2 converts the rate); 48000
 # is the game's own.
-#fh1_audio_mezcla_hz = 48000
+#fh1_audio_mezcla_hz = 32000
 
 # Reflection rate (PERFORMANCE page, live): how often the cube map the cars reflect is redrawn. 1.0 (default) is
 # the game's own rate; lower values redraw it less often for frame time (a manual tradeoff, not the default).

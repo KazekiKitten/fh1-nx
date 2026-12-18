@@ -9,15 +9,20 @@ the GPU work is drawn straight through deko3d (no Vulkan or OpenGL in between).
 
 ## Status
 
-Work in progress. The game boots, you can drive in free roam and race, with sound. Known problems:
+Work in progress. The game boots, you can drive in free roam and race, with sound. Forza Live online — Horizon
+World, Co-op Festival, friends/chat/car clubs, leaderboards and Rivals, storefront and photo mode — is implemented
+natively on the Switch, ported from ForzaHorizon1-ReImagined (see [docs/online-switch.md](docs/online-switch.md));
+it is off unless `live_server` is set in `fh1nx.toml`, so offline play has no network cost. Known problems:
 
 - random blurry lines and black lines that sometimes appear on the screen;
 - the lighting at night looks wrong: flat and washed out, with a cyan tint (much like the daytime lighting looked
   before it was fixed);
 - in the first-person (cockpit) view, shadows still smear;
 - one part of the world draws completely black (found 2026-10-28, frame dumps kept for the fix);
-- it doesn't reach 30 FPS: about 16 FPS on average in free roam at stock clocks (7-28 depending on the area). The
-  CPU is the limit, so overclocking the CPU helps most.
+- it doesn't reach a locked 30 FPS at stock clocks yet: about 24-26 FPS in typical play (p50 ≈ 37-40 ms), dropping
+  to about 18-23 FPS in heavy races (3,500+ draws a frame). Both the CPU pipeline (decoder/recorder) and the GPU
+  scene pass share the limit, so overclocking helps — see [Performance](#performance) for the measured numbers and
+  the recommended overclock.
 
 See
 [docs/performance-history.md](docs/performance-history.md) for where the time goes and what's been done about it.
@@ -108,9 +113,42 @@ without overclocking. What's been done so far, in short (the details and numbers
   found the cause, the game's own bulk memory copy, now replaced by a native copy.
 - **The GPU at the console's official 460.8 MHz profile** in handheld mode.
 
-Right now the CPU is the limit: the GPU waits 30-50 ms a frame for work while all three cores are full. The renderer's
-command thread is the largest single consumer (about 61 ms a frame) and the next target. The next steps are in the
-history's last section.
+### Current performance (measured)
+
+Latest complete stock-clock run (`veinte46`, 117 gameplay windows, native 720p): **24.4 FPS overall median**
+(p50 39.4 ms, p95 50.7 ms), GPU work 29.1 ms median. By scene size:
+
+| Draws a frame | FPS (median) | p50 |
+|---|---|---|
+| 800-1,499 | 25.4 | 35.9 ms |
+| 1,500-1,999 | 26.0 | 37.2 ms |
+| 2,000-2,499 | 23.8 | 41.0 ms |
+| 2,500-3,499 | 22.7 | 44.2 ms |
+| 3,500+ | 18.4 | >52 ms |
+
+A later heavy-route capture at the same stock clocks measured ≈40 ms mean frame time (~25 FPS, p99 above 50 ms,
+85 % of frames over 35 ms). So the game is close, but **a locked 30 FPS (p99 ≤ 33.5 ms over a continuous 600 s
+drive) at pure stock clocks is not yet demonstrated** — that run is still the acceptance target. Right now both
+sides share the limit: the GPU scene pass is the largest GPU cost, while the CPU decoder and recorder each take
+roughly 19 ms a frame in typical play (more in heavy races). The next steps are in the history's last section.
+
+### Recommended overclock
+
+`fh1nx.toml` itself can only ask for the console's official handheld GPU profiles (`fh1_switch_gpu_mhz` accepts
+0, 384 or 460 — 460.8 MHz is the default); anything faster is a system-level overclock (e.g. sys-clk):
+
+| Clock | Stock handheld | Recommended |
+|---|---|---|
+| CPU | 1020 MHz | **1785 MHz** (boost maximum) |
+| GPU | 460.8 MHz | **768 MHz** (docked clock) |
+| Memory | 1331.2 MHz | **1600 MHz** |
+
+At 1785/768/1600 an earlier build held 28-31 FPS at 1,500-2,000 draws a frame, and the CPU demand measured at
+stock clocks (142 CPU-ms a frame in the heaviest races against ~115 usable at 1020 MHz) is why the 1785 MHz CPU
+boost is the single biggest lever; the current, faster build is expected to hold a locked 30 FPS at these clocks,
+pending the 600 s p99 acceptance run. Overclocking costs battery and heat, and running homebrew/overclocks
+violates Nintendo's terms — your call. To check what actually took effect, the log's `relojes:` line reports the
+real CPU/GPU/memory frequencies.
 
 ## Building from source
 
@@ -134,6 +172,18 @@ shaders and anything else made from the game is never committed here.
 ## Credits
 
 - Playground Games and Turn 10 for making Forza Horizon. This is an unofficial fan port.
+- [ForzaHorizon1-ReImagined](https://github.com/FH1-ReImagined/ForzaHorizon1-ReImagined) (FH1-ReImagined,
+  https://forza.dyotson.dev) for recompiling Forza Horizon natively on PC and bringing it online again after the
+  official services closed in 2023. FH1-nx's Switch Forza Live suite — Horizon World free roam, Co-op Festival,
+  friends, chat and car clubs, leaderboards/Rivals, storefront, photo mode, and importing a PC ReImagined account —
+  is ported from it (see [docs/online-switch.md](docs/online-switch.md)).
+- [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest) for
+  [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), which collects every
+  universal fix and optimisation from the Xbox 360 Switch ports in one place. Many are ported here, including SMAA,
+  event waits on an address, the XMA lock-free kick, SDK PGO/LTO with its inliner settings, forced-inline helpers,
+  async present, and shader-optimiser passes measured against FH1's own shaders (see
+  [docs/performance-round-2026-11-16.md](docs/performance-round-2026-11-16.md) and
+  [docs/opt-veinte62.md](docs/opt-veinte62.md)).
 - arcanite24 for Pinyon Shift and the ShiftGlue SDK (https://github.com/arcanite24/pinyon-shift)
 - Tom Clay for the ReXGlue SDK (https://github.com/rexglue/rexglue-sdk), built on Xenia (https://xenia.jp)
 - depende3000 for the nfsmw-nx deko3d renderer this one is based on

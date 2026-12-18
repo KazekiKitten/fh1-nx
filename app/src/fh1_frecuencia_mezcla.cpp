@@ -10,7 +10,7 @@
 // plays each frame twice (app/pinyon/src/guest_native/fmod_output.cpp); the game's own XAudio2, when it plays FMOD's
 // voice, converts the rate itself. The sound loses what is above 12 kHz (16 kHz at 32000).
 //
-// fh1_audio_mezcla_hz: 48000 (the default: FMOD's own native rate, zero downgrade), 32000 (about two thirds of FMOD's
+// fh1_audio_mezcla_hz: 48000 (FMOD's own native rate, zero downgrade), 32000 (the default; about two thirds of FMOD's
 // mixing work, sound above 16 kHz lost), or 24000 (about half, above 12 kHz lost). Read once, when
 // FMOD is created at boot. At 32000 the native output (fmod_output.cpp, ReadBlockThird) takes 512 FMOD frames per three
 // host blocks (170, 171, 171) and interpolates each output frame (cubic). The first 32000 build had no such path: the
@@ -27,8 +27,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
-REXCVAR_DEFINE_INT32(fh1_audio_mezcla_hz, 48000, "FH1",
-                     "The rate FMOD mixes the game's sound at: 48000 (the game's own native rate, default), 32000 "
+REXCVAR_DEFINE_INT32(fh1_audio_mezcla_hz, 32000, "FH1",
+                     "The rate FMOD mixes the game's sound at: 48000 (the game's own native rate), 32000 (default) "
                      "(about two thirds of FMOD's mixing work, sound above 16 kHz lost), or 24000 (about half, above "
                      "12 kHz lost)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
