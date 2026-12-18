@@ -167,6 +167,9 @@ enum operation
    OP_SHFL, // warp shuffle
    OP_VOTE,
    OP_BUFQ, // buffer query
+   // pgr4-nx patch 1 (packed half precision): one Maxwell (sm_53) HADD2 / HMUL2 / HFMA2 / HSET2 on two halves
+   // packed in a 32-bit register (x in the low 16 bits); sources a, b[, c], subOp NV50_IR_SUBOP_H2_*.
+   OP_H2,
    OP_LAST
 };
 
@@ -254,6 +257,21 @@ enum operation
 #define NV50_IR_SUBOP_VOTE_ALL 0
 #define NV50_IR_SUBOP_VOTE_ANY 1
 #define NV50_IR_SUBOP_VOTE_UNI 2
+// pgr4-nx patch 1: OP_H2's subOp, the low 16 bits of dk_h2op's ctl (saturate, ftz and dnz carry bits 16-18).
+#define NV50_IR_SUBOP_H2_KIND(s)  ((s) & 3)         // 0 HADD2, 1 HMUL2, 2 HFMA2, 3 HSET2
+#define NV50_IR_SUBOP_H2_SWZA(s)  (((s) >> 2) & 3)  // 0 both halves, 1 an f32 (both lanes), 2 H0H0, 3 H1H1
+#define NV50_IR_SUBOP_H2_SWZB(s)  (((s) >> 4) & 3)
+#define NV50_IR_SUBOP_H2_NEGA(s)  (((s) >> 6) & 1)
+#define NV50_IR_SUBOP_H2_NEGB(s)  (((s) >> 7) & 1)
+#define NV50_IR_SUBOP_H2_ABSA(s)  (((s) >> 8) & 1)
+#define NV50_IR_SUBOP_H2_ABSB(s)  (((s) >> 9) & 1)
+#define NV50_IR_SUBOP_H2_SWZC(s)  (((s) >> 10) & 3)  // HFMA2
+#define NV50_IR_SUBOP_H2_NEGC(s)  (((s) >> 12) & 1)  // HFMA2
+#define NV50_IR_SUBOP_H2_CMP(s)   (((s) >> 10) & 15) // HSET2: the hardware's 4-bit compare (1 LT, 2 EQ, ...)
+#define NV50_IR_SUBOP_H2_OUTF(s)  (((s) >> 14) & 1)  // the low lane as an f32; HSET2: 1.0 instead of 0xffff
+// PACK (alone): (a, b), two f32, as a pair of halves; lowered by GM107LegalizeSSA (a gather's TLD4S.F16, or HMUL2 and
+// HFMA2), never emitted.
+#define NV50_IR_SUBOP_H2_PACK     0x8000
 
 #define NV50_IR_SUBOP_MINMAX_LOW  1
 #define NV50_IR_SUBOP_MINMAX_MED  2
@@ -1061,6 +1079,7 @@ public:
       const struct ImgFormatDesc *format;
 
       bool scalar; // for GM107s TEXS, TLDS, TLD4S
+      bool f16; // pgr4-nx patch 1: TLD4S.F16, two defs of packed halves (components 0 1, 2 3)
    } tex;
 
    ValueRef dPdx[3];

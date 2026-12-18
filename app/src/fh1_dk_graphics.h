@@ -27,6 +27,7 @@
 #include <rex/graphics/pipeline/shader/shader.h>
 
 #include "fh1_hash_corto.h"
+#include "fh1_mosaico_cache.h"
 
 namespace fh1::deko {
 class PaqueteGlsl;
@@ -71,6 +72,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   void WriteRegister(uint32_t index, uint32_t value) override;
   void WriteRegistersFromMem(uint32_t start_index, uint32_t* base, uint32_t num_registers) override;
   void WriteRegistersHost(uint32_t start_index, const uint32_t* values, uint32_t num_registers) override;
+  size_t ExecuteRecordRegisterRun(const uint32_t* words, size_t count) override;
 
   rex::graphics::Shader* LoadShader(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
                                     const uint32_t* host_address, uint32_t dword_count) override;
@@ -82,9 +84,17 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // gpu_record_thread (the SDK's decoder / recorder split): see their definitions.
   bool SupportsRecordThread() const override;
   bool SupportsDecoderShaderIdentity() const override { return true; }
+  bool SkipsDeadRecordRegisters() const override { return record_split() && decode_time_callbacks(); }
   rex::graphics::Shader* IdentifyShaderOnDecoder(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
                                                  const uint32_t* host_address, uint32_t dword_count) override;
   void OnIdentifiedShaderLoaded(rex::graphics::xenos::ShaderType shader_type, rex::graphics::Shader* shader) override;
+  void OnDecoderRegisterWrite(uint32_t start_index, uint32_t num_registers) override;
+  void OnDecoderDrawRecorded() override;
+  void OnDecoderInterrupt(uint32_t cpu_mask) override;
+  void OnDecoderEventWriteZpd(uint32_t sample_count_addr) override;
+  bool SupportsRecorderOcclusionQueries() const override;
+  bool IsLaterTileZpd() const override;
+  void ExecuteEventWriteZpd(uint32_t sample_count_addr, bool later_tile) override;
 
   // The game's gamma ramp (the base class keeps the 256-entry table from the DC_LUT registers): handed to the
   // renderer, which applies it in its output pass as the Xbox 360's display does, at the next swap.
@@ -99,6 +109,10 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
              const fh1::nativo::EntradaShader* entrada)
         : Shader(type, hash, dwords, count), entrada(entrada) {}
     const fh1::nativo::EntradaShader* entrada;
+    bool tiene_literales = false;
+    // Recorder-thread O(1) cache of RenderDk::EntradaVerticesDk* (immutable for a given patched VS microcode).
+    mutable const void* entrada_dk_cache = nullptr;
+    mutable const void* entrada_dk_owner = nullptr;
   };
 
   // Generations the renderer caches by (fh1_nativo_peticion.h): bumped when a register range may have changed.
@@ -116,10 +130,26 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   std::unique_ptr<fh1::nativo::ShadersNativos> biblioteca_;
   std::unique_ptr<fh1::nativo::DestinosNativos> destinos_;
   std::unordered_map<uint64_t, std::unique_ptr<ShaderDk>> shaders_;
+  // 4096-entry 2-way front cache over shaders_ (avoids std::unordered_map hash probes on repeated hashes).
+  fh1::nativo::CacheDirecta<uint64_t, ShaderDk, 12> cache_shaders_hash_;
+  // 2048-entry (1024 sets x 2 ways, 64 KiB) 128-bit HW-CRC32C content cache for inline (IM_LOAD_IMMEDIATE)
+  // shaders and version-overflow loads: reads only L1-hot host_address (zero ucode_dwords reads, zero byte-swap).
+  struct ContenidoShaderEntry {
+    uint64_t crc0 = 0;
+    uint64_t crc1 = 0;
+    uint32_t dwords_tipo = 0;  // (dword_count << 1) | (vertices ? 1u : 0u)
+    uint32_t pad = 0;
+    ShaderDk* shader = nullptr;
+  };
+  struct alignas(64) ContenidoShaderSet {
+    ContenidoShaderEntry vias[2]{};
+  };
+  static_assert(sizeof(ContenidoShaderSet) == 64, "2-way content shader set fits in one 64-byte cache line");
+  std::array<ContenidoShaderSet, 1024> cache_shaders_contenido_{};
   // LoadShader: per (address, size, stage), the bytes last loaded there and their shader, and for vertex shaders the
   // versions loaded before (D3D patches a vertex shader's fetches for each vertex declaration, and alternates a few
   // of them at one address): the newest first.
-  static constexpr size_t kVersionesVs = 4;
+  static constexpr size_t kVersionesVs = 8;
   struct UltimoCargado {
     struct Version {
       std::vector<uint32_t> crudo;
@@ -127,6 +157,8 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     };
     std::array<Version, kVersionesVs> versiones;
     uint32_t fase = 0;  // the pixel shaders' sampled compare: the eighth of the program compared this time
+    uint32_t parche_off = 0;  // first dword offset where VS versions differed (O(1) wrong-version reject)
+    uint64_t visto = 0;  // last load ordinal seen at this address (selective eviction instead of wiping the map)
   };
   // Pixel shaders load unpatched: a load whose sample matches the last bytes there is that shader (fh1_cargas_por_bytes
   // >= 2). The first kMuestrasCargaGuardia sampled compares compare everything too; one disagreement turns it off.
@@ -134,17 +166,37 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // Written by the decoding thread (IdentificarShader), read by the report on the recording one (gpu_record_thread):
   // one writer, so a relaxed load and store (Sumar) instead of an atomic increment.
   std::atomic<bool> cargas_muestreo_{true};
+  bool cargas_muestreo_local_ = true;
+  bool guardia_cargas_completa_ = false;
+  std::atomic<bool> cargas_muestreo_vs_{true};
+  bool cargas_muestreo_vs_local_ = true;
+  bool guardia_cargas_vs_completa_ = false;
   struct CuentasCargas {
-    std::atomic<uint64_t> cargas{0}, por_muestra{0}, por_bytes{0}, por_version{0}, con_huella{0}, guardia{0};
+    std::atomic<uint64_t> cargas{0}, por_muestra{0}, por_muestra_vs{0}, por_bytes{0}, por_version{0}, con_huella{0},
+        guardia{0}, guardia_vs{0};
   } cargas_;
   static void Sumar(std::atomic<uint64_t>& c) { c.store(c.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
   std::unordered_map<uint64_t, UltimoCargado> ultimos_cargados_;
-  fh1::nativo::CacheDirecta<uint64_t, UltimoCargado> cache_cargados_;  // in front of it (fh1_hash_corto.h)
+  fh1::nativo::CacheDirecta<uint64_t, UltimoCargado, 12> cache_cargados_;  // 4096 slots in front of it (fh1_hash_corto.h)
+  // Second-sighting filter for IdentificarShader: one-off ring-buffer IM_LOAD_IMMEDIATE addresses never repeat, so
+  // requiring two sightings before inserting avoids allocating a vector and thrashing ultimos_cargados_.
+  std::array<uint64_t, 2048> vistos_shader_{};
+  uint64_t cargas_visto_ = 0;
+  bool midiendo_mosaico_ = false;
+  // Ports 654/712: latched command-processor flags (no per-packet/per-query REXCVAR_GET).
+  bool oclusion_activa_ = false;
+  bool mosaico_rasgunos_ = true;
+  bool saltar_buffers_mosaico_ = true;
+  int32_t cargas_por_bytes_ = 0;
 
   uint64_t generacion_vs_ = 1, generacion_constantes_vs_ = 1, generacion_constantes_ps_ = 1;
-  uint64_t generacion_fetch_ = 1, generacion_encuadre_ = 1;
+  uint64_t generacion_fetch_ = 1, generacion_encuadre_ = 1, generacion_bucles_ = 1, generacion_booleanos_ = 1;
   // The vec4 constants written since the renderer last took them (PeticionDibujo::constantes_sucias): all at first.
   std::array<uint64_t, 8> constantes_sucias_{~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull, ~0ull};
+  // Texture fetch slots 0..31 written since the renderer last took them (PeticionDibujo::fetch_sucias_mask).
+  uint32_t fetch_sucias_mask_ = 0xFFFFFFFFu;
+  // Fixed-function state register groups written since the renderer last took them (PeticionDibujo::estado_sucio_mask).
+  uint32_t estado_sucio_mask_ = 0x7Fu;
 
   struct Cuentas {
     uint64_t dibujos = 0, copias = 0, mosaicos_saltados = 0, sin_vs = 0, sin_ps = 0, sin_destinos = 0;
@@ -175,23 +227,84 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     uint32_t direccion;  // the physical address with the endianness in its low 2 bits, or the register
     uint32_t referencia, mascara, funcion;
   };
+  struct EscrituraMosaico {
+    uint32_t direccion = 0;
+    uint8_t longitud = 0;
+    uint8_t bytes[16]{};
+  };
+  struct ZpdMosaico {
+    uint32_t direccion = 0;
+    bool desde_entrada = false;  // true: RB_SAMPLE_COUNT_ADDR was not written inside this buffer before ZPD
+  };
+  struct RangoMosaico {
+    uint32_t direccion = 0;
+    uint32_t tamano = 0;  // dwords for anidados, bytes for fuentes
+    const uint8_t* host = nullptr;
+  };
   struct BufferMosaico {
+    static constexpr uint32_t kFasesMosaico = 8;
     bool valido = false;
     bool predicado = false;  // has predicated packets: valid only with the bins of its capture
     bool cambia_bins = false;  // sets the bins itself: its end bins are restored
-    uint32_t rasgunos = 0;  // scratch registers it writes (bit k: SCRATCH_REG0 + k), none written back at its capture
-    uint32_t rechazos = 0;  // captures refused: from 4 on it is only decoded
+    bool muestreado = false;    // true when total hashed lines > kFasesMosaico (rotating 8-phase sampling)
+    bool sin_muestreo = false;  // true once this address mutated after stabilizing (always full-hashed)
+    int32_t modo_salto = 0;     // SkipModeFast() at capture time (hot-reload safety)
+    uint32_t rasgunos = 0;      // scratch registers it writes (bit k: SCRATCH_REG0 + k), none written back at its capture
+    uint32_t rechazos = 0;      // captures refused: from 4 on it is only decoded
+    uint32_t fase_siguiente = 0;
+    uint32_t chequeos = 0;
+    uint32_t estables = 0;      // consecutive unchanged full-hash checks before enabling sampling
+    const uint8_t* ptr_host = nullptr;
     uint64_t huella = 0;
+    std::array<uint64_t, kFasesMosaico> huellas_fase{};
     uint64_t bin_select = 0, bin_mask = 0;
-    std::vector<std::pair<uint32_t, uint32_t>> anidados;  // (address, dwords), in call order
-    std::vector<std::pair<uint32_t, uint32_t>> fuentes;   // (physical address, bytes) of LOAD_ALU_CONSTANT and IM_LOAD
-    std::vector<uint32_t> tramos;  // runs: first register, count, then the values in guest byte order
+    std::vector<RangoMosaico> anidados;  // (address, dwords, host ptr), in call order
+    std::vector<RangoMosaico> fuentes;   // (physical address, bytes, host ptr) read during decode
+    std::vector<uint32_t> tramos;  // runs: first register, count, then the values in host byte order
     rex::graphics::Shader* vs = nullptr;
     rex::graphics::Shader* ps = nullptr;
     bool carga_vs = false, carga_ps = false;
+    bool salto_vs = false, salto_ps = false;
+    SkippedShaderLoad carga_saltada_vs{}, carga_saltada_ps{};
     uint64_t salida_bin_select = 0, salida_bin_mask = 0;
     std::vector<EsperaMosaico> esperas;
-    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> escrituras;  // memory it writes (EVENT_WRITE_EXT): end bytes
+    std::vector<EscrituraMosaico> escrituras;  // memory it writes (EVENT_WRITE_EXT): end bytes (inline, zero alloc)
+    std::vector<ZpdMosaico> zpds;              // occlusion queries (EVENT_WRITE_ZPD) executed during capture
+    std::vector<uint32_t> interrupciones;      // CPU interrupt masks (PM4_INTERRUPT) executed during capture
+
+    void ReiniciarParaReuso() {
+      valido = false;
+      predicado = false;
+      cambia_bins = false;
+      muestreado = false;
+      sin_muestreo = false;
+      modo_salto = 0;
+      rasgunos = 0;
+      rechazos = 0;
+      fase_siguiente = 0;
+      chequeos = 0;
+      estables = 0;
+      ptr_host = nullptr;
+      huella = 0;
+      huellas_fase.fill(0);
+      bin_select = 0;
+      bin_mask = 0;
+      anidados.clear();
+      fuentes.clear();
+      tramos.clear();
+      vs = nullptr;
+      ps = nullptr;
+      carga_vs = carga_ps = false;
+      salto_vs = salto_ps = false;
+      carga_saltada_vs = {};
+      carga_saltada_ps = {};
+      salida_bin_select = 0;
+      salida_bin_mask = 0;
+      esperas.clear();
+      escrituras.clear();
+      zpds.clear();
+      interrupciones.clear();
+    }
   };
   struct CapturaMosaico {
     bool limpia = true;
@@ -200,23 +313,31 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
     uint32_t generacion = 0;
     std::vector<uint32_t> generaciones;  // per register: the capture that wrote it last
     std::vector<uint32_t> escritos;
-    std::vector<std::pair<uint32_t, uint32_t>> anidados, fuentes;
+    std::vector<std::pair<uint32_t, uint32_t>> anidados, fuentes_alu, fuentes_shader;
     bool carga_vs = false, carga_ps = false;
+    rex::graphics::Shader* vs = nullptr;
+    rex::graphics::Shader* ps = nullptr;
     std::vector<EsperaMosaico> esperas;
     std::vector<std::pair<uint32_t, uint32_t>> escrituras;  // (physical address, bytes)
+    std::vector<ZpdMosaico> zpds;
+    std::vector<uint32_t> interrupciones;
   };
+  // True only when capturing on the single-threaded (non-split) path; prevents recorder-thread races under record_split_.
+  bool CapturandoEnHilo() const { return !record_split() && capturando_; }
   // Whether a captured wait's condition holds now (WAIT_REG_MEM's test, once, without waiting).
   bool EsperaCumplida(const EsperaMosaico& e);
   // Whether the buffer's packets are all of the kinds a replacement covers; notes its loads' sources.
   bool EscanearBufferMosaico(uint32_t ptr, uint32_t length);
-  uint64_t HuellaBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b) const;
+  void CalcularHuellasMosaico(uint32_t length, BufferMosaico& b) const;
+  uint64_t HuellaCompletaMosaico(uint32_t length, const BufferMosaico& b) const;
+  uint64_t HuellaFaseMosaico(uint32_t length, const BufferMosaico& b, uint32_t fase) const;
   void MarcarEscritos(uint32_t primero, uint32_t cuantos) {
-    if (capturando_) MarcarEscritosCaptura(primero, cuantos);
+    if (CapturandoEnHilo()) MarcarEscritosCaptura(primero, cuantos);
   }
   void MarcarEscritosCaptura(uint32_t primero, uint32_t cuantos);
   // The capture's effect written instead of decoding the buffer; false if its bytes, waits or scratch registers
   // keep it from replacing the decode (counted).
-  bool ReemplazarBufferMosaico(uint32_t ptr, uint32_t length, const BufferMosaico& b);
+  bool ReemplazarBufferMosaico(uint32_t ptr, uint32_t length, BufferMosaico& b);
   // Its two halves: whether the effect may be written now (scratch registers, waits; counted), and writing it.
   bool EfectoAplicable(const BufferMosaico& b);
   void AplicarEfecto(const BufferMosaico& b);
@@ -226,11 +347,16 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   void EmpezarCaptura();
   void TramosDeCaptura(std::vector<uint32_t>& tramos);
   static uint64_t PalabrasBufferMosaico(uint32_t length, const BufferMosaico& b);
-  std::unordered_map<uint64_t, BufferMosaico> buffers_mosaico_;
+  fh1::nativo::CacheMosaico<BufferMosaico, 1024, 4> buffers_mosaico_;
   CapturaMosaico captura_;
   bool capturando_ = false;
+  bool mosaico_muestreo_activo_ = true;
+  uint32_t mosaico_guardia_chequeos_ = 0;
+  uint32_t mosaico_muestreo_escapes_ = 0;
+  std::unordered_set<uint32_t> mosaico_sin_muestreo_;
 
   bool registros_rapidos_ = true;  // fh1_registros_rapidos, read in SetupContext
+  uint32_t alto_destilado_ = 0;    // fh1_untile_height cached on SetupContext and refreshed each Swap
   uint64_t informe_swaps_ = 0;
   // Builds the renderer's 256-entry ramp from the PWL ramp or the table and sends it.
   void EnviarRampa(bool pwl);
@@ -243,6 +369,11 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   uint64_t rampas_enviadas_ = 0;
   std::array<std::array<uint16_t, 3>, 256> rampa_actual_{};
   uint32_t capturas_ = 0;
+  struct LiteralVec4Deshacer {
+    uint32_t registro = 0;
+    uint32_t valores[4] = {};
+  };
+  std::vector<LiteralVec4Deshacer> literales_vec4_deshacer_;
   std::vector<std::pair<uint32_t, uint32_t>> literales_deshacer_;
   // The GPU hang watchdog: no swap for 4 s (after the first) writes fh1nx_hang.txt next to the NRO at once (the log's
   // last lines are lost when a GPU hang forces a hard restart) and asks the renderer for its hang report.
@@ -254,6 +385,7 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // Where the command processor thread is (for the watchdog): a backend call, or between them ("packets"), and since
   // when. With rptr == wptr between packets it has run all the ring holds: the guest is waiting on something else.
   void Fase(const char* fase);
+  void FaseRapida(const char* fase) { fase_.store(fase, std::memory_order_relaxed); }
   // Diagnosis (the prologue race's hang): the title's process heap handle, the guest word at 0x832DF034, read back
   // as 0 in the hang. Checked after every draw, copy and swap; a change is logged with what just ran.
   void VigilarPalabra(const char* tras, uint32_t detalle);

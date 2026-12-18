@@ -32,6 +32,8 @@ REXCVAR_DEFINE_BOOL(fh1_smaa_mascara, true, "FH1",
                     "SMAA: las pasadas de pesos y de mezcla solo dibujan los pixeles con borde o junto a uno (mascara de "
                     "profundidad de reNut). false: todos los pixeles")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DECLARE(bool, fh1_dk_compresion_color);
+REXCVAR_DECLARE(bool, fh1_dk_compresion_profundidad);
 
 namespace {
 
@@ -39,8 +41,10 @@ constexpr const char* kSmaaPrelude = R"(#version 460
 layout(binding = 0) uniform sampler2D tex0;  // pass 1: colour; 2: edges; 3: colour
 layout(binding = 1) uniform sampler2D tex1;  // pass 2: the area texture; 3: the weights
 layout(binding = 2) uniform sampler2D tex2;  // pass 2: the search texture
+layout(binding = 3) uniform sampler2D tex3;  // optional 256x1 RGBA16F gamma ramp LUT (avoids Maxwell UBO LDC serialization)
 layout(std140, binding = 0) uniform Smaa {
-  vec4 metrics;  // 1 / width, 1 / height, width, height
+  vec4 metrics;        // 1 / width_in, 1 / height_in, width_in, height_in
+  vec4 salida_params;  // 1 / width_out, 1 / height_out, nitidez, 0.0
 } smaa;
 layout(location = 0) out vec4 salida;
 
@@ -81,43 +85,71 @@ constexpr const char* kSmaaFuente =
 #include "fh1_dk_smaa_fuente.inc"
     ;
 
-// Pass 1: SMAALumaEdgeDetectionPS's arithmetic without its discard (0 where it would discard), the colour copied to the
-// second target and the mask in the depth.
+// Pass 1: SMAALumaEdgeDetectionPS's arithmetic without its discard (0 where it would discard), optional colour copy to
+// the second target (SMAA_COPIA) and the mask in the depth. Uses integer texel coordinates directly.
 constexpr const char* kSmaaBordes = R"(
-#if SMAA_MASCARA
+#if SMAA_RAMPA && SMAA_COPIA
+vec4 SmaaAplicarRampa(vec4 col) {
+  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
+  return vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
+              texelFetch(tex3, ivec2(i.g, 0), 0).g,
+              texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
+}
+#endif
+#if SMAA_MASCARA && SMAA_COPIA
 layout(location = 1) out vec4 copia;
 #endif
 void main() {
-  vec2 uv = gl_FragCoord.xy * SMAA_RT_METRICS.xy;
-  vec4 offset[3];
-  SMAAEdgeDetectionVS(uv, offset);
+  ivec2 p = ivec2(gl_FragCoord.xy);
+  ivec2 lim = ivec2(SMAA_RT_METRICS.zw) - ivec2(1);
   vec2 umbral = vec2(SMAA_THRESHOLD);
   vec3 pesos = vec3(0.2126, 0.7152, 0.0722);
-  vec4 color = SMAASamplePoint(tex0, uv);
-#if SMAA_MASCARA
-  copia = color;
+  vec4 color = texelFetch(tex0, p, 0);
+#if SMAA_MASCARA && SMAA_COPIA
+#if SMAA_RAMPA
+  copia = SmaaAplicarRampa(color);
+#else
+  copia = vec4(color.rgb, 1.0);
+#endif
 #endif
   float L = dot(color.rgb, pesos);
-  float Lizq = dot(SMAASamplePoint(tex0, offset[0].xy).rgb, pesos);
-  float Larr = dot(SMAASamplePoint(tex0, offset[0].zw).rgb, pesos);
+  // Port 519 (sasrt_gpu_smaa_quad_edges): in-quad neighbour steps via dFdxFine/dFdyFine(L) before any branch
+  // (bit-identical to fetching both neighbours on each axis; dFdyFine is usable since the uam fork stopped
+  // multiplying it by the all-zero FB_WPOS_Y_TRANSFORM constant: it yields L(y+1)-L(y) per quad column).
+  float paso_x = dFdxFine(L);
+  bool impar_x = (p.x & 1) != 0;
   vec4 delta;
+#if SMAA_MASCARA && SMAA_COPIA
+  float paso_y = dFdyFine(L);
+  bool impar_y = (p.y & 1) != 0;
+  float Lx = dot(texelFetch(tex0, ivec2(impar_x ? min(p.x + 1, lim.x) : max(p.x - 1, 0), p.y), 0).rgb, pesos);
+  float Ly = dot(texelFetch(tex0, ivec2(p.x, impar_y ? min(p.y + 1, lim.y) : max(p.y - 1, 0)), 0).rgb, pesos);
+  float fuera_x = abs(L - Lx);
+  float fuera_y = abs(L - Ly);
+  delta.x = impar_x ? abs(paso_x) : fuera_x;
+  delta.z = impar_x ? fuera_x : abs(paso_x);
+  delta.y = impar_y ? abs(paso_y) : fuera_y;
+  delta.w = impar_y ? fuera_y : abs(paso_y);
+  vec2 bordes = step(umbral, delta.xy);
+  bool vecino = dot(step(umbral, delta.zw), vec2(1.0)) != 0.0;
+#else
+  float Lizq = dot(texelFetch(tex0, ivec2(max(p.x - 1, 0), p.y), 0).rgb, pesos);
+  float Larr = dot(texelFetch(tex0, ivec2(p.x, max(p.y - 1, 0)), 0).rgb, pesos);
   delta.xy = abs(L - vec2(Lizq, Larr));
   vec2 bordes = step(umbral, delta.xy);
-#if SMAA_MASCARA
-  float Lder = dot(SMAASamplePoint(tex0, offset[1].xy).rgb, pesos);
-  float Labj = dot(SMAASamplePoint(tex0, offset[1].zw).rgb, pesos);
-  delta.zw = abs(L - vec2(Lder, Labj));
-  bool vecino = dot(step(umbral, delta.zw), vec2(1.0)) != 0.0;
 #endif
   if (dot(bordes, vec2(1.0)) != 0.0) {
-#if !SMAA_MASCARA
-    float Lder = dot(SMAASamplePoint(tex0, offset[1].xy).rgb, pesos);
-    float Labj = dot(SMAASamplePoint(tex0, offset[1].zw).rgb, pesos);
+#if SMAA_MASCARA && SMAA_COPIA
+    float Lizq = impar_x ? (L - paso_x) : Lx;
+    float Larr = impar_y ? (L - paso_y) : Ly;
+#else
+    float Lder = dot(texelFetch(tex0, ivec2(min(p.x + 1, lim.x), p.y), 0).rgb, pesos);
+    float Labj = dot(texelFetch(tex0, ivec2(p.x, min(p.y + 1, lim.y)), 0).rgb, pesos);
     delta.zw = abs(L - vec2(Lder, Labj));
 #endif
     vec2 delta_max = max(delta.xy, delta.zw);
-    float Lizqizq = dot(SMAASamplePoint(tex0, offset[2].xy).rgb, pesos);
-    float Larrarr = dot(SMAASamplePoint(tex0, offset[2].zw).rgb, pesos);
+    float Lizqizq = dot(texelFetch(tex0, ivec2(max(p.x - 2, 0), p.y), 0).rgb, pesos);
+    float Larrarr = dot(texelFetch(tex0, ivec2(p.x, max(p.y - 2, 0)), 0).rgb, pesos);
     delta.zw = abs(vec2(Lizq, Larr) - vec2(Lizqizq, Larrarr));
     delta_max = max(delta_max, delta.zw);
     float delta_final = max(delta_max.x, delta_max.y);
@@ -126,7 +158,11 @@ void main() {
   salida = vec4(bordes, 0.0, 0.0);
 #if SMAA_MASCARA
   bool borde = dot(bordes, vec2(1.0)) != 0.0;
+#if SMAA_COPIA
   gl_FragDepth = borde ? 1.0 : (vecino ? 0.5 : 0.0);
+#else
+  gl_FragDepth = borde ? 1.0 : 0.0;
+#endif
 #endif
 }
 )";
@@ -143,14 +179,78 @@ void main() {
 }
 )";
 
-// Pass 3: neighbourhood blending.
+// Pass 3 (exact 1:1): neighbourhood blending (with optional inline gamma ramp for direct-to-output fusion).
 constexpr const char* kSmaaMezcla = R"(
+#if SMAA_RAMPA
+vec4 SmaaAplicarRampa(vec4 col) {
+  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
+  return vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
+              texelFetch(tex3, ivec2(i.g, 0), 0).g,
+              texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
+}
+#endif
 layout(early_fragment_tests) in;
 void main() {
   vec2 uv = gl_FragCoord.xy * SMAA_RT_METRICS.xy;
   vec4 offset;
   SMAANeighborhoodBlendingVS(uv, offset);
-  salida = SMAANeighborhoodBlendingPS(uv, offset, tex0, tex1);
+#if SMAA_RAMPA
+  salida = SmaaAplicarRampa(SMAANeighborhoodBlendingPS(uv, offset, tex0, tex1));
+#else
+  salida = vec4(SMAANeighborhoodBlendingPS(uv, offset, tex0, tex1).rgb, 1.0);
+#endif
+}
+)";
+
+// Pass 3 (dynamic resolution fused upscale -> salida): blends SMAA edges directly from the DR source into output
+// resolution in one bilinear generation, applies the same 5-tap clamped sharpen on non-edge pixels when SMAA_NITIDEZ
+// is enabled, and fuses the gamma ramp inline (SMAA_RAMPA) to eliminate both pass 1's colour copy and PintarSalida.
+constexpr const char* kSmaaMezclaDr = R"(
+#if SMAA_RAMPA
+vec4 SmaaAplicarRampa(vec4 col) {
+  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
+  return vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
+              texelFetch(tex3, ivec2(i.g, 0), 0).g,
+              texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
+}
+#endif
+void main() {
+  vec2 uv = gl_FragCoord.xy * smaa.salida_params.xy;
+  vec4 a;
+  a.x = textureLodOffset(tex1, uv, 0.0, ivec2(1, 0)).a;
+  a.y = textureLodOffset(tex1, uv, 0.0, ivec2(0, 1)).g;
+  a.wz = textureLod(tex1, uv, 0.0).xz;
+  vec4 col;
+  if (dot(a, vec4(1.0)) < 1e-5) {
+#if SMAA_NITIDEZ
+    vec3 c0 = textureLod(tex0, uv, 0.0).rgb;
+    vec3 n = textureLodOffset(tex0, uv, 0.0, ivec2(0, -1)).rgb;
+    vec3 s = textureLodOffset(tex0, uv, 0.0, ivec2(0, 1)).rgb;
+    vec3 e = textureLodOffset(tex0, uv, 0.0, ivec2(1, 0)).rgb;
+    vec3 w = textureLodOffset(tex0, uv, 0.0, ivec2(-1, 0)).rgb;
+    vec3 mn = min(c0, min(min(n, s), min(e, w)));
+    vec3 mx = max(c0, max(max(n, s), max(e, w)));
+    col = vec4(clamp(c0 + smaa.salida_params.z * (c0 - 0.25 * (n + s + e + w)), mn, mx), 1.0);
+#else
+    col = vec4(textureLod(tex0, uv, 0.0).rgb, 1.0);
+#endif
+  } else {
+    bool h = max(a.x, a.z) > max(a.y, a.w);
+    vec4 blendingOffset = vec4(0.0, a.y, 0.0, a.w);
+    vec2 blendingWeight = a.yw;
+    SMAAMovc(bvec4(h, h, h, h), blendingOffset, vec4(a.x, 0.0, a.z, 0.0));
+    SMAAMovc(bvec2(h, h), blendingWeight, a.xz);
+    blendingWeight /= dot(blendingWeight, vec2(1.0));
+    vec4 blendingCoord = mad(blendingOffset, vec4(SMAA_RT_METRICS.xy, -SMAA_RT_METRICS.xy), uv.xyxy);
+    vec3 c0 = blendingWeight.x * textureLod(tex0, blendingCoord.xy, 0.0).rgb +
+              blendingWeight.y * textureLod(tex0, blendingCoord.zw, 0.0).rgb;
+    col = vec4(c0, 1.0);
+  }
+#if SMAA_RAMPA
+  salida = SmaaAplicarRampa(col);
+#else
+  salida = col;
+#endif
 }
 )";
 
@@ -173,7 +273,9 @@ bool RenderDk::CrearShadersSmaa() {
   for (int i = 0; i < 3; ++i) {
     std::string glsl = std::string(kSmaaPrelude) + kSmaaFuente + kSmaaPases[i];
     // fh1_smaa_mascara: pass 1 with the colour copy and the mask's depth, or only the edges.
-    glsl.insert(glsl.find('\n') + 1, REXCVAR_GET(fh1_smaa_mascara) ? "#define SMAA_MASCARA 1\n" : "#define SMAA_MASCARA 0\n");
+    glsl.insert(glsl.find('\n') + 1,
+                std::string(REXCVAR_GET(fh1_smaa_mascara) ? "#define SMAA_MASCARA 1\n" : "#define SMAA_MASCARA 0\n") +
+                    "#define SMAA_COPIA 1\n#define SMAA_RAMPA 0\n");
     const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
     if (!r.ok || !nucleo_.CargarShader(fs_smaa_[i], r.dksh, kSmaaNombres[i])) {
       REXLOG_ERROR("[deko3d] could not compile {} ({}): SMAA off: {}", kSmaaNombres[i], i, r.log);
@@ -186,17 +288,91 @@ bool RenderDk::CrearShadersSmaa() {
   return true;
 }
 
+bool RenderDk::CrearShadersSmaaRampa() {
+  if (smaa_rampa_valido_) {
+    return true;
+  }
+  if (smaa_rampa_fallo_) {
+    return false;
+  }
+  const uint64_t inicio = deko::AhoraNs();
+  const bool mascara = REXCVAR_GET(fh1_smaa_mascara);
+  for (int i : {0, 2}) {
+    std::string glsl = std::string(kSmaaPrelude) + kSmaaFuente + kSmaaPases[i];
+    glsl.insert(glsl.find('\n') + 1,
+                std::string(mascara ? "#define SMAA_MASCARA 1\n" : "#define SMAA_MASCARA 0\n") +
+                    "#define SMAA_COPIA 1\n#define SMAA_RAMPA 1\n");
+    const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
+    if (!r.ok || !nucleo_.CargarShader(fs_smaa_rampa_[i], r.dksh, kSmaaNombres[i])) {
+      REXLOG_WARN("[deko3d] could not compile fused SMAA+ramp pass {}: falling back to separate ramp pass: {}", i,
+                  r.log);
+      smaa_rampa_fallo_ = true;
+      return false;
+    }
+  }
+  REXLOG_INFO("[deko3d] SMAA: fused ramp shaders compiled in {:.1f} ms", double(deko::AhoraNs() - inicio) / 1e6);
+  smaa_rampa_valido_ = true;
+  return true;
+}
+
+bool RenderDk::CrearShadersSmaaDr(bool con_rampa, bool con_nitidez) {
+  const uint32_t idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u);
+  if (smaa_dr_bordes_fallo_ || smaa_dr_mezcla_fallo_[idx]) {
+    return false;
+  }
+  const uint64_t inicio = deko::AhoraNs();
+  bool compilo = false;
+  if (!smaa_dr_bordes_valido_) {
+    const bool mascara = REXCVAR_GET(fh1_smaa_mascara);
+    std::string glsl = std::string(kSmaaPrelude) + kSmaaFuente + kSmaaBordes;
+    glsl.insert(glsl.find('\n') + 1,
+                std::string(mascara ? "#define SMAA_MASCARA 1\n" : "#define SMAA_MASCARA 0\n") +
+                    "#define SMAA_COPIA 0\n#define SMAA_RAMPA 0\n");
+    const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
+    if (!r.ok || !nucleo_.CargarShader(fs_smaa_dr_bordes_, r.dksh, "SMAA DR edges")) {
+      REXLOG_WARN("[deko3d] could not compile DR SMAA edges pass: falling back to separate output pass: {}", r.log);
+      smaa_dr_bordes_fallo_ = true;
+      return false;
+    }
+    smaa_dr_bordes_valido_ = true;
+    compilo = true;
+  }
+  if (!smaa_dr_mezcla_valido_[idx]) {
+    std::string glsl = std::string(kSmaaPrelude) + kSmaaFuente + kSmaaMezclaDr;
+    glsl.insert(glsl.find('\n') + 1,
+                std::string(con_rampa ? "#define SMAA_RAMPA 1\n" : "#define SMAA_RAMPA 0\n") +
+                    (con_nitidez ? "#define SMAA_NITIDEZ 1\n" : "#define SMAA_NITIDEZ 0\n"));
+    const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
+    if (!r.ok || !nucleo_.CargarShader(fs_smaa_dr_mezcla_[idx], r.dksh, "SMAA DR blend")) {
+      REXLOG_WARN("[deko3d] could not compile DR SMAA blend pass (idx {}): falling back to separate output pass: {}",
+                  idx, r.log);
+      smaa_dr_mezcla_fallo_[idx] = true;
+      return false;
+    }
+    smaa_dr_mezcla_valido_[idx] = true;
+    compilo = true;
+  }
+  if (compilo) {
+    REXLOG_INFO("[deko3d] SMAA: DR fused shaders (ramp {}, sharpen {}) compiled in {:.1f} ms", con_rampa, con_nitidez,
+                double(deko::AhoraNs() - inicio) / 1e6);
+  }
+  return true;
+}
+
 // The images, made at the size of the first frame it runs on (a frame of another size is left unsmoothed).
 bool RenderDk::CrearImagenesSmaa(uint32_t ancho, uint32_t alto) {
-  const uint32_t destino = DkImageFlags_UsageRender;
+  const uint32_t destino_color =
+      DkImageFlags_UsageRender | (REXCVAR_GET(fh1_dk_compresion_color) ? DkImageFlags_HwCompression : 0u);
+  const uint32_t destino_z =
+      DkImageFlags_UsageRender | (REXCVAR_GET(fh1_dk_compresion_profundidad) ? DkImageFlags_HwCompression : 0u);
   if (!CrearImagen(smaa_area_, DkImageType_2D, DkImageFormat_RG8_Unorm, AREATEX_WIDTH, AREATEX_HEIGHT, 1, 1, 0,
                    "SMAA area texture") ||
       !CrearImagen(smaa_busqueda_, DkImageType_2D, DkImageFormat_R8_Unorm, SEARCHTEX_WIDTH, SEARCHTEX_HEIGHT, 1, 1, 0,
                    "SMAA search texture") ||
-      !CrearImagen(smaa_bordes_, DkImageType_2D, DkImageFormat_RG8_Unorm, ancho, alto, 1, 1, destino, "SMAA edges") ||
-      !CrearImagen(smaa_pesos_, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ancho, alto, 1, 1, destino, "SMAA weights") ||
-      !CrearImagen(smaa_salida_, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ancho, alto, 1, 1, destino, "SMAA output") ||
-      !CrearImagen(smaa_profundidad_, DkImageType_2D, DkImageFormat_Z24S8, ancho, alto, 1, 1, destino, "SMAA mask")) {
+      !CrearImagen(smaa_bordes_, DkImageType_2D, DkImageFormat_RG8_Unorm, ancho, alto, 1, 1, destino_color, "SMAA edges") ||
+      !CrearImagen(smaa_pesos_, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ancho, alto, 1, 1, destino_color, "SMAA weights") ||
+      !CrearImagen(smaa_salida_, DkImageType_2D, DkImageFormat_RGBA8_Unorm, ancho, alto, 1, 1, destino_color, "SMAA output") ||
+      !CrearImagen(smaa_profundidad_, DkImageType_2D, DkImageFormat_Z16, ancho, alto, 1, 1, destino_z, "SMAA mask")) {
     return false;
   }
   smaa_ancho_ = ancho;
@@ -206,11 +382,30 @@ bool RenderDk::CrearImagenesSmaa(uint32_t ancho, uint32_t alto) {
   return true;
 }
 
-// Smooths `origen` (ancho x alto) into smaa_salida_ and returns it in `resultado`; false leaves it untouched.
-bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado) {
+// Smooths `origen` (ancho x alto) into smaa_salida_ (returning it in `resultado`), or directly into `destino_directo`
+// (ancho_salida x alto_salida, setting `resultado = nullptr`, applying DR upscale + optional sharpen + gamma ramp
+// inline) to fuse away the extra output pass at both 1.0x and dynamic resolution.
+bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
+                           DkImage* destino_directo, uint32_t ancho_salida, uint32_t alto_salida, bool con_rampa,
+                           float nitidez) {
   if (!CrearShadersSmaa()) {
     return false;
   }
+  if (!ancho_salida || !alto_salida) {
+    ancho_salida = ancho;
+    alto_salida = alto;
+  }
+  const bool fusion_dr = destino_directo != nullptr && (ancho != ancho_salida || alto != alto_salida);
+  const bool con_nitidez = fusion_dr && nitidez > 0.0f;
+  const uint32_t dr_idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u);
+  if (fusion_dr) {
+    if (!CrearShadersSmaaDr(con_rampa, con_nitidez)) {
+      destino_directo = nullptr;
+    }
+  } else if (destino_directo && con_rampa && !CrearShadersSmaaRampa()) {
+    destino_directo = nullptr;
+  }
+  const bool usar_fusion_dr = destino_directo != nullptr && fusion_dr;
   if (smaa_salida_.viva && (ancho != smaa_ancho_ || alto != smaa_alto_)) {
     // Dynamic resolution: the frame's size changed. The images go (freed when the GPU is done with them) and are made
     // again at the new size.
@@ -257,7 +452,10 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
   if (!ubo) {
     return false;
   }
-  const float metricas[4] = {1.0f / float(ancho), 1.0f / float(alto), float(ancho), float(alto)};
+  const float metricas[8] = {
+      1.0f / float(ancho),        1.0f / float(alto),        float(ancho), float(alto),
+      1.0f / float(ancho_salida), 1.0f / float(alto_salida), nitidez,      0.0f,
+  };
   std::memcpy(ubo.cpu, metricas, sizeof(metricas));
 
   const uint32_t v_origen = VistaDe(origen, 0x688, 0x688);
@@ -265,13 +463,16 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
   const uint32_t v_busqueda = VistaDe(smaa_busqueda_, 0x688, 0x688);
   const uint32_t v_bordes = VistaDe(smaa_bordes_, 0x688, 0x688);
   const uint32_t v_pesos = VistaDe(smaa_pesos_, 0x688, 0x688);
+  const bool fusion_rampa = destino_directo != nullptr && con_rampa && rampa_tabla_.viva;
+  // Gamma ramp via the already-uploaded 256x1 RGBA16F texture (avoids 32-way divergent Maxwell constant-bank
+  // LDC serialization across warp lanes, which regressed SMAA when placed in a UBO).
+  const uint32_t v_rampa = fusion_rampa ? VistaDe(rampa_tabla_, 0x688, 0x688) : 0u;
 
   static const bool mascara = REXCVAR_GET(fh1_smaa_mascara);
   MarcarGpu(kGpuSmaa);
   DkCmdBuf cmd = nucleo_.comandos();
   static const DkViewportSwizzle kIdentidad = {DkSwizzle_PositiveX, DkSwizzle_PositiveY, DkSwizzle_PositiveZ,
                                                 DkSwizzle_PositiveW};
-  const DkScissor tijera = {0, 0, ancho, alto};
   DkRasterizerState rs;
   dkRasterizerStateDefaults(&rs);
   rs.cullMode = DkFace_None;
@@ -282,12 +483,18 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
   DkImageView vista_z;
   dkImageViewDefaults(&vista_z, &smaa_profundidad_.imagen);
 
-  // One pass: up to two targets written by fs_smaa_[n] from up to three textures, over the whole frame, with the mask's
-  // depth state: 0 none, 1 writes the depth (pass 1: the shader sets it), 2 tests it LESS against `z` (the viewport's
-  // near and far, so every fragment has that depth). Each waits for the one before it (and its ZCULL data).
-  auto pasar = [&](ImagenDk& destino, ImagenDk* destino2, int n, uint32_t t0, uint32_t t1, uint32_t t2, int modo_z,
+  // One pass: up to two targets written by `fs_pase` over (pase_ancho x pase_alto), with the mask's depth state:
+  // 0 none, 1 writes the depth (pass 0), 2 tests LESS against `z`.
+  // Pass 0 relies on PintarSalida's single barrier before SMAA; pass 1 waits for pass 0 (Image | Zcull); pass 2 waits
+  // for pass 1 (Image only — pass 1 does not write depth, so ZCULL stays valid!).
+  auto pasar = [&](DkImage& destino, DkImage* destino2, int n, const DkShader* fs_pase, bool usa_rampa_pase,
+                   uint32_t pase_ancho, uint32_t pase_alto, uint32_t t0, uint32_t t1, uint32_t t2, int modo_z,
                    float z) {
-    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Zcull);
+    if (n == 1) {
+      dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Zcull);
+    } else if (n == 2) {
+      dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    }
     // A profiled frame (fh1_dk_perfil_gpu_s): the pass timed whole, after the GPU has finished everything before it.
     const bool marcar = perfilando_ && perfil_marcas_.size() < kMarcasPerfil;
     const DkGpuAddr marca = perfil_gpu_ + DkGpuAddr(perfil_marcas_.size()) * 32;
@@ -296,16 +503,17 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
       dkCmdBufReportCounter(cmd, DkCounter_Timestamp, marca);
     }
     DkImageView vista, vista2;
-    dkImageViewDefaults(&vista, &destino.imagen);
+    dkImageViewDefaults(&vista, &destino);
     const DkImageView* colores[2] = {&vista, nullptr};
     uint32_t cuantos = 1;
     if (destino2) {
-      dkImageViewDefaults(&vista2, &destino2->imagen);
+      dkImageViewDefaults(&vista2, destino2);
       colores[cuantos++] = &vista2;
     }
     dkCmdBufBindRenderTargets(cmd, colores, cuantos, modo_z ? &vista_z : nullptr);
     FijarMuestras(1);
-    const DkViewport vp = {0.0f, 0.0f, float(ancho), float(alto), z, z};
+    const DkViewport vp = {0.0f, 0.0f, float(pase_ancho), float(pase_alto), z, z};
+    const DkScissor tijera = {0, 0, pase_ancho, pase_alto};
     dkCmdBufSetViewports(cmd, 0, &vp, 1);
     dkCmdBufSetViewportSwizzles(cmd, 0, &kIdentidad, 1);
     dkCmdBufSetScissors(cmd, 0, &tijera, 1);
@@ -321,12 +529,15 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
     dkCmdBufBindDepthStencilState(cmd, &ds);
     dkCmdBufBindVtxAttribState(cmd, nullptr, 0);
     dkCmdBufBindVtxBufferState(cmd, nullptr, 0);
-    const DkShader* shaders[2] = {&vs_salida_, &fs_smaa_[n]};
+    const DkShader* shaders[2] = {&vs_salida_, fs_pase};
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
     dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 0, ubo.gpu, 256);
     dkCmdBufBindTexture(cmd, DkStage_Fragment, 0, dkMakeTextureHandle(t0, 0));
     dkCmdBufBindTexture(cmd, DkStage_Fragment, 1, dkMakeTextureHandle(t1, 0));
     dkCmdBufBindTexture(cmd, DkStage_Fragment, 2, dkMakeTextureHandle(t2, 0));
+    if (usa_rampa_pase) {
+      dkCmdBufBindTexture(cmd, DkStage_Fragment, 3, dkMakeTextureHandle(v_rampa, 0));
+    }
     if (n == 1 && mascara) {
       // Pass 3 reads the weights of the pixels around the ones it shades: those pass 2 skips must be 0.
       dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0.0f, 0.0f, 0.0f, 0.0f);  // the scissor is the whole target
@@ -336,20 +547,35 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
       dkCmdBufReportCounter(cmd, DkCounter_Timestamp, marca + 16);
       MarcaPerfil m{};
       m.categoria = kGpuSmaa;
-      m.ancho = ancho;
-      m.alto = alto;
+      m.ancho = pase_ancho;
+      m.alto = pase_alto;
       m.smaa = uint32_t(n) + 1;
       perfil_marcas_.push_back(m);
       perfil_trabajo_ = trabajo_;
     }
   };
-  pasar(smaa_bordes_, mascara ? &smaa_salida_ : nullptr, 0, v_origen, v_origen, v_origen, mascara ? 1 : 0, 0.0f);
-  pasar(smaa_pesos_, nullptr, 1, v_bordes, v_area, v_busqueda, mascara ? 2 : 0, 0.75f);
-  pasar(smaa_salida_, nullptr, 2, v_origen, v_pesos, v_pesos, mascara ? 2 : 0, 0.25f);
-  dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image | DkInvalidateFlags_Zcull);
+  DkImage& salida_final = destino_directo ? *destino_directo : smaa_salida_.imagen;
+  if (usar_fusion_dr) {
+    // DR-fused path: pass 0 writes only RG8 edges + Z16 mask (no RGBA8 colour copy), pass 1 computes masked weights
+    // at DR resolution, and pass 2 blends + upscales (+ optional clamped sharpen + gamma ramp) directly into `salida`.
+    pasar(smaa_bordes_.imagen, nullptr, 0, &fs_smaa_dr_bordes_, false, ancho, alto, v_origen, v_origen, v_origen,
+          mascara ? 1 : 0, 0.0f);
+    pasar(smaa_pesos_.imagen, nullptr, 1, &fs_smaa_[1], false, ancho, alto, v_bordes, v_area, v_busqueda,
+          mascara ? 2 : 0, 0.75f);
+    pasar(salida_final, nullptr, 2, &fs_smaa_dr_mezcla_[dr_idx], fusion_rampa, ancho_salida, alto_salida, v_origen,
+          v_pesos, v_pesos, 0, 0.0f);
+  } else {
+    const DkShader* fs0 = fusion_rampa ? &fs_smaa_rampa_[0] : &fs_smaa_[0];
+    const DkShader* fs2 = fusion_rampa ? &fs_smaa_rampa_[2] : &fs_smaa_[2];
+    pasar(smaa_bordes_.imagen, mascara ? &salida_final : nullptr, 0, fs0, fusion_rampa, ancho, alto, v_origen, v_origen,
+          v_origen, mascara ? 1 : 0, 0.0f);
+    pasar(smaa_pesos_.imagen, nullptr, 1, &fs_smaa_[1], false, ancho, alto, v_bordes, v_area, v_busqueda,
+          mascara ? 2 : 0, 0.75f);
+    pasar(salida_final, nullptr, 2, fs2, fusion_rampa, ancho, alto, v_origen, v_pesos, v_pesos, mascara ? 2 : 0, 0.25f);
+  }
   OlvidarEstado();
   MarcarGpu(kGpuOtros);  // the output pass
-  resultado = &smaa_salida_;
+  resultado = destino_directo ? nullptr : &smaa_salida_;
   return true;
 }
 

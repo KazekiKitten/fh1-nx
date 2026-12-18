@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/logging/macros.h>
 #include <rex/perf/counter.h>
@@ -31,12 +32,12 @@ REXCVAR_DEFINE_BOOL(pinyon_shift_fh1_gpu_corpus, false, "Pinyon Shift",
                     "Sample native GPU pass and texture-request timings every 60 frames "
                     "(read by the D3D12 command processor)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
-REXCVAR_DEFINE_DOUBLE(pinyon_shift_fh1_env_map_rate, REX_PLATFORM_ANDROID ? 0.25 : 1.0,
+REXCVAR_DEFINE_DOUBLE(pinyon_shift_fh1_env_map_rate, 1.0,
                       "Pinyon Shift",
                       "Scales how often the dynamic cubemap that cars reflect is redrawn "
                       "(the render scenarios' EnvMapFrequencyScale; 1: the game's rate, 0: "
-                      "never, reflections go dark). 0.25 saves about 2.3 ms a frame on the "
-                      "Odin 2 Portal with reflections that look the same")
+                      "never, reflections go dark). 1.0 (the default) is the game's own rate; lower values redraw the "
+                      "cubemap less often for frame time and are a manual tradeoff (settings menu, PERFORMANCE page), not the default")
     .range(0.0, 1.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pinyon_shift_fh1_shadows, !REX_PLATFORM_ANDROID, "Pinyon Shift",
@@ -131,6 +132,14 @@ REXCVAR_DEFINE_DOUBLE(fh1_area_pantalla_reflejos, -1.0, "FH1",
 REXCVAR_DEFINE_DOUBLE(fh1_area_pantalla_profundidad, -1.0, "FH1",
                       "Scale of the depth pass's small-object distance (screenAreaDistances depth, 60 in Colorado; "
                       "smaller culls small objects from the shadow mask's depth sooner; negative: the game's)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+// FH1-nx (veinte59): TrackSettings depthPassRadius (+1252, 100000 m in Colorado; identical offset on Base and TU4)
+// submits far-horizon chunks into the z000 depth pre-pass even though z000 only feeds the screen-space shadow mask
+// (whose cascades end at ShadowEnds[3], +384) and motion blur. Clamping to max(cvar, ShadowEnds[3] * 1.15) keeps
+// 100% of real-time shadow range and cutscene/car depth intact while cutting hundreds of far-horizon depth draws.
+REXCVAR_DEFINE_DOUBLE(fh1_profundidad_radio_max, 220.0, "FH1",
+                      "Maximum TrackSettings depthPassRadius in metres (never clamped below 1.15x ShadowEnds[3]; "
+                      "negative: the game's 100000 m)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
 bool Fh1MascaraSombrasVista();  // FH1-nx: fh1_dk_destinos.cpp
@@ -511,28 +520,38 @@ void PinyonShiftGpuFenceWait(PPCRegister& r3) {
     return;
   }
   g_fh1_fence_wait_calls.fetch_add(1, std::memory_order_relaxed);
-  // Fences a few microseconds away are cheaper to catch spinning.
-  const auto spin_end =
-      Clock::now() + std::chrono::microseconds(REXCVAR_GET(pinyon_shift_gpu_fence_spin_us));
-  do {
+  // Fences a few microseconds away are cheaper to catch spinning. Use the hardware tick counter
+  // (cntpct_el0 on Switch) instead of steady_clock::now() (clock_gettime syscall) per iteration.
+  static const uint64_t kTickFreq = rex::chrono::Clock::QueryHostTickFrequency();
+  const uint32_t spin_us = REXCVAR_GET(pinyon_shift_gpu_fence_spin_us);
+  const uint64_t spin_ticks = (uint64_t(spin_us) * kTickFreq) / 1'000'000ull;
+  const uint64_t spin_start = rex::chrono::Clock::QueryHostTickCount();
+  for (;;) {
     if (load(fence_address) != last_seen) {
       return;
     }
-  } while (Clock::now() < spin_end);
+    if (rex::chrono::Clock::QueryHostTickCount() - spin_start >= spin_ticks) {
+      break;
+    }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(_M_X64)
+    __builtin_ia32_pause();
+#endif
+  }
   const uint32_t sequence = rex::system::GpuWriteSequence();
   if (load(fence_address) != last_seen) {
     return;
   }
-  const auto wait_start = Clock::now();
+  const uint64_t wait_start = rex::chrono::Clock::QueryHostTickCount();
   rex::system::WaitForGpuWrite(sequence, std::chrono::milliseconds(1));
+  const uint64_t wait_ticks = rex::chrono::Clock::QueryHostTickCount() - wait_start;
+  const uint64_t wait_ns =
+      uint64_t((__uint128_t(wait_ticks) * 1'000'000'000ull) / (kTickFreq ? kTickFreq : 1ull));
   g_fh1_fence_wait_blocks.fetch_add(1, std::memory_order_relaxed);
-  g_fh1_fence_wait_ns.fetch_add(
-      uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - wait_start).count()),
-      std::memory_order_relaxed);
+  g_fh1_fence_wait_ns.fetch_add(wait_ns, std::memory_order_relaxed);
   PERF_counter_inc(kTitleGpuFenceWaitCount);
-  PERF_counter_add(kTitleGpuFenceWaitNs, std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                             Clock::now() - wait_start)
-                                             .count());
+  PERF_counter_add(kTitleGpuFenceWaitNs, int64_t(wait_ns));
 }
 
 // After the title loads a DynamicRenderSettings control from a render
@@ -569,13 +588,20 @@ void PinyonShiftRenderSettingLoaded(PPCRegister& r26, PPCRegister& r30) {
   if (shadows_skipped) SetShadowsSkipped(memory, scenario, true);
 }
 
-// FH1-nx (fh1_hierba_distancia): the track settings' loader (sub_82D505C0, r3 the settings, through their vtable)
-// stores GrassFadeStartDistance at +728 and GrassFadeEndDistance at +732 (pinyon_shift_recomp.187.cpp). Wrapped here
-// instead of hooked, so the generated code (and its PGO profile) stays as it is. Scaled once, after the loader.
-extern "C" REX_FUNC(__imp__sub_82D505C0);
-extern "C" REX_FUNC(sub_82D505C0) {
+// FH1-nx (fh1_hierba_distancia): the track settings' loader (Base sub_82D505C0 / TU4 sub_82E128B8, r3 the settings,
+// through their vtable) stores GrassFadeStartDistance at +728 and GrassFadeEndDistance at +732. Wrapped here instead
+// of hooked, so the generated code (and its PGO profile) stays as it is. Scaled once, after the loader.
+#if defined(PINYON_SHIFT_TITLE_UPDATE_V4) && PINYON_SHIFT_TITLE_UPDATE_V4
+#define FH1_TRACK_SETTINGS_LOAD sub_82E128B8
+#define FH1_IMP_TRACK_SETTINGS_LOAD __imp__sub_82E128B8
+#else
+#define FH1_TRACK_SETTINGS_LOAD sub_82D505C0
+#define FH1_IMP_TRACK_SETTINGS_LOAD __imp__sub_82D505C0
+#endif
+extern "C" REX_FUNC(FH1_IMP_TRACK_SETTINGS_LOAD);
+extern "C" REX_FUNC(FH1_TRACK_SETTINGS_LOAD) {
   const uint32_t ajustes = ctx.r3.u32;
-  __imp__sub_82D505C0(ctx, base);
+  FH1_IMP_TRACK_SETTINGS_LOAD(ctx, base);
   uint8_t* a = rex::system::kernel_state()->memory()->TranslateVirtual<uint8_t*>(ajustes);
   const auto escalar_area = [&](uint32_t desplazamiento, double escala, const char* nombre) {
     const float valor = LoadFloat(a + desplazamiento);
@@ -588,6 +614,21 @@ extern "C" REX_FUNC(sub_82D505C0) {
   escalar_area(1264, REXCVAR_GET(fh1_area_pantalla_reflejos), "cubeMap");
   escalar_area(1268, REXCVAR_GET(fh1_area_pantalla_reflejos), "mirror");
   escalar_area(1272, REXCVAR_GET(fh1_area_pantalla_profundidad), "depth");
+  const double radio_prof_max = REXCVAR_GET(fh1_profundidad_radio_max);
+  if (radio_prof_max > 0.0) {
+    const float radio_actual = LoadFloat(a + 1252);
+    float fin_sombra = 0.0f;
+    for (uint32_t off = 372; off <= 384; off += 4) {
+      const float se = LoadFloat(a + off);
+      if (se > fin_sombra && se < 500.0f) fin_sombra = se;
+    }
+    const float limite = std::max(float(radio_prof_max), fin_sombra > 10.0f ? fin_sombra * 1.15f : 0.0f);
+    if (radio_actual > limite && radio_actual <= 1000000.0f) {
+      StoreFloat(a + 1252, limite);
+      REXLOG_INFO("[recortes] track settings {:08X}: depthPassRadius {} -> {} m (shadowEnd {} m)", ajustes,
+                  radio_actual, limite, fin_sombra);
+    }
+  }
   if (REXCVAR_GET(fh1_hierba_distancia) < 0) return;
   const float inicio = LoadFloat(a + 728), fin = LoadFloat(a + 732);
   if (!(inicio > 0 && fin >= inicio && fin < 100000)) return;  // not grass distances

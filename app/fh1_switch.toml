@@ -23,6 +23,13 @@
 # console's default 307.2 MHz. Docked mode is never touched.
 #fh1_switch_gpu_mhz = 460
 
+# Native Forza Horizon-styled FPS overlay (PERFORMANCE page, live): single draw in the presenter, touch-draggable.
+#   "off" (default), "on" (compact FPS), "detailed" (FPS, frame time, 1% low, draws, GPU/CPU ms, DR resolution, server ping when online)
+#fh1_fps_overlay = "off"
+# Saved overlay position in 1280x720 title coordinates (-1 = auto top-right; updated automatically when dragged).
+#fh1_fps_overlay_x = -1.0
+#fh1_fps_overlay_y = -1.0
+
 # ---- Image quality -----------------------------------------------------------------------------------------------
 
 # Anti-aliasing. The Xbox 360 draws the game with 4x MSAA. Here:
@@ -32,6 +39,21 @@
 #   live from the menu (applied at the next frame, one hitch), costs GPU time and 45-75 MB. Use one of the two (the settings menu's ANTI-ALIASING row does).
 #fh1_antialiasing = "smaa"   # with fh1_msaa = 2 or 4 leave this "off"
 #fh1_msaa = 0
+
+# Motion blur (PERFORMANCE page, live): true (default) keeps the game's post-process motion blur at native 720p;
+# false disables it (saves ~1.65 ms GPU at native 720p).
+#fh1_motion_blur = true
+
+# Dynamic resolution upscaling (PERFORMANCE page, live):
+#   "sharpen" (default), "bilinear", "fsr_lite" (FSR 1 EASU only), "fsr_full" (FSR 1 EASU + RCAS sharpening), "nearest"
+#fh1_upscale = "sharpen"
+#fh1_fsr_sharpness = 0.25
+
+# LSFG 2x frame generation (PERFORMANCE page, live; requires Lossless.dll shader cache in sdmc:/config/lsfg/Cache/Deko3D):
+#   "off" (default), "30x2" (30->60), "25x2" (25->50), "20x2" (20->40)
+#fh1_lsfg = "off"
+#fh1_lsfg_quality = "performance"   # "performance" (default) or "quality"
+#fh1_lsfg_folder = "sdmc:/config/lsfg"
 
 # ---- Frame pipeline (veinte22, 2026-11-18) ------------------------------------------------------------------------
 # fh1_dk_envio_parcial = N: the GPU gets what is recorded every N draws instead of all of it at the frame's end, so it
@@ -112,11 +134,11 @@
 # about two thirds of FMOD's mixing work and loses what is above 16 kHz; 24000 is about half and loses what is above
 # 12 kHz (the native audio output only plays 24000 and 48000: at 32000 the game's own XAudio2 converts the rate); 48000
 # is the game's own.
-#fh1_audio_mezcla_hz = 32000
+#fh1_audio_mezcla_hz = 48000
 
-# Reflection rate (PERFORMANCE page, live): how often the cube map the cars reflect is redrawn. 1.0 is the game's own
-# rate, 0.25 (default) looks the same for about 2 ms a frame.
-#pinyon_shift_fh1_env_map_rate = 0.25
+# Reflection rate (PERFORMANCE page, live): how often the cube map the cars reflect is redrawn. 1.0 (default) is
+# the game's own rate; lower values redraw it less often for frame time (a manual tradeoff, not the default).
+#pinyon_shift_fh1_env_map_rate = 1.0
 
 # Cheats (CHEATS page): Pinyon Shift's trainer. true plays a separate modded profile (a copy of yours, made on the
 # first start), so your own save is never touched; after a restart a TRAINER row appears in the settings menu
@@ -133,3 +155,29 @@
 # tireDeformation): skipping 6E099F7CC5089164 removes them (its wheels are then not drawn while blurred). On in the
 # the default; "" skips nothing (the lines come back).
 #fh1_dk_saltar_vs = "6E099F7CC5089164"
+
+# ---- Online (Forza Live — configurable in Settings > ONLINE with Server Browser & Switch keyboard) ---------------
+# Server address host[:port]. Defaults to the public Forza Live server so Multiplayer & Xbox LIVE Gold features
+# work out of the box. Set to "" (or choose OFFLINE in Settings > ONLINE > SERVERS) for pure offline mode.
+# Public server: "forza-reimagined.playit.plus:56677"   Own server: "192.168.1.50:21200"
+#live_server = "forza-reimagined.playit.plus:56677"
+# Sign in to Xbox LIVE / Forza Live automatically when live_server is set.
+#live_signin = true
+# Comma-separated custom server addresses saved by Settings > ONLINE > SERVERS.
+#live_saved_servers = ""
+# Optional private room name on the server (empty = public room).
+#live_room = ""
+# Online gamertag (1-15 ASCII letters, digits, or spaces). Also persisted in live_identity.txt.
+#gamertag = ""
+# Enable Photo Mode inside online free roam and lobbies (one-frame shutter, Big Shot disabled online).
+#forza_online_photo = true
+
+# ---- DLC & Title Update 4 (configurable in Settings > DLC) -------------------------------------------------------
+# Place extracted DLC (from the web installer) or raw Xbox 360 STFS DLC packages in /switch/fh1-nx/dlc/.
+# Comma-separated DLC package IDs to hide from the game (managed automatically by Settings > DLC).
+#fh1_hidden_dlc = ""
+# Treasure Map add-on: reveals discount signs and rumoured barn finds in free roam (live).
+#pinyon_shift_dlc_treasure_map = true
+# Optional custom paths for DLC and Title Update 4 (default: dlc/ and title-update-v4/ next to the NRO).
+#fh1_dlc_root = ""
+#fh1_update_root = ""

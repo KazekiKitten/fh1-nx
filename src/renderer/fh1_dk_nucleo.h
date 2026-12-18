@@ -246,9 +246,12 @@ class Nucleo {
   // The command memory one command buffer has used in one slot.
   struct MemoriaRanura {
     uint32_t usados = 0;
+    uint32_t publicados = 0;       // flushed prefix of `usados` (fh1_dk_comandos_con_cache)
+    uint32_t ultimo_inicio = 0;    // start offset of the active slice piece (re-flushed on partial submits)
     // Blocks created when the slice ran out, kept for the next time this slot runs out (after its fence).
     std::vector<std::pair<DkMemBlock, uint32_t>> desborde;
     size_t desborde_usado = 0;
+    size_t desborde_publicado = 0;
   };
   struct Ranura {
     DkFence valla{};
@@ -261,6 +264,7 @@ class Nucleo {
   struct Trozo {
     DkMemBlock bloque = nullptr;
     uint32_t bytes = 0;
+    uint32_t max_libre = 0;  // upper bound on the largest free run in `libres` (O(1) skip in ReservarImagen)
     std::vector<std::pair<uint32_t, uint32_t>> libres;  // offset, bytes; sorted by offset
     uint32_t vacio = 0;  // consecutive works it has been entirely free (SoltarTrozosVacios); bloque null: released
   };
@@ -291,7 +295,9 @@ class Nucleo {
   std::vector<DkMemBlock> bloques_lectura_;
   uint8_t* subida_cpu_ = nullptr;
   bool subida_con_cache_ = false;
+  bool comandos_con_cache_ = false;
   void PublicarSubida();
+  void PublicarComandos(bool incluir_previos);
   DkGpuAddr subida_gpu_ = 0;
   uint8_t* consultas_cpu_ = nullptr;
   DkGpuAddr consultas_gpu_ = 0;
@@ -332,16 +338,19 @@ class Presentacion {
   int Adquirir();
   void Presentar(int imagen);
   DkImage& Imagen(int i) { return imagenes_[i]; }
+  DkSwapchain cadena() const { return cadena_; }
   uint32_t ancho() const { return ancho_; }
   uint32_t alto() const { return alto_; }
+  uint32_t intervalo() const { return intervalo_; }
   bool creada() const { return cadena_ != nullptr; }
 
  private:
   Dispositivo* disp_ = nullptr;
+  NWindow* ventana_ = nullptr;
   DkSwapchain cadena_ = nullptr;
   DkMemBlock memoria_ = nullptr;
   DkImage imagenes_[kImagenes];
-  uint32_t ancho_ = 0, alto_ = 0;
+  uint32_t ancho_ = 0, alto_ = 0, intervalo_ = 0;
 };
 
 // 1920x1080 docked, 1280x720 handheld (appletGetOperationMode). The game recreates the swapchain when it changes.

@@ -107,6 +107,10 @@ void RecordSummary();
 // FNV-1a 64 over guest code bytes, as stored in Replacement.
 uint64_t HashGuestCode(const uint8_t* code, uint32_t size);
 
+// Wakes the render thread immediately if it is parked in title_waits SleepIdle
+// waiting for a new simulation step (zero-lock fast path when not parked).
+void WakeRenderIdle();
+
 }  // namespace pinyon_shift::guest_native
 
 #if defined(PINYON_SHIFT_TITLE_UPDATE_V4) && PINYON_SHIFT_TITLE_UPDATE_V4

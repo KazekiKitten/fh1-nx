@@ -151,6 +151,8 @@ struct Stats {
 };
 Stats g_stats;
 uint32_t g_frames = 0;
+std::atomic<int32_t> g_d3d_draw_mode{0};
+std::atomic<int32_t> g_d3d_draw_scope{0};
 
 void AddLoad(LoadKind kind, uint32_t a, uint32_t b, uint32_t c) {
   Pending& pending = t_pending;
@@ -181,40 +183,47 @@ class Writer {
   void Run(uint32_t first, uint32_t count, uint32_t shadow) {
     if (!count) return;
     if (uint32_t* payload = Entry(d3d_draw::kEntryRegisters, first, count, count)) {
-      std::memcpy(payload, Guest<uint32_t>(shadow), count * sizeof(uint32_t));
+      std::memcpy(payload, mem_->TranslateVirtual<uint32_t*>(shadow), count * sizeof(uint32_t));
     }
   }
   // The registers of a group whose bits are set, in runs.
   void Group(const RegisterGroup& group, uint64_t mask, uint32_t device) {
+    uint64_t m = mask << (63u - group.top_bit);
+    if (group.count < 64u) {
+      m &= ~uint64_t(0) << (64u - group.count);
+    }
     uint32_t i = 0;
-    while (i < group.count) {
-      if (!((mask >> (group.top_bit - i)) & 1)) {
-        ++i;
-        continue;
-      }
-      uint32_t end = i + 1;
-      while (end < group.count && ((mask >> (group.top_bit - end)) & 1)) ++end;
-      Run(group.first + i, end - i, device + group.shadow + i * 4);
-      i = end;
+    while (m) {
+      const uint32_t lz = static_cast<uint32_t>(__builtin_clzll(m));
+      i += lz;
+      m <<= lz;
+      const uint64_t inv = ~m;
+      const uint32_t run =
+          (inv == 0) ? (group.count - i) : static_cast<uint32_t>(__builtin_clzll(inv));
+      Run(group.first + i, run, device + group.shadow + i * 4u);
+      i += run;
+      m = (run >= 64u) ? 0ull : (m << run);
     }
   }
   // 64 bits, each `per_bit` registers (shadow stride `per_bit` words).
   void Blocks(uint64_t mask, uint32_t first, uint32_t per_bit, uint32_t shadow) {
     uint32_t i = 0;
-    while (i < 64) {
-      if (!((mask >> (63 - i)) & 1)) {
-        ++i;
-        continue;
-      }
-      uint32_t end = i + 1;
-      while (end < 64 && ((mask >> (63 - end)) & 1)) ++end;
-      Run(first + i * per_bit, (end - i) * per_bit, shadow + i * per_bit * 4);
-      i = end;
+    while (mask) {
+      const uint32_t lz = static_cast<uint32_t>(__builtin_clzll(mask));
+      i += lz;
+      mask <<= lz;
+      const uint64_t inv = ~mask;
+      const uint32_t run =
+          (inv == 0) ? (64u - i) : static_cast<uint32_t>(__builtin_clzll(inv));
+      Run(first + i * per_bit, run * per_bit, shadow + i * per_bit * 4u);
+      i += run;
+      mask = (run >= 64u) ? 0ull : (mask << run);
     }
   }
 
  private:
   d3d_draw::Description& d_;
+  rex::memory::Memory* mem_ = Memory();
   bool overflow_ = false;
 };
 
@@ -225,8 +234,8 @@ class Writer {
 void DescribeFlush(const Pending& pending, uint32_t device, Writer& writer, bool fetch_flush) {
   const uint64_t* masks = pending.masks;
   // Float constants, 4 float4 a bit.
-  writer.Blocks(masks[0], 0x4000, 16, device + kVsConstantShadow);
-  writer.Blocks(masks[1], 0x4400, 16, device + kPsConstantShadow);
+  if (masks[0]) writer.Blocks(masks[0], 0x4000, 16, device + kVsConstantShadow);
+  if (masks[1]) writer.Blocks(masks[1], 0x4400, 16, device + kPsConstantShadow);
   // The shader bind's loads, in order: literal constants and microcode.
   for (uint32_t i = 0; i < pending.load_count; ++i) {
     const Load& load = pending.loads[i];
@@ -256,29 +265,37 @@ void DescribeFlush(const Pending& pending, uint32_t device, Writer& writer, bool
       } break;
     }
   }
-  for (const RegisterGroup& group : kStateGroups) writer.Group(group, masks[2], device);
-  // Fetch constants, 6 registers a bit (low 32 bits).
-  writer.Blocks(masks[3] << 32, 0x4800, 6, device + kFetchShadow);
-  if (fetch_flush && uint32_t(masks[3])) {
-    // 0x82415D50 ends with 0x5000-0x5002 = 0, 0x25000, 0 (verified in the
-    // decoder, DL-2.1 verify).
-    if (uint32_t* payload = writer.Entry(d3d_draw::kEntryRegisters, 0x5000, 3, 3)) {
-      payload[0] = 0;
-      payload[1] = rex::byte_swap(uint32_t(0x00025000));
-      payload[2] = 0;
-    }
+  if (masks[2]) {
+    for (const RegisterGroup& group : kStateGroups) writer.Group(group, masks[2], device);
   }
-  writer.Group(kFetchGroup2280, masks[3], device);
-  writer.Group(kMiscGroup2380, masks[4], device);
-  // Clip planes, 4 registers a bit (mask bits 54-49).
-  for (uint32_t plane = 0; plane < 6; ++plane) {
-    if ((masks[4] >> (54 - plane)) & 1) {
-      writer.Run(0x2388 + plane * 4, 4, device + kClipPlaneShadow + plane * 16);
+  if (masks[3]) {
+    // Fetch constants, 6 registers a bit (low 32 bits).
+    writer.Blocks(masks[3] << 32, 0x4800, 6, device + kFetchShadow);
+    if (fetch_flush && uint32_t(masks[3])) {
+      // 0x82415D50 ends with 0x5000-0x5002 = 0, 0x25000, 0 (verified in the
+      // decoder, DL-2.1 verify).
+      if (uint32_t* payload = writer.Entry(d3d_draw::kEntryRegisters, 0x5000, 3, 3)) {
+        payload[0] = 0;
+        payload[1] = rex::byte_swap(uint32_t(0x00025000));
+        payload[2] = 0;
+      }
     }
+    writer.Group(kFetchGroup2280, masks[3], device);
   }
-  // Bool and loop constants, together (bit 56).
-  if ((masks[4] >> 56) & 1) writer.Run(0x4900, 40, device + kBoolLoopShadow);
-  writer.Group(kMiscGroup2300, masks[4], device);
+  if (masks[4]) {
+    writer.Group(kMiscGroup2380, masks[4], device);
+    // Clip planes, 4 registers a bit (mask bits 54-49).
+    if (masks[4] & (uint64_t(0x3F) << 49)) [[unlikely]] {
+      for (uint32_t plane = 0; plane < 6; ++plane) {
+        if ((masks[4] >> (54 - plane)) & 1) {
+          writer.Run(0x2388 + plane * 4, 4, device + kClipPlaneShadow + plane * 16);
+        }
+      }
+    }
+    // Bool and loop constants, together (bit 56).
+    if ((masks[4] >> 56) & 1) writer.Run(0x4900, 40, device + kBoolLoopShadow);
+    writer.Group(kMiscGroup2300, masks[4], device);
+  }
   // VGT_INDX_OFFSET, written by the call itself.
   if (uint32_t* payload = writer.Entry(d3d_draw::kEntryRegisters, 0x2102, 1, 1)) {
     payload[0] = rex::byte_swap(pending.base_vertex);
@@ -313,7 +330,7 @@ void Describe(Pending& pending, d3d_draw::Description& description) {
   const uint32_t device = pending.device;
   description.flags = 0;
   description.word_count = 0;
-  const uint32_t scope = uint32_t(REXCVAR_GET(pinyon_shift_d3d_draw_scope));
+  const uint32_t scope = uint32_t(g_d3d_draw_scope.load(std::memory_order_relaxed));
   if (scope == 0 && ((Load32(device + kColorInfoShadow) >> 16) & 0xF) != 10) {
     description.flags = d3d_draw::kFlagDeclined;
     return;
@@ -375,8 +392,7 @@ bool SliceCall(uint32_t entry, uint32_t mode, uint32_t device, uint32_t prim,
   // Recorded calls stay: a command buffer's fixups point into its packets.
   if (record_flags & 0x80) return decline(kSliceRecording);
   if (record_flags & 0x01) return decline(kSliceQuery);
-  Pending& pending = t_pending;
-  pending.active = false;
+  Pending pending{};
   pending.masks[0] = Load64(device + kMaskVsConstants);
   pending.masks[1] = Load64(device + kMaskPsConstants);
   pending.masks[2] = Load64(device + kMaskState);
@@ -410,7 +426,8 @@ bool SliceCall(uint32_t entry, uint32_t mode, uint32_t device, uint32_t prim,
   pending.load_count = 0;
   pending.overflow = false;
   Writer writer(description);
-  DescribeFlush(pending, device, writer, true);
+  // Only emit trailing 0x5000..0x5002 fetch flush registers in verify mode; Deko3D skips them as dead.
+  DescribeFlush(pending, device, writer, mode != d3d_draw::kSliceOn);
   if (entry == 0) {
     DescribeIndexedDraw(pending, device, description);
   } else {
@@ -467,6 +484,8 @@ void SliceLog() {
 void D3dDrawFrame() {
   // DL-2.1: the slice mode for the next frame (the decoder reads it at its
   // swaps), and the frame that arena descriptions are tagged with.
+  g_d3d_draw_mode.store(REXCVAR_GET(pinyon_shift_d3d_draw), std::memory_order_relaxed);
+  g_d3d_draw_scope.store(REXCVAR_GET(pinyon_shift_d3d_draw_scope), std::memory_order_relaxed);
   d3d_draw::SetSliceMode(uint32_t(REXCVAR_GET(pinyon_shift_d3d_slice)));
   d3d_draw::GuestFrame();
   if (++g_frames < 600) return;
@@ -524,13 +543,15 @@ bool PinyonShiftD3dCensusDraw0(PPCRegister& r1, PPCRegister& r3, PPCRegister& r4
                                PPCRegister& r5, PPCRegister& r6, PPCRegister& r7, uint64_t& lr) {
   pinyon_shift::native_renderer::D3dCensusDrawEntry(0, r1.u32, r3.u32, uint32_t(lr));
   if (const uint32_t slice = rex::system::d3d_draw::GetSliceMode()) {
-    d3d_draw_impl::t_pending.active = false;
+    if (d3d_draw_impl::g_d3d_draw_mode.load(std::memory_order_relaxed) != 0) {
+      d3d_draw_impl::t_pending.active = false;
+    }
     if (d3d_draw_impl::SliceCall(0, slice, r3.u32, r4.u32, r5.u32, r6.u32, r7.u32)) return true;
     // Verify, or a call the slice declined: as without the slice. A verified
     // call has a slice marker; DL-1.2 does not describe it as well.
     if (slice == rex::system::d3d_draw::kSliceVerify) return false;
   }
-  const int32_t mode = REXCVAR_GET(pinyon_shift_d3d_draw);
+  const int32_t mode = d3d_draw_impl::g_d3d_draw_mode.load(std::memory_order_relaxed);
   if (!mode) return false;
   using namespace d3d_draw_impl;
   auto& stats = d3d_draw_impl::g_stats;
@@ -548,8 +569,8 @@ bool PinyonShiftD3dCensusDraw0(PPCRegister& r1, PPCRegister& r3, PPCRegister& r4
   // with scope 1 saw VGT_INDX_OFFSET changed once a frame), which a
   // description taken at recording cannot follow: outside the HUD scope,
   // whose recorded draws verify clean, recorded calls are only verified.
-  const bool recorded_unsafe = reasons[0] && mode == 2 &&
-                               REXCVAR_GET(pinyon_shift_d3d_draw_scope) != 0;
+  const int32_t scope_val = g_d3d_draw_scope.load(std::memory_order_relaxed);
+  const bool recorded_unsafe = reasons[0] && mode == 2 && scope_val != 0;
   if (reasons[1] || reasons[2] || reasons[3] || recorded_unsafe) {
     for (uint32_t i = 0; i < 4; ++i) {
       if (!reasons[i]) continue;
@@ -560,7 +581,7 @@ bool PinyonShiftD3dCensusDraw0(PPCRegister& r1, PPCRegister& r3, PPCRegister& r4
   }
   // The HUD scope by the target at entry (the exit check stays: the bind can
   // change it): no marker, so no description slot, for other draws.
-  if (REXCVAR_GET(pinyon_shift_d3d_draw_scope) == 0 && !hud) {
+  if (scope_val == 0 && !hud) {
     stats.not_hud.fetch_add(1, std::memory_order_relaxed);
     return false;
   }

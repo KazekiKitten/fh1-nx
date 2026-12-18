@@ -73,14 +73,19 @@ inline double NuevaEspera(double espera_s, double desde_subida_s) {
 }
 
 // The GPU time a frame may take. The GPU is also idle between works (the recorder, the game's fences): a frame lasts its busy
-// time plus that gap. When frames miss the 30 fps mark (frame time over 34.5 ms) the budget is the 33 ms of a frame less the
-// gap (veinte31 log: busy 31.7 ms + 5.8 ms idle = 37.7 ms against a budget of 32); otherwise the configured one (a frame the
-// limiter holds at 33.3 ms has a big gap that costs nothing). Never under 18 ms.
+// time plus that gap. When frames miss the 30 fps mark (frame time over 34.5 ms) the budget ramps smoothly from the configured
+// budget down to 33 ms less the gap across [34.5, 37.0] ms (veinte31 log: busy 31.7 ms + 5.8 ms idle = 37.7 ms against a budget
+// of 32; ramping avoids the hard 10 ms cliff at 34.5 ms that caused 2-second DR oscillation in veinte44). Never under 18 ms.
 inline double PresupuestoEfectivo(double presupuesto_ms, double cuadro_ms, double hueco_ms) {
   if (cuadro_ms <= 34.5) {
     return presupuesto_ms;
   }
-  return std::max(18.0, std::min(presupuesto_ms, 33.0 - std::min(hueco_ms, 15.0)));
+  const double objetivo = std::max(18.0, std::min(presupuesto_ms, 33.0 - std::min(hueco_ms, 15.0)));
+  if (cuadro_ms >= 37.0) {
+    return objetivo;
+  }
+  const double t = (cuadro_ms - 34.5) / 2.5;
+  return presupuesto_ms + (objetivo - presupuesto_ms) * t;
 }
 
 struct Entrada {
@@ -111,7 +116,10 @@ inline Resultado Decidir(const Entrada& entrada) {
   Entrada e = entrada;
   e.presupuesto_ms = PresupuestoEfectivo(entrada.presupuesto_ms, entrada.cuadro_ms, entrada.hueco_ms);
   Resultado r;
-  const bool cpu_limita = e.cuadro_ms - e.gpu_ms > 8.0 && e.gpu_ms * 2.0 <= e.cuadro_ms;
+  // CPU-bound frames (either GPU <= 50% of frame with > 8 ms gap, or GPU already within the configured
+  // budget while CPU leaves >= 12 ms idle gap) gain nothing from lowering resolution: stay crisp.
+  const bool cpu_limita = (e.cuadro_ms - e.gpu_ms > 8.0 && e.gpu_ms * 2.0 <= e.cuadro_ms) ||
+                          (e.cuadro_ms - e.gpu_ms >= 12.0 && e.gpu_ms <= entrada.presupuesto_ms);
   if (e.gpu_ms > e.presupuesto_ms && !cpu_limita && e.paso + 1 < e.pasos && e.desde_cambio_s >= 2.0) {
     uint32_t objetivo = e.pasos - 1;
     for (uint32_t p = e.paso + 1; p < e.pasos; ++p) {
@@ -124,7 +132,12 @@ inline Resultado Decidir(const Entrada& entrada) {
     return r;
   }
   if (e.paso > 0) {
-    if (Prevision(e.gpu_ms, e.escalas[e.paso], e.escalas[e.paso - 1]) <= e.presupuesto_ms - 1.5) {
+    const double prev_subida = Prevision(e.gpu_ms, e.escalas[e.paso], e.escalas[e.paso - 1]);
+    // Do not step up if adding the smoothed GPU idle gap would immediately exceed the 33 ms frame
+    // budget and trigger a step back down 2 seconds later (veinte45 0.85 <-> 0.875 oscillation).
+    const bool cabe_con_hueco =
+        e.hueco_ms <= 0.0 || (e.cuadro_ms <= 34.0 && prev_subida + std::min(e.hueco_ms, 15.0) <= 33.0);
+    if (prev_subida <= e.presupuesto_ms - 1.5 && cabe_con_hueco) {
       if (e.encaja_s < 0.0) {
         r.encaja = Resultado::Encaja::Empieza;
       } else if (e.encaja_s >= e.subir_s && e.desde_cambio_s >= e.espera_subir_s) {

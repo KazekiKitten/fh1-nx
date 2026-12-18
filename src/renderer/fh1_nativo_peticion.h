@@ -71,7 +71,18 @@ struct PeticionDibujo {
    * up too often only causes extra work, never a wrong draw.
    */
   uint64_t generacion_fetch = 0;             // changes when 0x4800-0x48BF are written (fetch constants)
+  // One bit per texture fetch slot 0..31 (0x4800 + slot*6 .. +5) written since the renderer last looked,
+  // set by the producer and cleared by the renderer. nullptr: fall back to generacion_fetch.
+  uint32_t* fetch_sucias_mask = nullptr;
+  // Bitmask of fixed-function state register groups (kEstadoSucio* in fh1_dk_estado_sucio.h) written since
+  // the renderer last looked, set by the producer and cleared by the renderer. nullptr: treat all groups dirty.
+  uint32_t* estado_sucio_mask = nullptr;
   uint64_t generacion_encuadre = 0;          // viewport, tijera, recorte, modo de rasterizado
+  uint64_t generacion_bucles = 0;            // changes when 0x4908-0x4927 are written (loop constants); 0 = always read
+  uint64_t generacion_booleanos = 0;         // changes when 0x4900-0x4907 are written (bool constants); 0 = always read
+  // Optional O(1) per-ShaderDk cached EntradaVerticesDk* (immutable for a given patched VS microcode).
+  const void** vs_entrada_cache = nullptr;
+  const void** vs_entrada_owner = nullptr;
   // kVeg* flags (fh1_nativo_ganchos.h) of the record the draw comes with; 0 = no verdict from the game
   // (fh1_d3d_vegetacion_juego).
   uint16_t vegetacion_juego = 0;

@@ -21,6 +21,7 @@
 
 extern "C" REX_FUNC(__imp__sub_8300D580);
 FH1_IEEE_STUB(sub_8300D580)
+FH1_IEEE_STUB(sub_8300C100)
 
 namespace {
 
@@ -81,9 +82,10 @@ Caso Preparar() {
   auto mascara = [&]() { return (1u << (6 + Ent(7))) - 1; };  // 63 .. 4095
   E32(g_base, s + 4, kMono);
   const bool dentro = Moneda();
+  const bool estacionario = Moneda();
   E32(g_base, s + 500, dentro ? s + 0x198 : k500);
   E32(g_base, s + 504, dentro ? s + 0xF8 : k504);
-  E32(g_base, s + 720, Ent(9));
+  E32(g_base, s + 720, estacionario ? 8 : Ent(9));
   const uint32_t m = mascara();
   E32(g_base, s + 1084, kPre);
   E32(g_base, s + 1216, m);
@@ -91,7 +93,7 @@ Caso Preparar() {
   for (uint32_t i = 0; i < 9; ++i) {
     const uint32_t d = 1 + Ent(m);
     E32(g_base, s + 1128 + 4 * i, d);
-    E32(g_base, s + 1164 + 4 * i, Ent(3) ? d : 1 + Ent(m));
+    E32(g_base, s + 1164 + 4 * i, (estacionario || Ent(3)) ? d : 1 + Ent(m));
     E32(g_base, s + 1224 + 4 * i, Ent(m + 1));
     E32(g_base, s + 1260 + 4 * i, Ent(m + 1));
   }
@@ -103,16 +105,16 @@ Caso Preparar() {
     const uint32_t d = 1 + Ent(mi);
     E32(g_base, s + 788 + o, d);
     E32(g_base, s + 852 + o, 1 + Ent(mi));
-    E32(g_base, s + 820 + o, Ent(3) ? d : 1 + Ent(mi));
+    E32(g_base, s + 820 + o, (estacionario || Ent(3)) ? d : 1 + Ent(mi));
     E32(g_base, s + 988 + o, Ent(mi + 1));
     E32(g_base, s + 1020 + o, Ent(mi + 1));
     E32(g_base, s + 1052 + o, Ent(mi + 1));
-    if (Ent(3)) E32(g_base, s + 572 + o, fh1::reverb::L32(g_base, s + 508 + o));
-    if (Ent(3)) E32(g_base, s + 212 + o, fh1::reverb::L32(g_base, s + 76 + o));
+    if (estacionario || Ent(3)) E32(g_base, s + 572 + o, fh1::reverb::L32(g_base, s + 508 + o));
+    if (estacionario || Ent(3)) E32(g_base, s + 212 + o, fh1::reverb::L32(g_base, s + 76 + o));
   }
   const uint32_t pares[5][2] = {{660, 676}, {656, 692}, {16, 32}, {636, 652}, {696, 712}};
   for (const auto& p : pares) {
-    if (Ent(3)) E32(g_base, s + p[1], fh1::reverb::L32(g_base, s + p[0]));
+    if (estacionario || Ent(3)) E32(g_base, s + p[1], fh1::reverb::L32(g_base, s + p[0]));
   }
   if (Moneda()) Ef(g_base, s + 64, Moneda() ? 0.0f : -0.0f);
   const uint32_t mt = mascara(), ma = mascara(), mb = mascara();
@@ -167,6 +169,10 @@ int main(int argc, char** argv) {
   void* p = mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) return 1;
   g_base = static_cast<uint8_t*>(p);
+  // Populate the three .rdata VMX constants read by sub_8300C100 (folded by REX_RO_V128 on Switch).
+  Ef(g_base, 0x82001120, 1.0f); Ef(g_base, 0x82001124, 1.0f); Ef(g_base, 0x82001128, 1.0f); Ef(g_base, 0x8200112C, 1.0f);
+  Ef(g_base, 0x82001140, 1.0f); Ef(g_base, 0x82001144, 1.0f); Ef(g_base, 0x82001148, 0.0f); Ef(g_base, 0x8200114C, 0.0f);
+  Ef(g_base, 0x82000FF0, 0.0f); Ef(g_base, 0x82000FF4, 0.0f); Ef(g_base, 0x82000FF8, 1.0f); Ef(g_base, 0x82000FFC, 1.0f);
   const std::vector<Region> regiones = Regiones();
   auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   int fallos = 0;

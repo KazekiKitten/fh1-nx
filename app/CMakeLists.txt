@@ -19,11 +19,20 @@ endif()
 # devkitA64 GCC 16.1's early register allocation breaks the two-register table lookups of the NEON vperm helper (found
 # in peggle2-nx, kept off in renut-nx). fh1nx-ffmpeg2 has 24 lookups indexed by their own table in 4 translated functions
 # (sub_881ED974, sub_881EE1D0, sub_891F4634, sub_891F4E90). Before the SDK, so its libraries and the LTO link get it.
-add_compile_options(-mearly-ra=none)
-add_link_options(-mearly-ra=none)
+add_compile_options(-mearly-ra=none -mno-outline-atomics)
+add_link_options(-mearly-ra=none -mno-outline-atomics)
+
+option(FH1_TITLE_UPDATE_V4 "Build for Title Update 4 (USA 0.0.0.10 + TU4 .xexp patches)" OFF)
+if(FH1_TITLE_UPDATE_V4)
+    set(_fh1_default_generated_root "${CMAKE_CURRENT_SOURCE_DIR}/../generated-v4")
+    set(FH1_TARGET fh1nx_v4)
+else()
+    set(_fh1_default_generated_root "${CMAKE_CURRENT_SOURCE_DIR}/../generated")
+    set(FH1_TARGET fh1nx)
+endif()
 
 set(REXSDK_DIR "$ENV{HOME}/Port/sdk-fh1nx" CACHE PATH "The merged ReXGlue SDK (sdk-fh1nx worktree)")
-set(FH1_GENERATED_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../generated" CACHE PATH "FH1's generated trees")
+set(FH1_GENERATED_ROOT "${_fh1_default_generated_root}" CACHE PATH "FH1's generated trees")
 set(REXGLUE_SWITCH_NO_NVK ON CACHE BOOL "FH1-nx draws with deko3d, never NVK" FORCE)
 add_subdirectory("${REXSDK_DIR}" rexglue-sdk EXCLUDE_FROM_ALL)
 
@@ -40,22 +49,63 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../
 if(_fh1_pch_result)
     message(FATAL_ERROR "fix_generated_pch.py failed")
 endif()
-# The guest functions src/fh1_guest_fixes.cpp and the hand-written natives (src/fh1_*_nativo.cpp) override are called
-# through their weak names (idempotent).
-execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
-                        "${FH1_GENERATED_ROOT}/default" 83133430 831335F0 8300D580 82F496F8 83000278 83000350 82FCD580
-                        82A7B3C4 82F90A00 82D21DB0 82D2B168 82D2F070 82D1D4E8 82D2EC70 82D123D0 823F3138
-                        82D3A528
-                RESULT_VARIABLE _fh1_route_result)
-if(_fh1_route_result)
-    message(FATAL_ERROR "route_host_overrides.py failed")
-endif()
-# The movies' decoder in the XMedia facade (fh1_video_nativo.cpp).
-execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
-                        "${FH1_GENERATED_ROOT}/xmedia" 88185458 88155498 881F93B0 88182300 8815BD48
-                RESULT_VARIABLE _fh1_route_xmedia)
-if(_fh1_route_xmedia)
-    message(FATAL_ERROR "route_host_overrides.py failed for the XMedia facade")
+if(FH1_TITLE_UPDATE_V4)
+    # Title Update 4: route TU4-verified Forza Live, photo/livery, and FH1RE Tier 1+2 guest function overrides.
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
+                            "${FH1_GENERATED_ROOT}/default"
+                            8241D948 8294CF88 82915B58 825D3860 82927160 82699E48
+                            8292CFF8 829269E8 8291AEA0 82931F10 82915DF0 82633570
+                            82930AF8 82928648 825DEDD8 82927530 82920608 825E8608
+                            82497228 8242A618 82606930 826006E0 82600710 824FEB18 82E128B8
+                            82614850 82CF45C8 827DBE70 825B63B8 8254C450 82D53420 825AC118
+                            82D37380 824A1E40 82419270 826164D0 824AB6C8
+                            82423000 82423490 82F1D3F0 82D83820 82D83958
+                            82D5D538 825B7FA0 82E9C3B8 825FCC28
+                            82525C98 825D2528 825CBBD8 826EFFC8 829128B8 82913530
+                            82EB99E0 8246FE78 8246FAA8 824701B8 824710D0 82470E00 82DCD8D0
+                            82EEF5B8 8308FBA8 83005CD0 82F21568
+                            82416F58 8246EF60 82A98600
+                    RESULT_VARIABLE _fh1_route_result)
+    if(_fh1_route_result)
+        message(FATAL_ERROR "route_host_overrides.py failed for Title Update 4")
+    endif()
+else()
+    # Base disc (0.0.0.10): route Switch guest fixes, hand-written natives, and Forza Live overrides (idempotent).
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
+                            "${FH1_GENERATED_ROOT}/default" 83133430 831335F0 8300D580 82F496F8 83000278 83000350 82FCD580
+                            82A7B3C4 82F90A00 82D21DB0 82D2B168 82D2F070 82D1D4E8 82D2EC70 82D123D0 823F3138 82D145B8
+                            82D3A528 82FB76C0 82E47EA0 82E4CF90 824168B0
+                            82415EA8 82415D50 82450160 8301CC08 82FAE0B8 8302A1B8 82FBBB40
+                            823F3DF0 82D2F348 82CFD280 82CFDB38 82D04C00
+                            82435E78 8243EB10 82D65608 8243FF70 82526248 825265B0
+                            824415F0 8243FA20 82441048
+                            8259D848 82C33CA0 8274BF00 827290F8 8257E090 827515E0
+                            82546460 824DDCE8 82C92390 8253C9D0
+                            823ED888 8289B618 828C8070 828C80A0
+                            82865340 825548A0 82875FB8 825F5AA8
+                            8287BBE0 82875840 8286A468 82880A88 828655E0 825ADB30
+                            8287F670 82877470 82568BD8 82876378 8286FC98 82573660
+                            827ED4D8 827E8000 827E8098 827EF050
+                            825FC1D8 825576D8 82688F58 8268DA08 8267C898 827E7988
+                            824679E0 823FA680 8258FF58 8258A128 8258A158
+                            82C76508 824726C8 823E91C0 8259F3E8 8247C168
+                            823F3048 823F34A0 82E5B7C8 82CC1DA0 82CC1ED8
+                            82C9C440 82547EB8 82DD9D58 82586BB0
+                            824B87A8 8255DE80 825581E8 82647B78 82862170 82862CD0
+                            82DF77A0 8243FD70 8243F9A0 824400B0 82440FC8 82440CF8 82D0BAE0
+                            82E2D5A8 82FCEAB0 82F44C40 82E5F908
+                            823E6F88 8243EE58 829DB690 82E4CEE0 82E49C08
+                    RESULT_VARIABLE _fh1_route_result)
+    if(_fh1_route_result)
+        message(FATAL_ERROR "route_host_overrides.py failed")
+    endif()
+    # The movies' decoder in the XMedia facade (fh1_video_nativo.cpp).
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
+                            "${FH1_GENERATED_ROOT}/xmedia" 88185458 88155498 881F93B0 88182300 8815BD48
+                    RESULT_VARIABLE _fh1_route_xmedia)
+    if(_fh1_route_xmedia)
+        message(FATAL_ERROR "route_host_overrides.py failed for the XMedia facade")
+    endif()
 endif()
 
 foreach(_tree IN LISTS _fh1_trees)
@@ -108,7 +158,15 @@ set(_fh1_gen_steps
     "VEC_UNALIGNED\;REX_VEC_UNALIGNED_LOOPS\;stvlx / stvrx as a few stores"
     "DEAD_DEFS\;REX_DEAD_DEFS_KEEP\;guest register writes nothing reads left out"
     "FLUSH_HOIST\;REX_FLUSH_HOIST_OFF\;call-free loops' flush-mode check before the loop"
-    "VSEL_NEON\;REX_VSEL_OFF\;vsel as one NEON bit select")
+    "VSEL_NEON\;REX_VSEL_OFF\;vsel as one NEON bit select"
+    "VEC_LANE\;REX_VEC_LANE_MEMORY\;stvewx / stvehx lane read from register without stack spill"
+    "VEC_CVT_FIXED\;REX_VEC_CVT_FIXED_OFF\;vcfsx / vcfux scaled conversions as one SCVTF / UCVTF"
+    "PREFETCH_LINE\;REX_PREFETCH_HALF_LINE\;dcbt prefetches full 128-byte guest cacheline"
+    "VEC_SHIFT\;REX_VEC_SHIFT_SCALAR\;vsrw / vsraw / vslw as whole-vector NEON shifts"
+    "RO_CFG\;REX_RO_CFG_OFF\;read-only constants propagated across CFG labels"
+    "VUPKD3D\;REX_VUPKD3D_LANES\;vupkd3d128 type 0 / type 1 as NEON tbx / sxtl"
+    "FMA_SINGLE\;REX_FMADDS_DOUBLE_ROUNDING\;fmadds / fmsubs / fnmadds / fnmsubs rounded once as Xenon"
+    "R1_LOCAL\;REX_R1_LOCAL_OFF\;guest stack pointer r1 as local mirror in proven-winning hot functions")
 foreach(_fh1_step IN LISTS _fh1_gen_steps)
     list(GET _fh1_step 0 _fh1_name)
     list(GET _fh1_step 1 _fh1_off)
@@ -118,6 +176,14 @@ foreach(_fh1_step IN LISTS _fh1_gen_steps)
         list(APPEND FH1_RECOMP_OPTIONS -D${_fh1_off})
     endif()
 endforeach()
+option(FH1_GEN_VMX_FAST_ESTIMATES "vrsqrtefp / vrefp / vlogefp as fast NEON estimates with 2 Newton steps" ON)
+if(FH1_GEN_VMX_FAST_ESTIMATES)
+    list(APPEND FH1_RECOMP_OPTIONS -DREX_VMX_FAST_ESTIMATES)
+endif()
+option(FH1_GEN_VMX_FUSED_MADD "vmaddfp / vnmsubfp as fused NEON vfmaq_f32" ON)
+if(FH1_GEN_VMX_FUSED_MADD)
+    list(APPEND FH1_RECOMP_OPTIONS -DREX_VMX_FUSED_MADD)
+endif()
 option(FH1_GEN_VECTOR_LOCALS_BY_VALUE "vector registers of the loop and leaf locals as values, not ctx references" ON)
 if(FH1_GEN_VECTOR_LOCALS_BY_VALUE)
     list(APPEND FH1_RECOMP_OPTIONS -DREX_VECTOR_LOCALS_BY_VALUE)
@@ -131,6 +197,19 @@ endif()
 option(FH1_NO_LOOP_BARRIERS "REX_LOOP_BARRIER() empty" ON)
 if(FH1_NO_LOOP_BARRIERS)
     list(APPEND FH1_RECOMP_OPTIONS "-DREX_LOOP_BARRIER()=")
+endif()
+# renut-ultimate (Port 756, game-code ideas 174-177): memory predictor (tools/prefetch_ahead.py).
+option(RENUT_PREFETCH_AHEAD "Memory predictor prefetches (tools/prefetch_ahead.py, app/src/cpu/hot/prefetch_ahead.txt)" ON)
+if(RENUT_PREFETCH_AHEAD)
+    list(APPEND FH1_RECOMP_OPTIONS -DRENUT_PREFETCH_AHEAD)
+endif()
+option(RENUT_PREFETCH_AHEAD_L2 "Route all memory predictor prefetches into L2 only (pldl2keep)" OFF)
+if(RENUT_PREFETCH_AHEAD_L2)
+    list(APPEND FH1_RECOMP_OPTIONS -DRENUT_PREFETCH_AHEAD_L2)
+endif()
+option(RENUT_MISS_CENSUS "PC cache-miss census & trace recorder (app/src/cpu/miss_census.cpp)" OFF)
+if(RENUT_MISS_CENSUS AND NOT NINTENDO_SWITCH)
+    list(APPEND FH1_RECOMP_OPTIONS -DRENUT_MISS_CENSUS -DRENUT_MISS_L2_WAYS=6)
 endif()
 
 function(fh1_recomp_library target_name tree)
@@ -256,36 +335,151 @@ file(GLOB FH1_RENDERER_SOURCES CONFIGURE_DEPENDS "${FH1_RENDERER_DIR}/*.cpp")
 list(FILTER FH1_RENDERER_SOURCES EXCLUDE REGEX "/fh1_dk_glsl\\.cpp$")
 set(FH1_UAM_LIBRARY "${CMAKE_CURRENT_SOURCE_DIR}/../out/switch/uam/libuamlib.a" CACHE FILEPATH "uam for the Switch")
 
-add_executable(fh1nx
-    src/main.cpp
-    src/fh1_static_modules.cpp
-    src/fh1_dk_graphics.cpp
-    src/fh1_menu.cpp
-    src/fh1_perfil.cpp
-    src/fh1_dk_apoyo.cpp
+# Ports 731-733 / 750 (renut-ultimate): lsfg-deko3d runtime library (GPL-3.0-or-later) for LSFG 2x frame generation.
+set(FH1_LSFG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/lsfg-deko3d")
+add_library(lsfg_deko3d STATIC
+    "${FH1_LSFG_DIR}/src/binding.cpp"
+    "${FH1_LSFG_DIR}/src/cache_format.cpp"
+    "${FH1_LSFG_DIR}/src/cache_load.cpp"
+    "${FH1_LSFG_DIR}/src/cache_store.cpp"
+    "${FH1_LSFG_DIR}/src/dksh.cpp"
+    "${FH1_LSFG_DIR}/src/error.cpp"
+    "${FH1_LSFG_DIR}/src/image_graph.cpp"
+    "${FH1_LSFG_DIR}/src/layout.cpp"
+    "${FH1_LSFG_DIR}/src/pe_resources.cpp"
+    "${FH1_LSFG_DIR}/src/schedule.cpp"
+    "${FH1_LSFG_DIR}/src/sha256.cpp"
+    "${FH1_LSFG_DIR}/src/shader_set.cpp"
+    "${FH1_LSFG_DIR}/src/spirv_module.cpp")
+target_include_directories(lsfg_deko3d PUBLIC "${FH1_LSFG_DIR}/include")
+target_compile_features(lsfg_deko3d PUBLIC cxx_std_20)
+
+# Forza Live multiplayer suite (Phases 1-4): networking, Ed25519 signing, LSP title services,
+# Switch native swkbd, native HostUi Online Settings/Social, Horizon World & Co-op Festival.
+set(FH1_LIVE_OVERRIDE_SOURCES
+    src/live/ambient_leaderboard.cpp
+    src/live/challenge_hud.cpp
+    src/live/coop_map_event_nx.cpp
+    src/live/live_input_nx.cpp
+    src/live/live_lsp.cpp
+    src/live/live_xmsg.cpp
+    src/live/lobby_buckets.cpp
+    src/live/net.cpp
+    src/live/photo_hooks.cpp
+    src/live/world_drop_in.cpp
+    src/live/world_events.cpp
+    src/live/xam_enumerate.cpp
+    src/live/xam_keyboard_nx.cpp
+    src/live/xam_loader_nx.cpp
+    src/live/xam_signin.cpp
+    src/live/xecrypt_rsa.cpp
+    src/live/xekeys.cpp)
+set(FH1_LIVE_SOURCES
+    ${FH1_LIVE_OVERRIDE_SOURCES}
+    src/live/coop_grant_nx.cpp
+    src/live/identity.cpp
+    src/live/live_auth.cpp
+    src/live/live_friends.cpp
+    src/live/live_hud_state.cpp
+    src/live/live_invites.cpp
+    src/live/live_tcp.cpp
+    src/live/online_ui.cpp
+    src/live/platform_socket.cpp
+    src/live/readback_wait.cpp
+    src/live/server_browser.cpp
+    src/live/switch_keyboard.cpp
+    src/live/world_challenge.cpp)
+
+set(FH1_BASE_ONLY_SOURCES
     src/fh1_guest_fixes.cpp
     src/fh1_reverb_nativo.cpp
     src/fh1_mezcla_nativo.cpp
+    src/fh1_dsp_grafo_nativo.cpp
+    src/fh1_fmod_nativo.cpp
+    src/fh1_streamer_nativo.cpp
+    src/fh1_d3d_constantes_nativo.cpp
+    src/fh1_d3d_registros_nativo.cpp
     src/fh1_copia_nativa.cpp
     src/fh1_frecuencia_mezcla.cpp
     src/fh1_fisica_nativo.cpp
+    src/fh1_fisica_nativo2.cpp
     src/fh1_video_wmv3.cpp
-    src/fh1_video_nativo.cpp
+    src/fh1_video_nativo.cpp)
+if(FH1_TITLE_UPDATE_V4)
+    set(FH1_BASE_ONLY_SOURCES "")
+    set(FH1_ORPHAN_SOURCE src/fh1_orphan_funcs_v4.cpp)
+else()
+    set(FH1_ORPHAN_SOURCE src/fh1_orphan_funcs_base.cpp)
+endif()
+
+add_executable(${FH1_TARGET}
+    src/main.cpp
+    src/fh1_dlc.cpp
+    src/fh1_re_fixes.cpp
+    src/fh1_re_stability.cpp
+    src/fh1_cull_nativo.cpp
+    src/fh1_crt_nativo.cpp
+    src/fh1_static_modules.cpp
+    src/fh1_dk_graphics.cpp
+    src/fh1_menu.cpp
+    src/fh1_fps_overlay.cpp
+    src/fh1_perfil.cpp
+    src/fh1_dk_apoyo.cpp
+    ${FH1_BASE_ONLY_SOURCES}
+    ${FH1_ORPHAN_SOURCE}
     src/fh1_pgo.cpp
+    src/fh1_small_alloc.cpp
+    ${FH1_LIVE_SOURCES}
     ${FH1_RENDERER_SOURCES}
     ${FH1_PINYON_SOURCES})
-# The hand-written natives match the generated code's rounding instruction by instruction: no fused a*b+c beyond the
-# ones they write (the generated code is built the same way).
-set_source_files_properties(src/fh1_reverb_nativo.cpp src/fh1_mezcla_nativo.cpp src/fh1_fisica_nativo.cpp PROPERTIES COMPILE_OPTIONS
-                            "-ffp-contract=off")
-target_include_directories(fh1nx PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
+set_source_files_properties(${FH1_ORPHAN_SOURCE} PROPERTIES COMPILE_OPTIONS "${FH1_RECOMP_OPTIONS}")
+# Single-threaded GPU Recorder TUs (veinte54/veinte63): avoid per-draw __cxa_guard_acquire / ldarb on static const CVAR caches.
+set_source_files_properties(
+    src/fh1_dk_graphics.cpp
+    "${PINYON_SHIFT_DIR}/src/native_renderer/d3d_draw.cpp"
+    "${FH1_RENDERER_DIR}/fh1_dk_dibujos.cpp"
+    "${FH1_RENDERER_DIR}/fh1_dk_destinos.cpp"
+    "${FH1_RENDERER_DIR}/fh1_dk_geometria.cpp"
+    "${FH1_RENDERER_DIR}/fh1_dk_texturas.cpp"
+    "${FH1_RENDERER_DIR}/fh1_dk_smaa.cpp"
+    PROPERTIES COMPILE_OPTIONS "-fno-threadsafe-statics")
+set_source_files_properties(src/fh1_cull_nativo.cpp src/fh1_crt_nativo.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+if(NOT FH1_TITLE_UPDATE_V4)
+    # The hand-written natives match the generated code's rounding instruction by instruction: no fused a*b+c beyond the
+    # ones they write (the generated code is built the same way).
+    set(_fh1_reverb_opts "-ffp-contract=off;-fno-threadsafe-statics")
+    if(NOT FH1_GEN_FMA_SINGLE)
+        list(APPEND _fh1_reverb_opts -DREX_FMADDS_DOUBLE_ROUNDING)
+    endif()
+    set_source_files_properties(src/fh1_reverb_nativo.cpp PROPERTIES COMPILE_OPTIONS "${_fh1_reverb_opts}")
+    set_source_files_properties(src/fh1_dsp_grafo_nativo.cpp
+                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-threadsafe-statics")
+    set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp src/fh1_fisica_nativo.cpp
+                                src/fh1_fisica_nativo2.cpp
+                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set(_fh1_fisica_opts "-ffp-contract=off")
+    if(FH1_GEN_VMX_FAST_ESTIMATES)
+        list(APPEND _fh1_fisica_opts -DREX_VMX_FAST_ESTIMATES)
+    endif()
+    if(NOT FH1_GEN_FMA_SINGLE)
+        list(APPEND _fh1_fisica_opts -DREX_FMADDS_DOUBLE_ROUNDING)
+    endif()
+    set_source_files_properties(src/fh1_fisica_nativo.cpp src/fh1_d3d_registros_nativo.cpp
+                                PROPERTIES COMPILE_OPTIONS "${_fh1_fisica_opts}")
+endif()
+target_include_directories(${FH1_TARGET} PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
                            "${FH1_GENERATED_ROOT}/default" "${REXSDK_DIR}/thirdparty/imgui")
-target_compile_definitions(fh1nx PRIVATE PINYON_SHIFT_CPU_BASELINE="armv8-a" PINYON_SHIFT_VERSION="fh1-nx")
-target_include_directories(fh1nx PRIVATE "${FH1_RENDERER_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/uam")
-target_link_libraries(fh1nx PRIVATE "${FH1_UAM_LIBRARY}" deko3d)
-target_link_libraries(fh1nx PRIVATE fh1nx_recomp rex::runtime)
-target_link_libraries(fh1nx PRIVATE libavcodec)  # the movies: fh1_video_wmv3.cpp
-rexglue_configure_target(fh1nx GPU_PLUGINS fh1)
+target_compile_definitions(${FH1_TARGET} PRIVATE PINYON_SHIFT_CPU_BASELINE="armv8-a" PINYON_SHIFT_VERSION="fh1-nx")
+if(FH1_TITLE_UPDATE_V4)
+    target_compile_definitions(${FH1_TARGET} PRIVATE PINYON_SHIFT_TITLE_UPDATE_V4=1)
+endif()
+target_include_directories(${FH1_TARGET} PRIVATE "${FH1_RENDERER_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/uam")
+target_link_libraries(${FH1_TARGET} PRIVATE "${FH1_UAM_LIBRARY}" lsfg_deko3d deko3d)
+target_link_libraries(${FH1_TARGET} PRIVATE fh1nx_recomp rex::runtime)
+if(NOT FH1_TITLE_UPDATE_V4)
+    target_link_libraries(${FH1_TARGET} PRIVATE libavcodec)  # the movies: fh1_video_wmv3.cpp
+endif()
+rexglue_configure_target(${FH1_TARGET} GPU_PLUGINS fh1)
 
 # Each facade goes into the NRO as one object: its archive partially linked (ld -r), every symbol it did not export
 # made local, and its two entry points renamed for src/fh1_static_modules.cpp (sa2-nx's Data_DLL scheme).
@@ -296,9 +490,9 @@ foreach(_facade IN ITEMS SpeechFacade:fh1nx_speech XMediaFacade:fh1nx_xmedia)
     list(GET _parts 0 _name)
     list(GET _parts 1 _lib)
     set(_object "${CMAKE_CURRENT_BINARY_DIR}/${_lib}_linked.o")
-    # The movies' decoder stays visible: fh1_video_nativo.cpp overrides these sub_ (weak here) and calls their __imp__.
+    # The movies' decoder stays visible on Base disc: fh1_video_nativo.cpp overrides these sub_ (weak here) and calls their __imp__.
     set(_visibles "")
-    if(_name STREQUAL "XMediaFacade")
+    if(_name STREQUAL "XMediaFacade" AND NOT FH1_TITLE_UPDATE_V4)
         foreach(_f IN ITEMS 88185458 88155498 881F93B0 88182300 8815BD48)
             list(APPEND _visibles sub_${_f} __imp__sub_${_f})
         endforeach()
@@ -317,26 +511,31 @@ foreach(_facade IN ITEMS SpeechFacade:fh1nx_speech XMediaFacade:fh1nx_xmedia)
         COMMENT "Linking ${_name} into one object for the NRO"
         VERBATIM)
     set_source_files_properties("${_object}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
-    target_sources(fh1nx PRIVATE "${_object}")
+    target_sources(${FH1_TARGET} PRIVATE "${_object}")
 endforeach()
 
-# The Switch build's fixed settings (fh1_switch_defaults.toml) are compiled in and applied before the player's
-# fh1nx.toml, which is written next to the NRO from fh1_switch.toml when there is none.
-file(READ "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch_defaults.toml" FH1_BUILTIN_CONFIG)
+# The Switch build's fixed settings (fh1_switch_defaults.toml or fh1_switch_defaults_v4.toml) are compiled in and
+# applied before the player's fh1nx.toml, which is written next to the NRO from fh1_switch.toml when there is none.
+if(FH1_TITLE_UPDATE_V4)
+    set(_fh1_defaults_toml "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch_defaults_v4.toml")
+else()
+    set(_fh1_defaults_toml "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch_defaults.toml")
+endif()
+file(READ "${_fh1_defaults_toml}" FH1_BUILTIN_CONFIG)
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch.toml" FH1_PLAYER_CONFIG)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch_defaults.toml" "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch.toml")
+    "${_fh1_defaults_toml}" "${CMAKE_CURRENT_SOURCE_DIR}/fh1_switch.toml")
 configure_file(src/fh1_builtin_config.h.in "${CMAKE_CURRENT_BINARY_DIR}/builtin_config/fh1_builtin_config.h" @ONLY)
-target_include_directories(fh1nx PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/builtin_config")
-target_compile_options(fh1nx PRIVATE -g1)
-target_link_options(fh1nx PRIVATE -g1)
+target_include_directories(${FH1_TARGET} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/builtin_config")
+target_compile_options(${FH1_TARGET} PRIVATE -g1)
+target_link_options(${FH1_TARGET} PRIVATE -g1)
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): the functions that ran most on the console grouped at the
 # start of .text (app/hot_functions.ld, tools/hot_order.py over console stack samples), for the A57's 48 KB
 # instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file).
 option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" ON)
-if(FH1_HOT_ORDER AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
-    target_link_options(fh1nx PRIVATE "-Wl,--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
-    set_property(TARGET fh1nx APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+if(FH1_HOT_ORDER AND NOT FH1_TITLE_UPDATE_V4 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+    target_link_options(${FH1_TARGET} PRIVATE "-Wl,--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+    set_property(TARGET ${FH1_TARGET} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
 endif()
 
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): LTO over the game code and ours (not the SDK libraries),
@@ -346,10 +545,21 @@ endif()
 option(FH1_LTO "LTO over the generated code and the app" OFF)
 if(FH1_LTO)
     target_compile_options(fh1nx_recomp PRIVATE -flto -fno-fat-lto-objects)
-    target_compile_options(fh1nx PRIVATE -flto -fno-fat-lto-objects)
+    target_compile_options(${FH1_TARGET} PRIVATE -flto -fno-fat-lto-objects)
+    # Keep strong _sbrk_r, global operator new/delete, and Forza Live __imp__* overrides as real ELF symbols
+    # ahead of libsysbase.a / libstdc++.a / librexruntime.a weak symbols under LTO.
+    set_source_files_properties(src/fh1_small_alloc.cpp ${FH1_LIVE_OVERRIDE_SOURCES}
+                                PROPERTIES COMPILE_OPTIONS "-fno-lto")
     # nfsmw-nx's pitfall: xxHash's default unaligned-read method broke under LTO (garbage keys once inlined).
-    target_compile_definitions(fh1nx PRIVATE XXH_FORCE_MEMORY_ACCESS=0)
-    target_link_options(fh1nx PRIVATE -flto=2 -flto-partition=balanced -fno-strict-aliasing -ffp-contract=off)
+    target_compile_definitions(${FH1_TARGET} PRIVATE XXH_FORCE_MEMORY_ACCESS=0)
+    # veinte52: rexgpu-fh1 has no --wrap definitions or top-level asm; including it in LTO lets
+    # CommandProcessor / D3dListExecute / RegisterFile inline across TUs and into RenderDk::Dibujar.
+    if(TARGET rexgpu-fh1)
+        target_compile_options(rexgpu-fh1 PRIVATE -flto -fno-fat-lto-objects)
+        target_compile_definitions(rexgpu-fh1 PRIVATE XXH_FORCE_MEMORY_ACCESS=0)
+    endif()
+    set(FH1_LTO_JOBS "2" CACHE STRING "Parallel LTO LTRANS jobs (-flto=<N> or auto)")
+    target_link_options(${FH1_TARGET} PRIVATE "-flto=${FH1_LTO_JOBS}" -flto-partition=balanced -fno-strict-aliasing -ffp-contract=off)
 endif()
 
 # nfsmw-nx's performance history, step 6 / porting guide 9.2: profile-guided optimisation, sa2-nx's scheme.
@@ -371,22 +581,24 @@ if(FH1_PGO STREQUAL "generate")
     endif()
     set(_fh1_pgo "-fprofile-generate=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"
                  -fno-profile-values -fprofile-update=single -fprofile-info-section=gcov_info)
-    target_compile_definitions(fh1nx PRIVATE FH1_PGO_GENERATE=1)
+    target_compile_definitions(${FH1_TARGET} PRIVATE FH1_PGO_GENERATE=1)
 elseif(FH1_PGO STREQUAL "use")
     if(NOT EXISTS "${_fh1_pgo_dir}")
         message(FATAL_ERROR "FH1_PGO=use: no profile in ${_fh1_pgo_dir} (tools/pgo_merge.sh)")
     endif()
     # -fprofile-correction: counts taken without atomic updates while several threads ran the same code.
+    # PGO inliner limits (sa2-nx / renut-ultimate): allow hot profiled calls up to 64 insns while capping unit growth at 12%.
     set(_fh1_pgo "-fprofile-use=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}" -fprofile-correction
-                 -fno-profile-values -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch)
+                 -fno-profile-values -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch
+                 --param=max-inline-insns-auto=64 --param=inline-unit-growth=12)
 elseif(FH1_PGO)
     message(FATAL_ERROR "FH1_PGO must be empty, generate or use (got ${FH1_PGO})")
 endif()
 if(FH1_PGO)
-    foreach(_target fh1nx_recomp fh1nx)
+    foreach(_target fh1nx_recomp ${FH1_TARGET})
         target_compile_options(${_target} PRIVATE ${_fh1_pgo})
     endforeach()
-    target_link_options(fh1nx PRIVATE ${_fh1_pgo})
+    target_link_options(${FH1_TARGET} PRIVATE ${_fh1_pgo})
     # The SDK's own code runs hot too (2026-11-18, renut_nx_ultimate_base port 89): the GPU command decoder is rexgpu-fh1's
     # CommandProcessor (the longest thread of a heavy race, branchy packet loops that PGO lays out), and rexruntime / rexcore /
     # rexaudio / rexfilesystem are the kernel, threading, locks, XMA and file code every guest thread runs. They were compiled
@@ -403,7 +615,13 @@ if(FH1_PGO)
     message(STATUS "fh1nx: PGO ${FH1_PGO} (${_fh1_pgo_dir})")
 endif()
 
-rexglue_switch_add_nro(fh1nx
-    NAME "Forza Horizon 1"
+if(FH1_TITLE_UPDATE_V4)
+    set(_fh1_nro_name "Forza Horizon 1 (TU4)")
+else()
+    set(_fh1_nro_name "Forza Horizon 1")
+endif()
+rexglue_switch_add_nro(${FH1_TARGET}
+    NAME "${_fh1_nro_name}"
     AUTHOR "KazekiKitten"
-    VERSION "0.2.0")
+    VERSION "0.2.0"
+    ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg")

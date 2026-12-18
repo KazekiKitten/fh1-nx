@@ -93,14 +93,13 @@ void Comprobar(PPCContext& ctx, uint8_t* base, const fh1::reverb::Rangos& r) {
 }  // namespace
 
 extern "C" REX_FUNC(sub_8300D580) {
-  static const int32_t modo = REXCVAR_GET(fh1_nativo_reverb);
-  if (modo == 0 || !PPCFPSCRRegister::FixedMode()) {
+  const int32_t modo = REXCVAR_GET(fh1_nativo_reverb);
+  if (modo == 0 || !PPCFPSCRRegister::FixedMode()) [[unlikely]] {
     __imp__sub_8300D580(ctx, base);
     return;
   }
-  const uint32_t n = llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
   fh1::reverb::Rangos r;
-  if (!fh1::reverb::Rangos_(ctx, base, r)) {
+  if (!fh1::reverb::Rangos_(ctx, base, r)) [[unlikely]] {
     if (declinadas.fetch_add(1, std::memory_order_relaxed) < 4) {
       // The ranges in Rangos_'s order: 0-1 S's two field blocks, 2 [S+500], 3 [S+504], 4-7 the pre-delay, 8-tap and
       // two allpass lines, 8-15 the 8 delay lines, 16 the mono input [S+4], 17 in, 18 out.
@@ -114,10 +113,14 @@ extern "C" REX_FUNC(sub_8300D580) {
                   ctx.r3.u32 ? int32_t(fh1::reverb::L32(base, ctx.r3.u32 + 720)) : 0, r.motivo ? r.motivo : "?", r.a, r.b, rangos);
     }
     __imp__sub_8300D580(ctx, base);
-  } else if (modo == 2) {
-    Comprobar(ctx, base, r);
-  } else {
-    fh1::reverb::Procesar(ctx, base);
+    if (modo == 2) Resumen(llamadas.fetch_add(1, std::memory_order_relaxed) + 1);
+    return;
   }
-  Resumen(n);
+  if (modo == 2) [[unlikely]] {
+    const uint32_t n = llamadas.fetch_add(1, std::memory_order_relaxed) + 1;
+    Comprobar(ctx, base, r);
+    Resumen(n);
+    return;
+  }
+  fh1::reverb::Procesar(ctx, base);
 }

@@ -1,0 +1,27 @@
+# FH1-nx code generator manifest for Title Update 4 (USA 0.0.0.10 + TU4 .xexp patches).
+#
+# Prepare .local/game/v4-codegen (base .xex files beside your verified TU4 .xexp files) and run codegen with
+# --xex_apply_patches=true using tools/switch/setup_tu4_codegen.py. Output stays separate from the base disc's
+# generated/ tree.
+
+[project]
+name = "pinyon_shift"
+sdk_version = "0.10.0"
+game_root = "../../.local/game/v4-codegen"
+
+[entrypoint]
+file_path = "../../.local/game/v4-codegen/default.xex"
+out_directory_path = "../../generated-v4/default"
+includes = ["analysis-v4/main-xex.toml"]
+
+[[modules]]
+guest_path = "SpeechFacade_default.xex"
+file_path = "../../.local/game/v4-codegen/SpeechFacade_default.xex"
+out_directory_path = "../../generated-v4/speech"
+includes = ["analysis-v4/speech-facade.toml"]
+
+[[modules]]
+guest_path = "XMediaFacade_default.xex"
+file_path = "../../.local/game/v4-codegen/XMediaFacade_default.xex"
+out_directory_path = "../../generated-v4/xmedia"
+includes = ["analysis-v4/xmedia-facade.toml"]

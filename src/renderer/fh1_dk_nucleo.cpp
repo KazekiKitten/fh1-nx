@@ -21,6 +21,11 @@ REXCVAR_DEFINE_BOOL(fh1_dk_subida_con_cache, true, "FH1",
                     "(sa2-nx measured 5,251 MB/s of writes there against 2,506 uncached). False: uncached, as before")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
+REXCVAR_DEFINE_BOOL(fh1_dk_comandos_con_cache, true, "FH1",
+                    "Command and pre-list memory in CPU-cached memory, flushed after dkCmdBufFinishList and before "
+                    "submit (ignored under FH1_DEKO3D_DEPURAR where libdeko3dd requires uncached). False: uncached")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
 REXCVAR_DEFINE_INT32(fh1_dk_trozo_vacio_trabajos, 1800, "FH1",
                      "Works an image chunk of the image heap must be entirely free before it is given back to deko3d (30 works a "
                      "second). A chunk made again later is a 32 MB memalign (17 ms, and the heap's holes get taken by small "
@@ -270,15 +275,22 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   }
 
   constexpr uint32_t kSinCacheCpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+  constexpr uint32_t kConCacheCpu = DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached;
+#ifdef FH1_DEKO3D_DEPURAR
+  comandos_con_cache_ = false;
+#else
+  comandos_con_cache_ = REXCVAR_GET(fh1_dk_comandos_con_cache);
+#endif
+  const uint32_t flags_comandos = comandos_con_cache_ ? kConCacheCpu : kSinCacheCpu;
   const uint32_t n = config_.ranuras;
-  memoria_comandos_ = CrearBloque(n * (config_.kb_comandos << 10), kSinCacheCpu, "command memory (per slot)");
+  memoria_comandos_ = CrearBloque(n * (config_.kb_comandos << 10), flags_comandos, "command memory (per slot)");
   if (previos_) {
     memoria_previos_ =
-        CrearBloque(n * (config_.kb_previos << 10), kSinCacheCpu, "pre-list memory (per slot)");
+        CrearBloque(n * (config_.kb_previos << 10), flags_comandos, "pre-list memory (per slot)");
   }
   subida_con_cache_ = REXCVAR_GET(fh1_dk_subida_con_cache);
   subida_ = CrearBloque(n * (config_.mb_subida << 20),
-                        subida_con_cache_ ? uint32_t(DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached) : kSinCacheCpu,
+                        subida_con_cache_ ? kConCacheCpu : kSinCacheCpu,
                         "upload ring (per slot)");
   subida_cpu_ = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(subida_));
   subida_gpu_ = dkMemBlockGetGpuAddr(subida_);
@@ -292,9 +304,24 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   std::memset(consultas_cpu_, 0, config_.kb_consultas << 10);
   ranuras_.assign(n, Ranura{});
   AnadirTrozo(config_.mb_trozo_imagenes << 20);  // (the first chunk is never released)
+  // Pre-allocate the main renderer's baseline image working set at startup so mid-race 32 MiB
+  // dkMemBlockCreate + log-flush stalls (105-158 ms in console profiles) do not happen during gameplay.
+  if (config_.mb_trozo_imagenes >= 32) {
+    constexpr uint32_t kTrozosIniciales = 14;  // 448 MiB (~384 MiB texture cache + ~64 MiB render targets)
+    constexpr uint64_t kMargenHeap = uint64_t(512) << 20;
+    for (uint32_t i = 1; i < kTrozosIniciales; ++i) {
+      if (SitioEnElHeap() < (uint64_t(config_.mb_trozo_imagenes) << 20) + kMargenHeap) {
+        break;
+      }
+      if (!AnadirTrozo(config_.mb_trozo_imagenes << 20)) {
+        break;
+      }
+    }
+  }
   Registro("[dk] core ready: %u slots; per slot %u MiB of upload, %u KiB of commands and %u KiB of pre-list; "
-           "%u MiB of code",
-           n, config_.mb_subida, config_.kb_comandos, previos_ ? config_.kb_previos : 0, config_.mb_codigo);
+           "%u MiB of code; %zu image chunks preallocated",
+           n, config_.mb_subida, config_.kb_comandos, previos_ ? config_.kb_previos : 0, config_.mb_codigo,
+           trozos_.size());
 }
 
 void Nucleo::Destruir() {
@@ -407,13 +434,19 @@ void Nucleo::EmpezarTrabajo(uint64_t trabajo) {
   dkCmdBufAddMemory(comandos_, memoria_comandos_, ranura_ * (config_.kb_comandos << 10),
                     kTrozoComandos - kHolguraComandos);
   r.comandos.usados = kTrozoComandos;
+  r.comandos.publicados = 0;
+  r.comandos.ultimo_inicio = 0;
   r.comandos.desborde_usado = 0;
+  r.comandos.desborde_publicado = 0;
   if (previos_) {
     dkCmdBufClear(previos_);
     dkCmdBufAddMemory(previos_, memoria_previos_, ranura_ * (config_.kb_previos << 10),
                       kTrozoComandos - kHolguraComandos);
     r.previos.usados = kTrozoComandos;
+    r.previos.publicados = 0;
+    r.previos.ultimo_inicio = 0;
     r.previos.desborde_usado = 0;
+    r.previos.desborde_publicado = 0;
   }
   previos_usados_ = false;
   comandos_este_trabajo_ = kTrozoComandos;
@@ -431,6 +464,7 @@ void Nucleo::MasMemoriaDeComandos(DkCmdBuf cual, size_t minimo) {
   const uint32_t rebanada = (previa ? config_.kb_previos : config_.kb_comandos) << 10;
   if (m.usados + quiero <= rebanada) {
     dkCmdBufAddMemory(cual, memoria, ranura_ * rebanada + m.usados, quiero - kHolguraComandos);
+    m.ultimo_inicio = m.usados;
     m.usados += quiero;
     comandos_este_trabajo_ += quiero;
     return;
@@ -447,7 +481,10 @@ void Nucleo::MasMemoriaDeComandos(DkCmdBuf cual, size_t minimo) {
     }
   }
   const uint32_t bytes = std::max<uint32_t>(quiero, 1u << 20);
-  DkMemBlock bloque = CrearBloque(bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached,
+  const uint32_t flags_bloque =
+      comandos_con_cache_ ? uint32_t(DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached)
+                          : uint32_t(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+  DkMemBlock bloque = CrearBloque(bytes, flags_bloque,
                                   previa ? "overflow pre-list" : "overflow command memory");
   m.desborde.push_back({bloque, bytes});
   m.desborde_usado = m.desborde.size();
@@ -481,16 +518,41 @@ void Nucleo::PublicarSubida() {
   r.subida_publicada = r.subida_usada;
 }
 
+void Nucleo::PublicarComandos(bool incluir_previos) {
+  if (!comandos_con_cache_) {
+    return;
+  }
+  Ranura& r = ranuras_[ranura_];
+  auto vaciar = [this](DkMemBlock bloque, uint32_t rebanada, MemoriaRanura& m) {
+    if (m.usados > m.publicados) {
+      dkMemBlockFlushCpuCache(bloque, ranura_ * rebanada + m.publicados, m.usados - m.publicados);
+      m.publicados = (m.desborde_usado == 0) ? m.ultimo_inicio : m.usados;
+    }
+    for (size_t i = m.desborde_publicado; i < m.desborde_usado; ++i) {
+      dkMemBlockFlushCpuCache(m.desborde[i].first, 0, m.desborde[i].second);
+    }
+    if (m.desborde_usado > 0) {
+      m.desborde_publicado = m.desborde_usado - 1;
+    }
+  };
+  vaciar(memoria_comandos_, config_.kb_comandos << 10, r.comandos);
+  if (incluir_previos && memoria_previos_) {
+    vaciar(memoria_previos_, config_.kb_previos << 10, r.previos);
+  }
+}
+
 void Nucleo::TerminarTrabajo() {
   Ranura& r = ranuras_[ranura_];
   PublicarSubida();
   const DkCmdList previa = CerrarPrevios();
   dkCmdBufSignalFence(comandos_, &r.valla, true);
   r.vallada = true;
+  const DkCmdList lista = dkCmdBufFinishList(comandos_);
+  PublicarComandos(previa != 0);
   if (previa) {
-    disp_->Enviar(previa, dkCmdBufFinishList(comandos_), "submitting a work");
+    disp_->Enviar(previa, lista, "submitting a work");
   } else {
-    disp_->Enviar(dkCmdBufFinishList(comandos_), "submitting a work");
+    disp_->Enviar(lista, "submitting a work");
   }
   abierto_ = false;
   ++estadisticas_.trabajos;
@@ -504,10 +566,12 @@ void Nucleo::TerminarTrabajo() {
 void Nucleo::EnviarParcial() {
   PublicarSubida();
   const DkCmdList previa = CerrarPrevios();
+  const DkCmdList lista = dkCmdBufFinishList(comandos_);
+  PublicarComandos(previa != 0);
   if (previa) {
-    disp_->Enviar(previa, dkCmdBufFinishList(comandos_), "a partial submit");
+    disp_->Enviar(previa, lista, "a partial submit");
   } else {
-    disp_->Enviar(dkCmdBufFinishList(comandos_), "a partial submit");
+    disp_->Enviar(lista, "a partial submit");
   }
 }
 
@@ -609,6 +673,7 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
   Trozo t;
   t.bloque = CrearBloque(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, nombre);
   t.bytes = bytes;
+  t.max_libre = bytes;
   t.libres.push_back({0, bytes});
   if (sitio == trozos_.size()) {
     trozos_.push_back(std::move(t));
@@ -621,7 +686,9 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
 
 void Nucleo::SoltarTrozosVacios() {
   static const uint32_t kTrabajosVacio = uint32_t(REXCVAR_GET(fh1_dk_trozo_vacio_trabajos));
-  for (size_t i = 1; i < trozos_.size(); ++i) {
+  // Retain baseline pre-allocated chunks so they are not released and re-allocated mid-race.
+  const size_t min_conservados = config_.mb_trozo_imagenes >= 32 ? 14 : 1;
+  for (size_t i = min_conservados; i < trozos_.size(); ++i) {
     Trozo& t = trozos_[i];
     if (!t.bloque) {
       continue;
@@ -636,13 +703,19 @@ void Nucleo::SoltarTrozosVacios() {
     Registro("[dk] releasing image chunk %zu (%u KiB, entirely free for %u works)", i, t.bytes >> 10, t.vacio);
     disp_->DestruirBloque(t.bloque);
     t.bloque = nullptr;
+    t.max_libre = 0;
     t.libres.clear();
     t.vacio = 0;
     RecontarTrozos();
   }
 }
 
-void Nucleo::DevolverAlTrozo(Trozo& t, uint32_t offset, uint32_t bytes) { trozo::Devolver(t.libres, offset, bytes); }
+void Nucleo::DevolverAlTrozo(Trozo& t, uint32_t offset, uint32_t bytes) {
+  const uint32_t tam = trozo::Devolver(t.libres, offset, bytes);
+  if (tam > t.max_libre) {
+    t.max_libre = tam;
+  }
+}
 
 BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion) {
   alineacion = std::max<uint32_t>(alineacion, 256);
@@ -650,8 +723,11 @@ BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion) {
   for (int pasada = 0; pasada < 2; ++pasada) {
     for (size_t i = 0; i < trozos_.size(); ++i) {
       Trozo& t = trozos_[i];
+      if (!t.bloque || t.max_libre < bytes) {
+        continue;
+      }
       uint32_t at = 0;
-      if (trozo::Tomar(t.libres, bytes, alineacion, at)) {
+      if (trozo::Tomar(t.libres, bytes, alineacion, at, &t.max_libre)) {
         estadisticas_.bytes_imagenes += bytes;
         t.vacio = 0;
         return {t.bloque, at, bytes, int32_t(i)};
@@ -771,16 +847,22 @@ void ArreglarTamanoDeTesela(DkImageLayoutMaker& m, uint32_t filas) {
 
 // ---- Presentation
 
+extern "C" __attribute__((weak)) void RexSwitchPerfPresentQuiesce(NWindow* nw);
+
 Presentacion::~Presentacion() { Destruir(); }
 
 void Presentacion::Crear(Dispositivo& disp, uint32_t ancho, uint32_t alto, uint32_t intervalo, NWindow* ventana) {
   Destruir();
   disp_ = &disp;
+  ventana_ = ventana ? ventana : nwindowGetDefault();
   ancho_ = ancho;
   alto_ = alto;
+  intervalo_ = intervalo;
   DkImageLayoutMaker lm;
   dkImageLayoutMakerDefaults(&lm, disp.dispositivo());
-  lm.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_HwCompression;
+  // Port 750 (renut-ultimate): drop DkImageFlags_HwCompression and enable Usage2DEngine so LSFG's 2D copy engine
+  // into swapchain images never triggers the Switch GPU hang on hardware-compressed swapchain targets.
+  lm.flags = DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine;
   lm.format = DkImageFormat_RGBA8_Unorm;
   lm.dimensions[0] = ancho;
   lm.dimensions[1] = alto;
@@ -796,7 +878,7 @@ void Presentacion::Crear(Dispositivo& disp, uint32_t ancho, uint32_t alto, uint3
     dkImageInitialize(&imagenes_[i], &disposicion, memoria_, i * bytes);
     imagenes[i] = &imagenes_[i];
   }
-  cadena_ = disp.CrearCadena(ventana, imagenes, kImagenes);
+  cadena_ = disp.CrearCadena(ventana_, imagenes, kImagenes);
   dkSwapchainSetSwapInterval(cadena_, intervalo);
 }
 
@@ -805,10 +887,14 @@ void Presentacion::Destruir() {
     return;
   }
   disp_->EsperarInactiva();
+  if (RexSwitchPerfPresentQuiesce) {
+    RexSwitchPerfPresentQuiesce(ventana_);
+  }
   disp_->DestruirCadena(cadena_);
   disp_->DestruirBloque(memoria_);
   cadena_ = nullptr;
   memoria_ = nullptr;
+  ventana_ = nullptr;
 }
 
 int Presentacion::Adquirir() { return disp_->Adquirir(cadena_); }

@@ -12,6 +12,9 @@
 #include "pinyon_shift_diagnostics.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/hostui/menu.h"
+#if defined(__SWITCH__)
+#include "live/switch_keyboard.h"
+#endif
 
 namespace pinyon_shift::ui {
 namespace {
@@ -91,6 +94,19 @@ class XamDialogs final : public XamUiProvider {
                     const std::string& default_text, size_t max_length,
                     std::function<void(bool, std::string)> done) override {
     auto finish = Once(std::move(done));
+#if defined(__SWITCH__)
+    forza::kbd::Options opt;
+    opt.title = title.empty() ? (description.empty() ? "Enter Text" : description) : title;
+    opt.sub_text = !title.empty() ? description : std::string();
+    opt.initial_text = default_text;
+    opt.max_chars = max_length ? max_length : 256;
+    opt.allow_empty = true;
+    diagnostics::RecordEvent("xam.dialog.open", {{"kind", "swkbd"}, {"title", opt.title}});
+    std::string text;
+    const bool ok = forza::kbd::ShowSwitchKeyboard(opt, text);
+    finish(ok, ok ? text : std::string());
+    return;
+#endif
     struct Draft {
       std::string text;
       size_t cursor = 0;

@@ -36,11 +36,16 @@
 #include "fh1_dk_copia.h"
 #include "fh1_dk_dr.h"
 #include "fh1_dk_entrada.h"
+#include "fh1_dk_estado_sucio.h"
 #include "fh1_dk_shaders.h"
 #include "fh1_dk_variante.h"
 #include "fh1_dk_cache_dksh.h"
+#include "fh1_dk_corrida.h"
+#include "fh1_dk_frescura.h"
 #include "fh1_dk_geometria.h"
 #include "fh1_dk_nucleo.h"
+#include "fh1_dk_oclusion.h"
+#include "fh1_dk_peligros.h"
 #include "fh1_hash_corto.h"
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_vertices_dedupe.h"
@@ -53,6 +58,9 @@ namespace fh1::deko {
 class BaseDeko3d;
 class Compilador;
 }  // namespace fh1::deko
+
+// FH1-nx: per-frame draw count notification for dynamic draw-pressure micro-prop culling (fh1_cull_nativo.cpp).
+void Fh1NotificarDibujosFotograma(uint32_t dibujos);
 
 namespace fh1::nativo {
 
@@ -69,6 +77,12 @@ struct ImagenDk {
   uint32_t niveles = 1;
   bool profundidad = false;
   bool viva = false;
+  // Hardware-compressed image (DkImageFlags_HwCompression or a block-compressed format): the copy engine must not
+  // read or write it (it neither decodes nor respects compressed kinds; see docs/progress.md, ninth console run).
+  bool comprimido = false;
+  // Dynamic render target / resolved texture (UsageRender): tracked by RastreadorPeligros via serie_por_ranura_.
+  // Static game textures stay false so descriptor lookups skip hazard tracking in O(1).
+  bool rastrear_peligros = false;
   // Resolved with copy_dest_swap: red and blue are swapped (the fetch constant's swizzle undoes it).
   bool intercambio_rb = false;
   // FH1-nx: a resolved texture whose copy had an exponent bias holds the values before it (RGBA16F or R32F): the game
@@ -92,6 +106,8 @@ struct ImagenDk {
   //    for drawing, so the GPU's ZCULL data (which deko3d drops whenever another depth target is bound) starts the
   //    pass valid; or before the target is copied or swapped.
   bool contenido_invalido = false;
+  bool no_intercambiar_sin_borrado = false;  // learned: a non-clearing swap on this target required RestaurarContenido
+  uint8_t resuelta_indice_swap = 0;          // per-frame resolve index (0..31) that performed the non-clearing swap
   uint32_t resuelta_base = 0;
   bool borrado_pendiente = false;
   float borrado_z = 1.0f;
@@ -114,6 +130,12 @@ struct ImagenDk {
   float escala = 1.0f;
   uint32_t ancho_h = 0, alto_h = 0;
   uint32_t H(uint32_t v) const { return fh1::dr::Redondear(escala, v); }
+  // Inline 1-entry VistaDe cache: avoids CacheDirecta hash + probe on repeated sampling with the same swizzle.
+  mutable uint64_t vista_cache_serie = 0;
+  mutable uint32_t vista_cache_swz = 0;
+  mutable uint32_t vista_cache_ranura = 0;
+  // Last frame this render target was bound or resolved (for idle RT cache trimming under Switch 736 MiB cap).
+  uint64_t ultimo_uso_fotograma = 0;
 };
 
 // A texture the game reads from its memory, with what decides when to look at its bytes again.
@@ -123,13 +145,20 @@ struct TexturaDk {
   ImagenDk imagen;
   uint64_t huella_cruda = 0;      // XXH3 of the guest bytes (base level and mips)
   uint64_t fotograma = UINT64_MAX;  // last frame it was checked
+  // Frame in which its guest bytes were last validated whole (full hash match or full upload), never set by a sampled,
+  // deferred or failed check. HUD/UI passes require this to be the current frame before reusing a cached binding.
+  uint64_t validado_entero_fotograma = 0;
+  uint64_t ultimo_uso = 0;          // last frame it was sampled/bound (eviction uses this, not the check)
   uint64_t siguiente = 0;           // frame of the next check
   uint32_t intervalo = 1;           // frames between checks: 1 to 32
+  uint16_t swizzle_host = 0;        // host channel swizzle from tf_host (for early cache-hit fast path)
   bool con_contenido = false;       // uploaded at least once
   // fh1_nativo_huellas_muestreo: the sample fingerprint (HuellaMuestra) of the content huella_cruda describes, and
   // how many rechecks in a row took the sample alone; the checks deferred in a row by the per-frame budget.
   uint64_t huella_muestra = 0;
   bool muestra_valida = false;
+  bool dinamica = false;            // true if guest bytes ever mutated after initial upload
+  uint8_t estables_seguidas = 0;    // consecutive unchanged checks (saturating at 255)
   uint32_t muestras_seguidas = 0;
   uint32_t aplazamientos = 0;
   uint64_t bytes = 0;
@@ -171,6 +200,9 @@ struct EntradaVerticesDk {
     uint32_t ubicacion, enlace, offset;
   };
   std::vector<Atributo> lista;  // for the diagnostics: the position's stream
+  uint64_t hash_atributos = 0;  // layout hash of atributos[0..n_atributos)
+  uint64_t hash_bufers = 0;     // layout hash of estado_bufers[0..enlaces.size())
+  uint32_t mascara_fetch = 0;   // bit a set: atributos[a] is fetched (not fixed); built once with the hash above
 };
 
 // FH1-nx: the host format of a guest color render target format; DkImageFormat_None if not supported yet.
@@ -186,12 +218,8 @@ class RenderDk final : public DestinosNativos {
   bool Copiar(const RegistrosCopia& registros) override;
   bool Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swap, uint32_t ancho, uint32_t alto) override;
   void RampaGamma(const std::array<std::array<uint16_t, 3>, 256>& rampa) override;
-  void EmpezarOclusion(uint32_t base) override { (void)base; }
-  bool TerminarOclusion(uint32_t base, uint64_t& muestras) override {
-    (void)base;
-    muestras = 0;
-    return false;  // not measured yet: the system answers the game with its "visible" value
-  }
+  void EmpezarOclusion(uint32_t base) override;
+  bool TerminarOclusion(uint32_t base, uint64_t& muestras) override;
   void EstadisticasOclusion(uint64_t valores[5]) const override;
   bool Dibujar(const PeticionDibujo& peticion) override;  // fh1_dk_dibujos.cpp
   EstadisticasDibujos EstadisticasDeDibujos() const override;
@@ -200,6 +228,7 @@ class RenderDk final : public DestinosNativos {
   uint64_t BorradosProfundidad() const override { return borrados_profundidad_; }
   void Estadisticas(uint64_t& copias, uint64_t& borrados, uint64_t& presentados, uint64_t& rechazos) const override;
   void TiempoGpu(uint64_t& nanosegundos, uint64_t& trabajos) const override;
+  float EscalaDr() const override { return escala_dr_pub_.load(std::memory_order_relaxed); }
   void InformeDeCuelgue() override;
   bool LeerResueltaEntera(uint32_t direccion, std::vector<uint8_t>& texeles, uint32_t& ancho, uint32_t& alto,
                           uint32_t& formato) override;
@@ -242,22 +271,56 @@ class RenderDk final : public DestinosNativos {
   // if 3D work was recorded since the last barrier, and after one before the next 3D work (HayTrabajo3D). The copy
   // engine runs its transfers one after another (non-pipelined, with flush), so transfers need nothing between them.
   void AntesDeTransferir();
-  void AntesDe3D();
+  void AntesDe3D(const uint64_t* destinos_escritos = nullptr, uint32_t n_destinos = 0,
+                 const DkResHandle* lecturas_ps = nullptr, uint32_t n_lecturas_ps = 0,
+                 const DkResHandle* lecturas_vs = nullptr, uint32_t n_lecturas_vs = 0);
+  void EmitirBarreraFragmentos();
+  void RegistrarLecturasPeligros(const DkResHandle* handles, uint32_t n);
+  // Scoped Maxwell hardware tiled caching (fh1_dk_tiled_cache): enabled only during multi-draw 3D passes with a depth
+  // target (after deferred clears) and always flushed + disabled before any barrier, clear, copy, target switch, or submit.
+  void DesactivarTiledCache(bool flush = true);
+  void ActivarTiledCacheSiToca(const std::array<ImagenDk*, 5>& imagenes, uint32_t n_colores, uint32_t ancho,
+                               uint32_t alto);
+  void ActivarTiledCache();
   bool trabajo_3d_sin_barrera_ = true;  // 3D work since the last Full barrier
   bool transferencia_sin_barrera_ = false;  // a transfer since the last Full barrier
   // A depth target's content changed behind the GPU's ZCULL data (a swap of images, a restore by copy): the next 3D
   // work invalidates it first (HowToDeko3d.md, section 6, item 6: deko3d only drops it when another address is bound).
   bool invalidar_zcull_ = false;
+  // Per-image RAW/WAR/WAW hazard tracker (fh1_dk_barreras_por_imagen): replaces coarse global rop/copy booleans.
+  RastreadorPeligros peligros_;
+  bool barreras_por_imagen_ = true;
+  bool tiled_cache_activo_ = false;
+  bool pase_admite_tiled_cache_ = false;
+  uint32_t pase_tile_w_ = 0, pase_tile_h_ = 0;
+  uint32_t tiled_cache_w_ = 0, tiled_cache_h_ = 0;
+  uint64_t pases_tiled_cache_ = 0, informe_pases_tiled_cache_ = 0;
   // Copies on the 3D engine (Copiar3D): a resolve as a draw that reads the source with texelFetch and writes the
   // destination as a render target (depth through gl_FragDepth). The 3D engine is several times faster than the copy
   // engine (0.78 ms per Mpixel), keeps compressed images compressed, and orders against draws with Fragments barriers
   // instead of Full ones. rop_sin_barrera_: render target writes since the last barrier that made them visible to
   // sampling; copia3d_pendiente_: a copy since then, which the next draw or clear waits for.
   bool Copiar3D(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto, ImagenDk& destino,
-                uint32_t dx, uint32_t dy, float escala = 1.0f, const DkShader* fs = nullptr, uint32_t ranura_estencil = 0);
+                uint32_t dx, uint32_t dy, float escala = 1.0f, const DkShader* fs = nullptr, uint32_t ranura_estencil = 0,
+                uint32_t ancho_destino = 0, uint32_t alto_destino = 0);
   bool rop_sin_barrera_ = true;
   bool copia3d_pendiente_ = false;
-  uint64_t copias_3d_ = 0, barreras_fragmentos_ = 0;
+  // copias_3d_: fullscreen-triangle copy draws actually issued on the 3D engine. copias_motor_: transfers actually
+  // issued through the experimental copy-engine branch (fh1_dk_copias_copyengine). Their pixels are tracked apart so
+  // the A/B is observable in every interval without per-copy stalls or allocations.
+  uint64_t copias_3d_ = 0, copias_motor_ = 0, pixeles_copias_3d_ = 0, pixeles_copias_motor_ = 0;
+  uint64_t barreras_fragmentos_ = 0;
+  // vinte68: the fragment shader a Copiar3D/CopiarCarasCubo3D call bound last (CopiarCarasCubo3D always binds
+  // &fs_copia_color_; Copiar3D binds the same set). The next copy call rebinds the identical fixed state only
+  // when some bind has happened in between: OlvidarEstado (end of every copy/clear/pass; also at work start)
+  // and every Dibujar entry (the draw path binds its own shaders/state) bump copia_epoca_, and each copy call
+  // records the epoca it bound at (after its own closing OlvidarEstado). Same commands to deko3d either way;
+  // the skip just restates nothing new. EmitirCieloPendiente also bumps (it binds at many entry points outside
+  // Dibujar/OlvidarEstado). MSAA copies never skip (their UBO sample select can differ call to call).
+  uint64_t copia_epoca_ = 1, copia_epoca_enlazada_ = 0;
+  const DkShader* copia_fs_enlazado_ = nullptr;
+  bool copia_color_enlazado_ = false;  // the last bind was the colour (masks != 0) variant of Copiar3D
+  bool copia_ms_enlazado_ = false;     // and the MSAA sample-select UBO contents can differ (handled by never skipping when ms)
   DkShader fs_copia_color_{}, fs_copia_profundidad_{};
   // Dynamic resolution: a colour copy between two scales (a bilinear stretch on the 3D engine, kFsCopiaEstirada).
   DkShader fs_copia_estirada_{};
@@ -300,7 +363,11 @@ class RenderDk final : public DestinosNativos {
   struct Resuelta {
     ImagenDk imagen;
     uint32_t formato_guest = 0;
+    uint32_t no_intercambiar_mascara = 0;  // bit k: k-th resolve of this texture in a frame needed RestaurarContenido
+    uint64_t fotograma_resolucion = UINT64_MAX;
+    uint8_t indice_resolucion_fotograma = 0;
     bool escrita = false;
+    bool en_cubo_directo = false;  // latest content resolved directly into cubemap slice (caras_cubo_directo_)
   };
   Resuelta* ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato, bool intercambio_rb,
                             bool profundidad, int32_t sesgo = 0, float escala = 1.0f);
@@ -335,6 +402,8 @@ class RenderDk final : public DestinosNativos {
   void CompletarBanda(ImagenDk& destino, uint32_t hasta, bool ligado, uint32_t i);
   // The bound pass's targets (EmpezarPase), for CompletarBanda in each draw.
   std::array<ImagenDk*, 5> imagenes_pase_{};
+  // High-water scissor bottom already checked against all bound targets in the current pass.
+  uint32_t pase_alto_cubierto_ = 0;
   // fh1_nativo_frontal_perezoso: the resolve of the scene to the front buffer is not copied. The Swap paints from the
   // render target (its clear is deferred until it is bound again, after the output pass); anything that would change
   // the target first, or a draw that samples the front buffer, makes the copy then (MaterializarFrontal).
@@ -345,17 +414,61 @@ class RenderDk final : public DestinosNativos {
     Resuelta* resuelta = nullptr;
     uint32_t ancho = 0, alto = 0;
   } frontal_;
-  uint32_t ultimo_frontal_ = 0;       // the front buffer of the last Swap
-  uint32_t frontal_obsoleta_ = 0;     // painted from its target: the texture itself was not written
-  bool frontal_apagado_ = false;      // a late read showed up: copies from then on
+  std::array<uint32_t, 2> ultimos_frontales_{0, 0};     // the front buffers of the last two Swaps (FH1 double-buffers)
+  std::array<uint32_t, 2> frontales_obsoletas_{0, 0};   // painted from their target: textures themselves were not written
+  uint64_t frontal_apagado_hasta_ = 0;                  // temporary cooldown after a late menu read (auto-resumes)
+  bool FrontalApagado() const { return fotograma_ < frontal_apagado_hasta_; }
   uint64_t frontales_ahorrados_ = 0, frontales_copiados_ = 0, bandas_completadas_ = 0;
+  // HUD telemetry (fh1_dk_dibujos.cpp): attempts and issued draws in format-10 HUD/UI passes, per frame and gaps
+  // between frames with them. An attempt is counted at draw entry; issued only when a format-10 draw command is
+  // actually emitted.
+  uint64_t hud_dibujos_ = 0, hud_fotogramas_ = 0, hud_huecos_ = 0, hud_hueco_max_ = 0, hud_ultimo_fotograma_ = 0;
+  uint32_t hud_min_ = UINT32_MAX, hud_max_ = 0;
+  uint64_t hud_intentos_fotograma_ = 0, hud_emitidos_fotograma_ = 0, hud_emitidos_ = 0;
+  uint64_t hud_fotogramas_sin_intento_ = 0, hud_fotogramas_todos_rechazados_ = 0;
+  uint64_t hud_ultimo_sin_intento_ = 0, hud_ultimo_todos_rechazados_ = 0;
+  uint64_t hud_ultimo_hueco_desde_ = 0, hud_ultimo_hueco_hasta_ = 0;
+  uint64_t informe_hud_dibujos_ = 0, informe_hud_fotogramas_ = 0, informe_hud_huecos_ = 0;
+  uint64_t informe_hud_emitidos_ = 0, informe_hud_sin_intento_ = 0, informe_hud_todos_rechazados_ = 0;
+  uint32_t hud_lineas_sin_intento_ = 0, hud_lineas_todos_rechazados_ = 0, hud_lineas_hueco_ = 0;
+  // Front-buffer source of successful paints and swaps without a source, per swap interval.
+  uint64_t frontales_pintados_destino_ = 0, frontales_pintados_resuelta_ = 0, frontales_sin_fuente_ = 0;
+  uint64_t informe_frontales_pintados_destino_ = 0, informe_frontales_pintados_resuelta_ = 0,
+           informe_frontales_sin_fuente_ = 0;
+  void AnotarDibujoHud();
+  void CerrarFotogramaHud(uint64_t fotograma_cerrado);
+  // Direct presentation painted from the render target without writing the resolved texture (lazy front). The record
+  // lets a later sample recover the exact pixels only while the target is provably the same image and write epoch;
+  // otherwise the stale resolved texture is never returned.
+  struct FrontalDirecto {
+    bool valido = false;
+    uint32_t base = 0;
+    const ImagenDk* destino_ptr = nullptr;   // painted target, verified in destinos_ before use
+    const ImagenDk* resuelta_ptr = nullptr;  // resolved image it would be copied into, verified in resueltas_
+    uint64_t serie_destino = 0;              // target image identity
+    uint64_t escritura_destino = 0;          // target write epoch at paint time
+    uint64_t serie_resuelta = 0;             // resolved image identity
+    uint32_t ancho = 0, alto = 0;
+    uint64_t fotograma = 0;
+  };
+  // FH1 double-buffers its front buffer across two addresses: keep one recoverable record per front buffer.
+  std::array<FrontalDirecto, 2> frontales_directos_{};
+  void OlvidarFrontalDirecto(uint32_t base);
+  bool MaterializarFrontalDirecto(FrontalDirecto& d);
+  bool MaterializarFrontalDirectoBase(uint32_t base);
+  // Default lazy front: drop a direct record without copying, invalidating the resolved texture it pointed at so its
+  // stale pixels are never returned. fh1_dk_frontal_directo_estricto keeps the eager preserve instead.
+  void DescartarFrontalDirecto(FrontalDirecto& d);
+  bool CopiarFrontalA(ImagenDk& origen, ImagenDk& destino, uint32_t ancho, uint32_t alto);
   void MaterializarFrontal();
-  // Before a target's content changes (a pass binds it, a clear, a band): the pending front copy from it is made.
-  void AntesDeCambiarDestino(const ImagenDk* destino) {
-    if (frontal_.pendiente && frontal_.destino == destino) {
-      MaterializarFrontal();
-    }
-  }
+  // Before a target's content changes (a pass binds it, a clear, a band): the pending front copy from it is made. A
+  // directly presented front is copied eagerly only with fh1_dk_frontal_directo_estricto; by default it is dropped
+  // and its resolved texture invalidated (no eager full-screen copy on target reuse).
+  void AntesDeCambiarDestino(const ImagenDk* destino);
+  // Before a target is destroyed, parked or has its image swapped: a direct-presented front is copied eagerly only
+  // with fh1_dk_frontal_directo_estricto, otherwise dropped and invalidated, so a later sample never sees recycled
+  // pixels.
+  void AntesDeSoltarDestino(const ImagenDk* destino);
   // The images (and descriptors) of a render target and a resolved texture of the same size and format change places:
   // the resolve without a copy.
   void IntercambiarImagenes(ImagenDk& destino, ImagenDk& resuelta);
@@ -404,6 +517,15 @@ class RenderDk final : public DestinosNativos {
   // guest's byte order, once that work's fence has passed: the Vulkan path's LeerResuelta and EscribirLecturas.
   void LeerResuelta(const RegistrosCopia& reg, const ImagenDk& imagen, int32_t x0, int32_t y0, uint32_t dx,
                     uint32_t dy, uint32_t ancho, uint32_t alto);
+  // FH1-nx Phase 2: on-demand synchronous full-resolution read-back to guest memory (Photo Mode,
+  // Big Shot, Online Photo, Storefront Car/Livery Thumbnails, Livery Bake, Photo Focus WorldDepth).
+  void LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& imagen, uint32_t base_resuelta,
+                            uint32_t dx, uint32_t dy, uint32_t ancho, uint32_t alto, uint32_t pitch_destino,
+                            uint32_t alto_destino);
+  void LeerProfundidadSincrona(const RegistrosCopia& reg, const ImagenDk& imagen, uint32_t base_resuelta,
+                               uint32_t dx, uint32_t dy, uint32_t ancho, uint32_t alto, uint32_t pitch_destino,
+                               uint32_t alto_destino, bool profundidad_flotante);
+  uint8_t* AsegurarBloqueLecturaSincrona(uint32_t bytes, DkGpuAddr& gpu_addr);
   // The read-backs of work slot `ranura`, whose fence has passed.
   void EscribirLecturas(uint32_t ranura);
   // Those of the submitted works whose fence has passed, without waiting (once per frame).
@@ -415,6 +537,11 @@ class RenderDk final : public DestinosNativos {
   // The marks of the work last recorded in slot `ranura`, once its fence has passed: time per category, the whole
   // work, and the GPU idle gap since the previous work.
   void LeerMarcasGpu(uint32_t ranura);
+  // Asynchronous Maxwell DkCounter_SamplesPassed occlusion queries in nucleo_'s report block (after timestamps).
+  void AbrirTramoOclusion();
+  void CerrarTramoOclusion(bool es_final);
+  void LeerOclusionesGpu(uint32_t ranura);
+  void LeerOclusionesTerminadas();
   struct LecturaDk {
     uint32_t offset = 0;  // in the slot's part of lectura_bloque_
     uint32_t base = 0;    // RB_COPY_DEST_BASE
@@ -429,16 +556,59 @@ class RenderDk final : public DestinosNativos {
     uint64_t trabajo = 0;  // the work they were recorded in
     uint32_t usados = 0;   // bytes of the slot's part of lectura_bloque_
   };
+  struct LecturaDiferida {
+    DkImage imagen{};
+    uint64_t serie = 0;
+    uint32_t offset = 0;
+    uint32_t dx = 0, dy = 0, ancho = 0, alto = 0;
+  };
+  std::vector<LecturaDiferida> lecturas_diferidas_;
+  void EmitirLecturasDiferidas(uint64_t solo_serie = 0);
 
   // ---- Output (fh1_dk_destinos.cpp)
   bool CrearShadersSalida();
   const DkShader* ShaderRampa(uint32_t variante);
+  const DkShader* ShaderFsrEasu(uint32_t variante);
+  const DkShader* ShaderFsrRcas(uint32_t variante);
   bool PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alto_salida, const ImagenDk& origen, uint32_t ancho,
                     uint32_t alto);
-  // SMAA on the output (fh1_dk_smaa.cpp): origen (ancho x alto) smoothed into smaa_salida_.
+  // Port 730 (renut_ms_layer_resolve): 3D-engine direct-to-cube-face resolve with scale (zero DkBarrier_Full).
+  struct CaraCubo3D {
+    uint32_t nivel = 0;
+    uint32_t cara = 0;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    const ImagenDk* origen = nullptr;
+  };
+  bool CopiarCarasCubo3D(ImagenDk& cubo, const CaraCubo3D* caras, uint32_t n_caras, float escala);
+  // Direct cubemap slice resolve: maps resolved face/mip guest addresses directly to their cubemap slice so
+  // Copiar() renders straight into (cubo, nivel, cara) instead of copying 54x into 2D Resueltas + 54x again.
+  struct DestinoCaraCubo {
+    uint64_t clave_cubo = 0;
+    uint64_t serie_cubo = 0;
+    uint8_t nivel = 0;
+    uint8_t cara = 0;
+    uint16_t ancho = 0;
+    uint16_t alto = 0;
+    uint16_t ancho_res = 0;
+    uint16_t alto_res = 0;
+    DkImageFormat formato = DkImageFormat_None;
+    int32_t sesgo = 0;
+    bool intercambio_rb = false;
+  };
+  std::unordered_map<uint32_t, DestinoCaraCubo> caras_cubo_directo_;
+  std::unordered_set<uint32_t> caras_cubo_bloqueadas_;
+  void MaterializarCaraCubo2D(uint32_t base);
+  // SMAA on the output (fh1_dk_smaa.cpp): origen (ancho x alto) smoothed into smaa_salida_, or directly into
+  // destino_directo (ancho_salida x alto_salida, with optional DR upscale, clamped sharpen, and inline gamma ramp)
+  // to skip the extra full-screen output pass at both 1.0x and dynamic resolution.
   bool CrearShadersSmaa();
+  bool CrearShadersSmaaRampa();
+  bool CrearShadersSmaaDr(bool con_rampa, bool con_nitidez);
   bool CrearImagenesSmaa(uint32_t ancho, uint32_t alto);
-  bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado);
+  bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
+                   DkImage* destino_directo = nullptr, uint32_t ancho_salida = 0, uint32_t alto_salida = 0,
+                   bool con_rampa = false, float nitidez = 0.0f);
   void RecalcularRampa();
   void GuardarCacheSiHaceFalta(bool ya);
   void InformePeriodico();
@@ -456,7 +626,8 @@ class RenderDk final : public DestinosNativos {
   bool CalcularEntrada(const PeticionDibujo& p, EntradaVerticesDk& entrada);
   uint32_t CalcularEncuadre(const PeticionDibujo& p, uint32_t vte, uint32_t modo_sc, float viewport[6],
                             EncuadreRenut& renut, DkScissor& tijera);
-  bool EmpezarPase(const uint64_t claves[5], uint32_t pitch);
+  bool EmpezarPase(const uint64_t claves[5], uint32_t pitch, const DkResHandle* texturas_ps = nullptr,
+                   uint32_t n_texturas_ps = 0, const DkResHandle* texturas_vs = nullptr, uint32_t n_texturas_vs = 0);
   // The DKSH of a library shader for that specialization value (masked) and, for a vertex shader, the
   // interpolators it keeps. nullptr if it cannot be had (logged once).
   // `variante_ps` (pixel shaders): kVariante* flags (fh1_dk_dibujos.cpp), part of the DKSH cache key; 0 is the
@@ -464,28 +635,98 @@ class RenderDk final : public DestinosNativos {
   // FH1-nx: the DKSH of a game shader's variant: the specialization constants it declares at `valores` (the rest
   // at their defaults) and, for a vertex shader, its inputs rebuilt from the draw's table (RemapearEntradas).
   // nullptr if it cannot be compiled (logged once).
-  const DkShader* ShaderDe(const EntradaShader& entrada, std::span<const fh1::deko::ConstanteEspecializacion> valores,
+  // FH1-nx: a game shader's GLSL (from the package, by the container's hash), the constants it declares and what it
+  // binds. `listo` once read; `glsl` empty if the package does not have it.
+  struct InfoShader {
+    struct TexturaPre {
+      uint16_t tipo = 0;             // 0 = kSinPalabra (empty), else 12/13/14
+      uint8_t registro = 0;          // 0..31
+      uint8_t registro_sampler = 0;  // 0..31
+    };
+    bool listo = false;
+    bool tiene_ranuras_atadas = false;  // declares boundslot constants 958..961
+    bool saltar_vs = false;             // precomputed fh1_dk_saltar_vs match (InfoDe)
+    bool descarta_glsl = true;          // PS has intrinsic discard beyond 903 alpha-test & 900 blend-skip
+    bool escribe_z_glsl = false;        // PS writes gl_FragDepth
+    bool txq_sin_normalizar = false;    // PS divides unnormalized pixel coords by textureSize (DR needs guest dims via UBO 3)
+    uint16_t mascara_entradas = 0;      // bit n: declares input unpack constant 940 + n
+    uint8_t n_texturas_pre = 0;
+    uint32_t mascara_ranuras_tex = 0;   // union of (1<<registro)|(1<<registro_sampler) across all textures
+    std::array<TexturaPre, 32> texturas_pre{};
+    std::string glsl;
+    std::vector<fh1::deko::ConstanteEspecializacion> declaradas;
+    std::vector<uint16_t> booleanos;  // declared Xenos boolean indices (id - 1000, in [0, 255])
+    fh1::deko::UsoShader uso;
+  };
+  InfoShader& InfoDe(const EntradaShader& entrada);
+  const DkShader* ShaderDe(const EntradaShader& entrada, const InfoShader& info,
+                           std::span<const fh1::deko::ConstanteEspecializacion> valores,
                            const EntradaVerticesDk* entrada_vs = nullptr, bool especulativa = false);
-  const DkShader* ShaderDeLento(const EntradaShader& entrada, std::span<const fh1::deko::ConstanteEspecializacion> valores,
+  const DkShader* ShaderDeLento(const EntradaShader& entrada, const InfoShader& info,
+                                std::span<const fh1::deko::ConstanteEspecializacion> valores,
                                 const EntradaVerticesDk* entrada_vs, bool especulativa);
   struct UltimaBusquedaShader {
     const EntradaShader* entrada = nullptr;
     const DkShader* resultado = nullptr;
     uint64_t clave_entradas = 0;
     uint32_t n = 0;
-    std::array<fh1::deko::ConstanteEspecializacion, 48> valores{};
+    std::array<fh1::deko::ConstanteEspecializacion, 72> valores{};
   };
-  std::array<UltimaBusquedaShader, 4> ultima_busqueda_{};
-  // FH1-nx: a game shader's GLSL (from the package, by the container's hash), the constants it declares and what it
-  // binds. `listo` once read; `glsl` empty if the package does not have it.
-  struct InfoShader {
-    bool listo = false;
-    std::string glsl;
-    std::vector<fh1::deko::ConstanteEspecializacion> declaradas;
-    fh1::deko::UsoShader uso;
+  // 64-entry direct-mapped cache per (vertex/pixel, generic/speculative) kind so draws across
+  // dozens of materials/variants in a frame do not thrash ShaderDe.
+  std::array<std::array<UltimaBusquedaShader, 64>, 4> ultima_busqueda_{};
+  // Direct-mapped draw-level VS/PS caches: bypasses valores_vs/valores_ps construction and ShaderDe
+  // memcmp completely for steady-state shaders. Invalidated when RecogerCompilaciones adds new DKSH.
+  struct EntradaDrawVs {
+    const EntradaShader* vs = nullptr;
+    const EntradaVerticesDk* entrada = nullptr;
+    const DkShader* resultado = nullptr;
+    uint32_t generacion = 0;
+    uint32_t leidas = 0;
+    uint32_t fijadas = 0, bajas = 0, altas = 0;
+    uint32_t vs_inputs = ~0u;
+    uint16_t bool_bits = 0;
+    uint8_t flags = 0;
+    uint8_t fue_espec = 0;
   };
-  InfoShader& InfoDe(const EntradaShader& entrada);
+  struct EntradaDrawPs {
+    const EntradaShader* ps = nullptr;
+    const DkShader* resultado = nullptr;
+    uint32_t generacion = 0;
+    uint32_t ceros = 0;
+    uint16_t bool_bits = 0;
+    uint16_t recorte = 0;
+    uint8_t estado = 0;  // (alfa_fn & 0xF) | ((modo_mezcla & 0x3) << 4) | (temprana << 6) | (txq_guest << 7)
+    uint8_t fue_espec = 0;
+    uint16_t pad = 0;
+  };
+  static_assert(sizeof(EntradaDrawVs) == 56, "EntradaDrawVs compact 56-byte entry");
+  static_assert(sizeof(EntradaDrawPs) == 32, "EntradaDrawPs compact 32-byte entry");
+  std::array<EntradaDrawVs, 2048> cache_draw_vs_{};
+  std::array<EntradaDrawPs, 2048> cache_draw_ps_{};
+  EntradaDrawVs ultimo_dvs_{};
+  EntradaDrawVs previo_dvs_{};  // 1-entry L1 secondary before 96 KB cache_draw_vs_
+  uint64_t ultimo_dvs_bool_gen_ = 0;
+  EntradaDrawPs ultimo_dps_{};
+  EntradaDrawPs previo_dps_{};  // 1-entry L1 secondary before 64 KB cache_draw_ps_
+  uint64_t ultimo_dps_pase_serie_ = UINT64_MAX;
+  uint64_t ultimo_dps_bool_gen_ = 0;
+  uint32_t ultimo_dps_mascaras_ = UINT32_MAX;
+  bool ultimo_dps_rapido_valido_ = false;
+  bool provisionales_pendientes_ = false;
+  uint32_t generacion_shaders_ = 1;
   void RecogerCompilaciones();
+  [[gnu::noinline, gnu::cold]] void CortarEtapaLento(uint32_t etapa, uint64_t& marca_etapa, uint64_t& espera_etapa);
+  struct CacheRanuraFetch;
+  [[gnu::noinline]] void ResolverRanuraFetchLento(const uint32_t* fetch, uint16_t tipo, uint64_t sgen,
+                                                  CacheRanuraFetch& rf, bool forzar);
+  [[gnu::noinline]] void EnlazarTexturas(const uint32_t* r, const InfoShader& info,
+                                         std::array<DkResHandle, 32>& handles, uint32_t& n,
+                                         uint64_t* valido_hasta_out, uint32_t* mascara_out,
+                                         bool* tiene_resuelta_out, uint32_t (*txq_dims_out)[4],
+                                         uint32_t& tex0_ancho, uint32_t& tex0_alto,
+                                         uint32_t& tex0_formato, uint32_t& tex0_sampler,
+                                         bool forzar, bool* frescas_out);
 
   // ---- Textures, samplers and descriptors (fh1_dk_texturas.cpp)
   struct FormatoDk {
@@ -506,8 +747,11 @@ class RenderDk final : public DestinosNativos {
   // `valido_hasta`: the last frame the answer holds without asking again (a game texture until its next fingerprint
   // check; resolved textures and cubemaps, this frame only).
   uint32_t PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint32_t& ancho, uint32_t& alto, bool& puntual,
-                           uint64_t& valido_hasta);
+                           uint64_t& valido_hasta, bool& es_resuelta_out, bool forzar = false,
+                           bool* fresco_out = nullptr);
   uint32_t VistaDe(const ImagenDk& imagen, uint32_t swizzle_guest, uint16_t swizzle_host);
+  uint32_t VistaDeSliceCubo(const ImagenDk& imagen, uint32_t nivel, uint32_t cara, uint32_t swizzle_guest,
+                            uint16_t swizzle_host);
   uint32_t SamplerDe(const uint32_t* f, bool puntual);
   uint32_t VaciaDe(uint16_t tipo_shader) const;
   bool LeerNivel(uint64_t direccion, bool mosaico, uint32_t pitch_bloques, uint64_t fila_bytes, const FormatoDk& tf,
@@ -520,7 +764,10 @@ class RenderDk final : public DestinosNativos {
   void LiberarDescriptoresDe(uint64_t serie);
   void EscribirDescriptorImagen(uint32_t ranura, const DkImageView& vista);
   void SoltarTexturasSiHaceFalta();
+  void RecortarDestinosSiHaceFalta();
   uint64_t siguiente_intento_descriptores_ = 0;
+  uint64_t siguiente_recorte_destinos_ = 0;
+  size_t cubeta_texturas_ = 0;  // incremental bucket cursor for smooth texture eviction
 
   deko::BaseDeko3d& proveedor_;
   const fh1::deko::PaqueteGlsl& paquete_;
@@ -536,7 +783,24 @@ class RenderDk final : public DestinosNativos {
   // Render targets, resolved textures
   std::unordered_map<uint64_t, ImagenDk> destinos_;
   std::unordered_map<uint64_t, ImagenDk> profundidades_;
+  // Port 593 (renut_dynamic_keep_sets): park scaled color/depth targets across DR transitions (0-alloc ping-pong).
+  std::unordered_multimap<uint64_t, ImagenDk> destinos_aparcados_;
+  std::unordered_multimap<uint64_t, ImagenDk> profundidades_aparcadas_;
   std::unordered_map<uint32_t, Resuelta> resueltas_;
+  // 128-entry direct-mapped fast cache (positive & negative) for TexturaResuelta(); invalidated on map/escrita change.
+  struct EntradaResueltaRapida {
+    uint32_t direccion = 0;
+    uint32_t gen = 0;
+    const ImagenDk* imagen = nullptr;
+  };
+  std::array<EntradaResueltaRapida, 128> resueltas_rapida_{};
+  uint32_t resueltas_gen_ = 1;
+  void InvalidarResueltasRapida() {
+    if (++resueltas_gen_ == 0) {
+      resueltas_rapida_.fill({});
+      resueltas_gen_ = 1;
+    }
+  }
   // FH1-nx (fh1_dk_conservar_resueltas): the resolved textures an address had before another size or format took
   // it, kept to be taken back instead of creating an image again (FH1 alternates them every frame).
   std::unordered_multimap<uint32_t, Resuelta> resueltas_aparcadas_;
@@ -545,12 +809,22 @@ class RenderDk final : public DestinosNativos {
   DkMemBlock lectura_bloque_ = nullptr;
   uint8_t* lectura_cpu_ = nullptr;
   DkGpuAddr lectura_gpu_ = 0;
+  // FH1-nx Phase 2: lazily allocated staging block for on-demand full-res read-backs (0 bytes during normal play).
+  DkMemBlock lectura_sincrona_bloque_ = nullptr;
+  uint8_t* lectura_sincrona_cpu_ = nullptr;
+  DkGpuAddr lectura_sincrona_gpu_ = 0;
+  uint32_t lectura_sincrona_bytes_ = 0;
+  uint64_t lecturas_sincronas_ = 0;
   uint64_t lecturas_hechas_ = 0, lecturas_escritas_ = 0, lecturas_sin_sitio_ = 0;
   std::unordered_map<uint32_t, float> media_lectura_;  // per RB_COPY_DEST_BASE: the mean byte of its last read-back written to the game
   uint32_t lecturas_registradas_ = 0;                    // frozen read-backs logged (capped)
   // GPU time: timestamps at the start and the end of each work's command list (the pre-list's uploads before it are
   // not counted). Totals since start, as TiempoGpu gives them.
   std::vector<std::vector<uint8_t>> marcas_;  // per slot: the category starting at each timestamp
+  static constexpr uint32_t kRanurasOclusion = 3;
+  static constexpr uint32_t kReportesOclusionPorRanura = 1024;  // 512 begin/end spans per slot
+  EstadoOclusionDk<kRanurasOclusion, kReportesOclusionPorRanura> oclusion_;
+  std::array<uint64_t, kRanurasOclusion> oclusion_trabajo_{};
   uint64_t gpu_ns_ = 0, gpu_trabajos_ = 0;
   std::array<uint64_t, kGpuCategorias> gpu_categorias_ns_{};
   uint64_t marca_fin_previa_ = 0;  // raw end timestamp of the last work read
@@ -561,10 +835,13 @@ class RenderDk final : public DestinosNativos {
  private:
   std::atomic<double> sobre_50_pct_{0.0};
   // The report's detail (2026-11-13): draws by the bound pass's GPU category, depth-only draws outside the shadow
-  // maps, and every frame's time in the interval (for its percentiles).
+  // maps, and every frame's time in the interval (for its percentiles), unrounded nanoseconds. corrida_ keeps the
+  // bounded, warmup-excluded last 600 s window for the exact nearest-rank run p99.
   std::array<uint64_t, kGpuCategorias> dibujos_cat_{}, informe_dibujos_cat_{};
   uint64_t dibujos_solo_z_ = 0, informe_solo_z_ = 0;
-  std::vector<uint32_t> cuadros_us_;
+  std::vector<uint64_t> cuadros_ns_;
+  fh1::nativo::VentanaCuadros corrida_;
+  uint64_t corrida_primer_swap_ns_ = 0;
   // fh1_nativo_saltar_borrados_repetidos: per image (its serie), the last clear value while nothing has been
   // drawn since (the global draw count then).
   struct EstadoBorrado {
@@ -586,23 +863,28 @@ class RenderDk final : public DestinosNativos {
   // Pixel shader variants in use (report): early depth, glow natural or soft.
   uint64_t dibujos_z_temprana_ = 0, dibujos_resplandor_ = 0;
   // fh1_dk_recorte_faros: headlight pool passes cut to their light, off screen, left full screen; pixels not drawn.
+  // faros_shader_ counts every pool pass; faros_sin_recorte_ is broken down by the check that refused it.
   uint64_t faros_vistos_ = 0, faros_fuera_ = 0, faros_sin_recorte_ = 0, faros_pixeles_ahorrados_ = 0;
+  uint64_t faros_shader_ = 0, faros_gate_ = 0, faros_galleta_ = 0, faros_rampa_ = 0;
+  uint64_t faros_rect_const_ = 0, faros_rect_det_ = 0, faros_rect_vte_ = 0, faros_rect_camara_ = 0,
+           faros_rect_vacia_ = 0;
 
   // Textures, samplers, descriptors. Image descriptors: 0-2 the empty 2D, 3D and cube textures, then on demand.
   // A freed slot waits for the fence of the slot it was freed in.
   std::unordered_map<uint64_t, TexturaDk> texturas_;
-  CacheDirecta<uint64_t, TexturaDk> cache_texturas_;  // forgets a key on erase
+  CacheDirecta<uint64_t, TexturaDk, 12> cache_texturas_;  // 4096 entries (2-way); forgets a key on erase
   uint64_t bytes_texturas_ = 0;
   // Texture checks (the Vulkan path's C3): the sampled recheck of stable textures (fh1_nativo_huellas_muestreo,
   // its guard: the first kMuestrasAComprobar stable rechecks compute both hashes) and the per-frame budget
   // (fh1_nativo_huellas_kb_fotograma). Counters are totals.
   static constexpr uint64_t kMuestrasAComprobar = 3000;
   static constexpr uint32_t kAplazamientoMax = 8;
-  // Guest addresses whose sample missed a change the whole hash saw: always rechecked whole (at most this many,
-  // then sampling is off for all).
-  static constexpr size_t kBasesSinMuestraMax = 4;
+  // Guest addresses whose sample missed a change the whole hash saw: always rechecked whole (per-address cap;
+  // pruned on texture eviction so sampling is never disabled globally).
+  static constexpr size_t kBasesSinMuestraMax = 256;
   std::unordered_set<uint32_t> bases_sin_muestra_;
   int32_t muestreo_huellas_ = -1;  // -1: not read yet; 0: off; N: 1 in N stable rechecks is whole
+  uint32_t intervalo_max_huellas_ = 64;  // fh1_nativo_huellas_intervalo_max
   uint64_t presupuesto_huellas_ = 0;  // bytes per frame, 0 = no limit
   uint64_t fotograma_huellas_ = 0, bytes_huella_fotograma_ = 0;
   uint64_t muestras_comprobadas_ = 0, muestras_aciertos_ = 0, muestras_distintas_ = 0;
@@ -610,28 +892,113 @@ class RenderDk final : public DestinosNativos {
   uint64_t informe_bytes_huella_ = 0, informe_bytes_ahorrados_muestra_ = 0, informe_muestras_aciertos_ = 0;
   uint64_t informe_huellas_aplazadas_ = 0;
   std::unordered_map<uint64_t, uint32_t> vistas_;                  // (serie, swizzles) -> descriptor
-  CacheDirecta<uint64_t, uint32_t> cache_vistas_;                 // forgets a key on erase
+  CacheDirecta<uint64_t, uint32_t, 11> cache_vistas_;              // 2048 entries (2-way); forgets a key on erase
   std::unordered_map<uint64_t, std::vector<uint64_t>> vistas_por_serie_;
   std::vector<uint32_t> descriptores_libres_;
   std::vector<std::vector<uint32_t>> descriptores_por_liberar_;  // per work slot
+  // Per image descriptor slot: ImagenDk::serie for dynamic (UsageRender) images, 0 for static game textures.
+  // ranuras_con_serie_ is a compact 1-bit-per-slot pre-filter (2 KB for 16,384 descriptors vs 128 KB for
+  // serie_por_ranura_) so static textures (~95% of draw bindings) never touch serie_por_ranura_.
+  std::vector<uint64_t> serie_por_ranura_;
+  std::vector<uint64_t> ranuras_con_serie_;
+  uint64_t ranuras_serie_epoca_ = 1;
+  void FijarSerieRanura(uint32_t ranura, uint64_t serie) {
+    if (ranura >= serie_por_ranura_.size()) {
+      return;
+    }
+    if (serie_por_ranura_[ranura] == serie) {
+      return;
+    }
+    serie_por_ranura_[ranura] = serie;
+    ++ranuras_serie_epoca_;
+    const uint64_t bit = uint64_t(1) << (ranura & 63u);
+    if (serie) {
+      ranuras_con_serie_[ranura >> 6] |= bit;
+    } else {
+      ranuras_con_serie_[ranura >> 6] &= ~bit;
+    }
+  }
+  uint64_t SerieDeRanura(uint32_t ranura) const {
+    if (ranura >= serie_por_ranura_.size()) [[unlikely]] {
+      return 0;
+    }
+    if (((ranuras_con_serie_[ranura >> 6] >> (ranura & 63u)) & 1ull) == 0) [[likely]] {
+      return 0;
+    }
+    return serie_por_ranura_[ranura];
+  }
   uint32_t siguiente_descriptor_ = 8;
-  std::unordered_map<uint32_t, uint32_t> samplers_;  // key -> descriptor
+  std::unordered_map<uint32_t, uint32_t> samplers_;
+  // 256-entry L1-resident direct-mapped sampler cache (.second = ranura + 1, 0 = empty).
+  std::array<std::pair<uint32_t, uint32_t>, 256> sampler_rapido_{};  // key -> descriptor
   uint32_t siguiente_sampler_ = 1;
   std::array<ImagenDk, 3> vacias_;
+  ImagenDk vacia_blanca_;  // slot 3: 1x1 white (1.0) 2D texture for unresolved depth formats (k_24_8 / k_24_8_FLOAT)
   ImagenDk mascara_luz_;  // FH1-nx: the shadow mask with shadows off: every pixel lit (descriptor kRanuraMascaraLuz)
   uint64_t mascara_resuelta_en_ = 0;  // the frame of the game's last resolve of the mask
-  std::vector<uint8_t> temporal_;  // untiled texture levels before they go to the upload ring
-  // Per fetch constant, within one frame: the slot, the size and whether it is a point sample.
+  std::vector<uint8_t> temporal_;       // untiled texture levels before they go to the upload ring
+  std::vector<uint8_t> temporal_conv_;  // CPU-converted texels (DXT3A->R8, exp_adjust/gamma/mixed-sign->16F)
+  // Ports 654/658/712 (renut_draw_hot_line): all per-draw switches packed onto ONE 64-byte cache line
+  // refreshed at startup and once per Swap (zero scattered static-const BSS lines or per-draw REXCVAR_GET).
+  struct alignas(64) DrawHot {
+    int32_t voltear_y = 0;
+    int32_t volcar_copia = -1;
+    int32_t sombras_sesgo_const = 0;
+    int32_t sombras_sesgo_pend = 0;
+    uint8_t tabla_entradas = 1;
+    uint8_t compilar_en_fondo = 1;
+    uint8_t anticipar_geometria = 1;
+    uint8_t saltar_invisibles = 1;
+    uint8_t sin_ps_sin_color = 1;
+    uint8_t ps_solo_alfa = 1;
+    uint8_t sombras_sin_veg = 0;
+    uint8_t lejanas_sin_veg = 0;
+    uint8_t alias_mascara = 1;
+    uint8_t recorte_faros = 1;
+    uint8_t aplazar_cielo = 1;
+    uint8_t stencil_inerte = 1;
+    uint8_t solo_posicion = 1;
+    uint8_t especializar_vs = 1;
+    uint8_t especializar_entradas = 1;
+    uint8_t booleanos_constantes = 1;
+    uint8_t salidas_vs = 1;
+    uint8_t z_temprana = 1;
+    uint8_t z_temprana_opacos = 1;
+    uint8_t alfa_constante = 1;
+    uint8_t recorte_salidas = 1;
+    uint8_t mezcla_salto = 1;
+    uint8_t enlace_parcial = 1;
+    uint8_t por_diferencias = 1;
+    uint8_t por_sucias = 1;
+    uint8_t perfil_variantes = 0;
+    uint8_t perfil_barrera = 0;
+  };
+  static_assert(sizeof(DrawHot) <= 64, "DrawHot must fit in one 64-byte Cortex-A57 L1D cache line");
+  DrawHot hot_{};
+  void RefrescarCalientes();
+
+  // Per fetch constant, within one frame: 4-way set-associative 2K memo (164 KiB, fits cleanly in L2).
   struct CacheFetch {
     std::array<uint32_t, 6> fetch{};
     uint64_t fotograma = UINT64_MAX;
     uint64_t valido_hasta = 0;
     uint64_t generacion = 0;
+    uint64_t generacion_resueltas = 0;
     uint32_t ranura = 0, sampler = 0, ancho = 0, alto = 0;
     uint16_t tipo = 0;  // FH1-nx: the dimension it was prepared for (D3DXPARAMETER_TYPE)
+    bool es_resuelta = false;
+    // Frame in which the bound texture passed whole current-frame validation (resolved/empty results count as proven by
+    // their generation); a HUD/UI hit requires this to be the current frame.
+    uint64_t validado_entero = 0;
   };
-  std::array<CacheFetch, 512> cache_fetch_{};
-  uint64_t generacion_texturas_ = 1;  // goes up when a resolved texture appears or changes size
+  static constexpr size_t kCacheFetchSets = 512;  // 512 x 4 = 2,048 entries (~164 KiB)
+  struct CacheFetchSet {
+    CacheFetch vias[4]{};
+    uint8_t victima = 0;
+  };
+  std::unique_ptr<CacheFetchSet[]> cache_fetch_sets_;
+  uint64_t generacion_texturas_ = 1;  // goes up when a new resolved address appears or memory textures are evicted
+  uint64_t generacion_resueltas_ = 1;  // goes up when an existing resolved texture swaps image or changes swizzle
 
   // Shaders
   std::unordered_map<const EntradaShader*, InfoShader> info_shaders_;
@@ -727,7 +1094,7 @@ class RenderDk final : public DestinosNativos {
 
   // Vertex input (the same VS with the same patched fetches gives the same input)
   std::unordered_map<uint64_t, std::unique_ptr<EntradaVerticesDk>> entradas_;
-  CacheDirecta<uint64_t, std::unique_ptr<EntradaVerticesDk>> cache_entradas_;  // never erased
+  CacheDirecta<uint64_t, std::unique_ptr<EntradaVerticesDk>, 11> cache_entradas_;  // 2048 entries (2-way); never erased
   const EntradaShader* entrada_vs_ = nullptr;
   uint64_t entrada_generacion_ = UINT64_MAX;
   const EntradaVerticesDk* entrada_actual_ = nullptr;
@@ -759,10 +1126,35 @@ class RenderDk final : public DestinosNativos {
     uint32_t stencil[2] = {};
     bool reinicio = false;
     const EntradaVerticesDk* entrada = nullptr;
+    uint32_t vs_inputs_actual = ~0u;     // vs_inputs mask of currently bound g_.vs
+    uint32_t vs_inputs_atributos = ~0u;  // masked attribute set currently bound on the GPU
     std::array<DkResHandle, 32> texturas{};
     uint32_t n_texturas = 0;
+    std::array<DkResHandle, 16> texturas_vs{};
+    uint32_t n_texturas_vs = 0;
     DkGpuAddr ubo[3] = {};
-    bool ventana = false;  // FH1-nx: the memory window (SSBO 15) bound
+    DkGpuAddr ubo_compartidas_fs = 0;
+    DkGpuAddr ubo_compartidas_gs = 0;
+    DkGpuAddr ventana_base = 0;  // FH1-nx: the memory window (SSBO 15) base address bound (0 = none)
+    DkGpuAddr idx_dir = 0;       // bound index buffer GPU VA (0 = unknown/unbound)
+    uint32_t idx_fmt = UINT32_MAX;  // bound DkIdxFormat (UINT32_MAX = unknown)
+    // Consecutive-draw vertex stream memo (valid while corresponding bit of vtx_mascara is set & epoca matches).
+    std::array<const uint8_t*, 16> vtx_datos{};
+    std::array<uint32_t, 16> vtx_bytes{};
+    std::array<uint32_t, 16> vtx_orden{};
+    std::array<uint64_t, 16> vtx_epoca{};
+    // Raw guest inputs for fast state-diff skip when g_.valido is true (veinte44).
+    uint32_t raw_raster = 0;
+    uint32_t raw_color_mask = 0;
+    uint32_t raw_mezclas[4] = {};
+    uint32_t raw_ds_flags = 0;
+    uint32_t raw_ds_ctrl = 0;
+    uint32_t raw_mezcla_constante[4] = {};
+    float raw_viewport[6] = {};
+    uint64_t viewport_pase_serie = UINT64_MAX;
+    uint32_t viewport_alto_destilado = 0;
+    bool viewport_primer_mosaico = false;
+    uint64_t texturas_ps_version = 0;  // EntradaTexturasPs::version bound on DkStage_Fragment when valido
   } g_;
   // The deferred sky: its whole state as the draw left it in g_, and what g_ does not hold.
   struct CieloDk {
@@ -773,6 +1165,7 @@ class RenderDk final : public DestinosNativos {
     DkGpuAddr indices = 0;
     DkPrimitive primitiva = DkPrimitive_Triangles;
     uint32_t n_indices = 0, vmin = 0, cuenta = 0;
+    bool hud = false;  // this deferred draw came from a format-10 HUD/UI pass (counts as an issued HUD draw)
   };
   CieloDk cielo_{};
   bool cielo_pendiente_ = false;
@@ -796,6 +1189,7 @@ class RenderDk final : public DestinosNativos {
     uint32_t numero = 0, espec = 0, variante = 0;
     bool vertices = false;
     uint32_t registros = 0, bytes_codigo = 0, scratch = 0;
+    uint32_t vs_inputs = ~0u;  // DKSH SPH imap_generic_vector mask of generic vertex attributes actually read
   };
   std::unordered_map<const DkShader*, DatosShaderDk> datos_shaders_;
   std::unordered_set<const DkShader*> constantes_registradas_;  // pixel shaders whose constants the variants logged
@@ -814,7 +1208,8 @@ class RenderDk final : public DestinosNativos {
     // 0: the draw. Otherwise an extra copy of the draw before it (the repeat test): 1 identical, 2 with sampler 0,
     // 3 with the empty 1x1 textures, 4 writing only target 0 (fh1_dk_perfil_variantes).
     uint32_t repeticion;
-    // Not zero: a 3D engine copy (Copiar3D), timed whole (the barrier, the state, the draw): ancho/alto its size,
+    // Not zero: a copy timed whole (the barrier, the state, the draw or transfer). 1 = 3D engine draw (Copiar3D),
+    // 2 = experimental copy-engine transfer (fh1_dk_copias_copyengine). ancho/alto its size,
     // tex_ancho/tex_alto its source's size, tex_formato its source's samples, texturas 1 when it writes depth,
     // tex_sampler its exponent scale as bits (2026-11-18: where the copies' 6-8 ms a frame go).
     uint32_t copia = 0;
@@ -858,16 +1253,37 @@ class RenderDk final : public DestinosNativos {
   std::unordered_set<uint64_t> saltados_vs_;  // fh1_dk_saltar_vs: the VS already logged
   uint64_t saltados_vs_cuenta_ = 0;
   void CortarTrabajoSiToca();
-  void EnviarParcialSiToca();  // fh1_dk_envio_parcial
+  void EnviarParcialSiToca(bool cambio_pase);  // fh1_dk_envio_parcial
   // Colour resolves in tile bands (fh1_dk_copias_union): FH1 resolves its scene in three bands of one target into one texture
   // (1280x256, 256, 208 rows), one after another with no draw between (the host drew the whole frame in the first tile).
   // Once that chain has been seen, the first band copies all of its rows and the next two are skipped, while nothing wrote
   // the source's rows or the destination in between (draws, clears of those rows, a restore, another copy).
-  bool Copiar3DBandas(const ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto, ImagenDk& destino,
-                      uint32_t dx, uint32_t dy, float escala);
+  bool Copiar3DBandas(ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto, ImagenDk& destino,
+                      uint32_t dx, uint32_t dy, float escala = 1.0f, bool borrara = false,
+                      bool puede_intercambiar = false, bool* intercambio = nullptr, uint32_t base_destino = 0,
+                      bool puede_frontal = false, bool* frontal_diferido = nullptr,
+                      bool puede_intercambiar_sin_borrado = false);
+  bool EsContinuacionIntercambioSinBorrado(const ImagenDk& origen, const ImagenDk& destino, uint32_t x0, uint32_t y0,
+                                           uint32_t ancho, uint32_t alto, uint32_t dx, uint32_t dy, float escala,
+                                           bool borrara) const;
   void UnionBorrado(uint64_t serie, uint32_t desde, uint32_t hasta);  // a clear of rows of the image `serie`
+  void OlvidarBandasDe(const ImagenDk* imagen, bool conservar_patrones = false);
   struct CadenaBandas {  // a chain of adjacent bands: seen (ultima_banda_, patron_) or in use (union_copia_)
     bool viva = false;
+    ImagenDk* origen_ptr = nullptr;
+    ImagenDk* destino_ptr = nullptr;
+    uint32_t base_destino = 0;  // guest resolved address: survives parking/unparking in resueltas_aparcadas_
+    uint32_t ancho_img = 0, alto_img = 0;
+    DkImageFormat formato_img = DkImageFormat_None;
+    float escala_img = 1.0f;
+    uint32_t ancho_dst = 0, alto_dst = 0;
+    DkImageFormat formato_dst = DkImageFormat_None;
+    float escala_dst = 1.0f;
+    bool todos_borran = false;  // true iff every band seen in this chain cleared the target
+    bool alguno_borra = false;  // true iff any band seen in this chain cleared the target
+    bool intercambio = false;   // union_copia_: true if band 0 swapped images instead of copying
+    bool intercambio_sin_borrado = false;  // union_copia_: true if band 0 swapped without clear (contenido_invalido)
+    bool frontal = false;       // union_copia_: true if band 0 deferred the front buffer via frontal_
     uint64_t serie_origen = 0, serie_destino = 0;
     uint64_t dibujos = 0, version_destino = 0;
     int32_t desfase_x = 0, desfase_y = 0;
@@ -877,7 +1293,10 @@ class RenderDk final : public DestinosNativos {
     float escala = 1.0f;
     uint32_t n = 0;
   };
-  CadenaBandas ultima_banda_, patron_, union_copia_;
+  static constexpr uint32_t kPatronesBandas = 4;
+  std::array<CadenaBandas, 2> ultima_banda_{}, union_copia_{};  // 0: color, 1: depth
+  std::array<std::array<CadenaBandas, kPatronesBandas>, 2> patron_{};  // up to 4 chains per lane (e.g. two depth targets -> 1DAC5000)
+  std::array<uint32_t, 2> patron_cursor_{0, 0};
   uint64_t copias_unidas_ = 0, informe_copias_unidas_ = 0;
   uint64_t copias_repetidas_ = 0, informe_copias_repetidas_ = 0;
   // fh1_dk_vs_especializar / fh1_dk_stencil_inerte: draws whose vertex shader got the draw's constants, draws that fell back to the
@@ -894,17 +1313,22 @@ class RenderDk final : public DestinosNativos {
   uint64_t escrituras_ = 0;
   // Every write into an image goes through this one (a draw, a clear, a copy, a swap): the stamp is what invalidates ImagenDk::ultima_copia.
   void Escribio(ImagenDk& imagen) { imagen.escritura = ++escrituras_; }
-  // The 3D engine copies by shape since the last report (Copiar3D): kind, size, the source's size and samples -> count.
-  struct ShapeCopia { uint64_t veces = 0; };
-  std::unordered_map<uint64_t, ShapeCopia> censo_copias_;
+  // The 3D engine copies by shape since the last report (Copiar3D): flat 32-entry table (Port 638b, zero unordered_map).
+  static constexpr uint32_t kMaxFormasCopia = 32;
+  std::array<uint64_t, kMaxFormasCopia> censo_copias_forma_{};
+  std::array<uint64_t, kMaxFormasCopia> censo_copias_veces_{};
+  uint32_t censo_copias_n_ = 0;
   std::unordered_map<uint64_t, uint64_t> dibujos_ultima_copia_;  // source serie -> dibujados_ at its last copy (profiled frames)
   uint32_t dibujos_desde_envio_ = 0;
+  bool primer_envio_parcial_pendiente_ = true;
   uint64_t envios_parciales_ = 0, informe_envios_parciales_ = 0;
   // Copies in a row without a barrier between them (Copiar3D): the images of those since the last barrier.
   std::array<const ImagenDk*, 16> copias_cadena_{};  // per copy: its source, its destination
   std::array<std::array<uint32_t, 4>, 8> rects_cadena_{};  // per copy: the destination rectangle x, y, width, height
   uint32_t n_copias_cadena_ = 0;
   uint64_t barreras_evitadas_ = 0, informe_barreras_evitadas_ = 0;
+  // vinte67: RastreadorPeligros capacity-overflow events (cumulative) and their report snapshot.
+  uint64_t informe_desbordes_peligros_ = 0;
   // Untiled tiling's resolves: the tile's band, and a resolve's clear limited to its rows (BorradoDeBanda).
   static int32_t BandaDeMosaico(const RegistrosCopia& reg);
   bool BorradoDeBanda(ImagenDk& destino, int32_t desde, int32_t hasta, int32_t izquierda = 0,
@@ -937,18 +1361,46 @@ class RenderDk final : public DestinosNativos {
   // that never ends is named. Only with fh1_dk_progreso_gpu.
   void MarcarTransferencia(uint32_t sitio, const ImagenDk* origen, const ImagenDk* destino, uint32_t ancho,
                            uint32_t alto);
-  // The previous draw's textures (Dibujar reuses them when the pixel shader and its samplers' fetch words match).
-  struct TexturasPrevias {
+  // Two-level PS texture cache: 256-entry direct-mapped per-PS handle table validated by per-slot
+  // fetch_slot_gen_[32] (driven by PeticionDibujo::fetch_sucias_mask), backed by a 32-slot L1-hot
+  // per-slot texture/sampler cache so changing 1 diffuse slot never re-hashes the other 5 slots.
+  struct EntradaTexturasPs {
     const EntradaShader* ps = nullptr;
-    uint64_t trabajo = UINT64_MAX, generacion = 0, valido_hasta = 0;
-    bool toca_coches = false;
-    uint32_t dir_coches = 0;
-    std::array<uint32_t, 96> fetch{};
-    std::array<DkResHandle, 32> texturas{};
+    uint64_t trabajo = UINT64_MAX, generacion = 0, generacion_resueltas = 0, valido_hasta = 0;
+    uint64_t epoca_guardada = 0;
+    uint64_t version = 0;
+    uint64_t peligro_ok_escritura = 0;
+    uint64_t peligro_ok_ranuras = 0;
+    uint64_t peligro_reg_barrera = 0;
+    uint64_t peligro_reg_ranuras = 0;
+    uint32_t mascara_ranuras = 0;  // bit r: texture/sampler fetch slot r (0..31) read by ps
     uint32_t n_texturas = 0;
-    std::array<uint32_t, 32> inversos{};
+    bool tiene_resuelta = false;
+    uint64_t validado_entero = 0;  // frame in which every bound texture passed whole validation (HUD reuse proof)
+    std::array<DkResHandle, 32> texturas{};
     std::array<uint32_t, 4> tex0{};
-  } texturas_previas_;
+  };
+  std::array<EntradaTexturasPs, 256> cache_texturas_ps_{};
+  uint64_t texturas_ps_version_ = 0;
+  uint64_t peligros_pase_escrito_barrera_ = 0;
+  uint64_t peligros_pase_escrito_serie_ = UINT64_MAX;
+  struct CacheRanuraFetch {
+    uint64_t slot_gen = UINT64_MAX;
+    uint64_t generacion = 0;
+    uint64_t generacion_resueltas = 0;
+    uint64_t valido_hasta = 0;
+    uint32_t ranura = 0, sampler = 0, ancho = 0, alto = 0;
+    uint32_t formato = 0;
+    uint16_t tipo = 0;
+    bool es_resuelta = false;
+    uint64_t validado_entero = 0;  // frame in which the bound texture passed whole validation (HUD reuse proof)
+    uint64_t sampler_solo_gen = UINT64_MAX;
+    uint32_t sampler_solo = 0;
+  };
+  std::array<CacheRanuraFetch, 32> cache_ranura_fetch_{};
+  std::array<uint64_t, 32> fetch_slot_gen_{};
+  uint64_t fetch_epoca_ = 1;
+  uint64_t fetch_gen_vista_ = UINT64_MAX;
   uint64_t texturas_reusadas_ = 0, informe_texturas_reusadas_ = 0;
   // Vertex and index ranges kept across frames (fh1_dk_geometria.h, fh1_dk_geometria_mb).
   deko::AlmacenGeometria geometria_;
@@ -957,16 +1409,67 @@ class RenderDk final : public DestinosNativos {
   // the draw.
   std::array<uint64_t, 6> ns_etapas_{};  // preparing, textures, state, vertices, indices, constants and the draw
   std::array<uint64_t, 6> informe_etapas_{};
+  // FH1-nx vinte66: the same sampled stage totals split by the bound pass's GPU category, so the report can price
+  // each pass on the ring thread (recorder CPU), not only on the GPU. Stage 0 (preparation) runs before
+  // EmpezarPase sets categoria_pase_, so it is attributed to the previous draw's pass (a minor share, ~1 us/draw).
+  // dibujos_medidos_cat_ counts the sampled draws that reached the final cut, per category, for normalization.
+  std::array<uint64_t, kGpuCategorias> ns_cat_{}, informe_ns_cat_{};
+  std::array<uint64_t, kGpuCategorias> dibujos_medidos_cat_{}, informe_medidos_cat_{};
   uint64_t informe_dedupe_bytes_ = 0;
-  uint64_t informe_copias_3d_ = 0, informe_barreras_fragmentos_ = 0, informe_frontales_ = 0, informe_bandas_ = 0;
+  uint64_t informe_copias_3d_ = 0, informe_copias_motor_ = 0, informe_pixeles_copias_3d_ = 0,
+           informe_pixeles_copias_motor_ = 0;
+  uint64_t informe_barreras_fragmentos_ = 0, informe_frontales_ = 0, informe_bandas_ = 0;
   // Framing cache (generacion_encuadre and the pass)
   uint64_t encuadre_generacion_ = UINT64_MAX;
   uint64_t encuadre_pase_serie_ = UINT64_MAX;
+  uint32_t encuadre_alto_destilado_ = 0;
   float encuadre_viewport_[6] = {};
   EncuadreRenut encuadre_renut_{};
   bool encuadre_primer_mosaico_ = false;
   DkScissor encuadre_tijera_{};
   uint32_t encuadre_vacio_ = 0;
+  // Dirty-group fixed-function state accumulator (drained from PeticionDibujo::estado_sucio_mask at Dibujar entry
+  // so skipped/early-returned draws never lose a register write; cleared only after state sync).
+  uint32_t estado_sucio_pendiente_ = kEstadoSucioTodo;
+  float sesgo_previo_[2] = {};
+  bool sesgo_con_previo_ = false;
+  bool sesgo_valido_ = false;
+  uint32_t sesgo_tipo_previo_ = UINT32_MAX;
+  bool sesgo_sombras_previo_ = false;
+  int32_t sesgo_cvar_const_ = 0;
+  int32_t sesgo_cvar_pend_ = 0;
+  bool stencil_inerte_valido_ = false;
+  bool stencil_inerte_previo_ = false;
+  bool stencil_inerte_con_z_ = false;
+  bool stencil_inerte_poligonal_ = false;
+  bool inv_cache_valido_ = false;
+  bool inv_cache_inutil_ = false;
+  bool inv_cache_alfa_nunca_ = false;
+  uint32_t inv_cache_mascaras_ = 0;
+  // Render-target key/mask/scale reuse cache in Dibujar() (Patch 0340 -> deko3d).
+  // Invalidated on kEstadoSucioDestinos, OlvidarEstado(), DR scale change, or MSAA change.
+  bool rt_cache_valido_ = false;
+  uint8_t rt_cache_ps_salidas_ = 0;
+  uint32_t rt_cache_modo_edram_ = 0;
+  uint32_t rt_cache_pitch_ = 0;
+  uint32_t rt_cache_mascaras_ = 0;
+  uint32_t rt_cache_muestras_ = 1;
+  bool rt_cache_hay_destino_ = false;
+  bool rt_cache_destino_sombras_ = false;
+  float rt_cache_escala_muestras_ = 1.0f;
+  float rt_cache_escala_dr_ = 1.0f;
+  uint64_t rt_cache_claves_[5] = {};
+  // Dirty tracking for SharedConstants fields in Dibujar.
+  uint64_t compartidas_encuadre_gen_ = UINT64_MAX;
+  uint64_t compartidas_pase_serie_ = UINT64_MAX;
+  uint32_t compartidas_alto_destilado_ = 0;
+  bool compartidas_primer_mosaico_ = false;
+  float compartidas_pase_escala_ = -1.0f;
+  uint32_t compartidas_alfa_ref_raw_ = UINT32_MAX;
+  uint32_t compartidas_color_ctrl_raw_ = UINT32_MAX;
+  bool compartidas_alfa_valido_ = false;
+  uint64_t compartidas_bool_gen_ = UINT64_MAX;
+  bool compartidas_base_sucia_ = true;
   // Constants: the last upload of each block, valid within one slot
   uint64_t constantes_vs_generacion_ = UINT64_MAX, constantes_ps_generacion_ = UINT64_MAX;
   uint32_t constantes_vs_bytes_ = 0, constantes_ps_bytes_ = 0;
@@ -980,23 +1483,45 @@ class RenderDk final : public DestinosNativos {
   // whether to compare. The deferred sky keeps whole copies: later pushes would change what it reads.
   uint64_t bloques_trabajo_ = UINT64_MAX;
   DkGpuAddr bloque_vs_ = 0, bloque_ps_ = 0, bloque_compartidas_ = 0;
-  std::array<uint32_t, 1024> sombra_vs_{};  // 256 registers
-  std::array<uint32_t, 1024> sombra_ps_{};  // 256 registers
-  std::array<uint32_t, 384> sombra_compartidas_{};
+  alignas(16) std::array<uint32_t, 1024> sombra_vs_{};  // 256 registers
+  alignas(16) std::array<uint32_t, 1024> sombra_ps_{};  // 256 registers
+  alignas(16) std::array<uint32_t, 384> sombra_compartidas_{};
   // FH1-nx: shader constants written and not yet compared (PeticionDibujo::constantes_sucias, EmpujarSucias).
   std::array<uint64_t, 8> constantes_pendientes_{};
+  // Shader literal overlay state in sombra_vs_/sombra_ps_ (avoids register_file mutate+restore double-dirtying).
+  const EntradaShader* lit_vs_actual_ = nullptr;
+  const EntradaShader* lit_ps_actual_ = nullptr;
+  std::array<uint64_t, 4> lit_vs_mask_{};
+  std::array<uint64_t, 4> lit_ps_mask_{};
   uint64_t bloque_vs_generacion_ = UINT64_MAX, bloque_ps_generacion_ = UINT64_MAX;
   uint32_t bloque_vs_cubierto_ = 0, bloque_ps_cubierto_ = 0;  // bytes compared at that generation
   uint64_t registros_empujados_ = 0, empujes_ = 0, informe_registros_empujados_ = 0, informe_empujes_ = 0;
   // FH1-nx: SharedConstants, 1488 bytes (shader_common.h), and the vertex inputs' table after it.
+  // Kept on the renderer (zero-initialised once) instead of zeroing 1.5 KB on the stack every draw; only the
+  // conditional fields (points, fetch window slots, bound fetches) are cleared when they transition back to unused.
   static constexpr uint32_t kPalabrasCompartidas = fh1::deko::kPalabraTablaEntradas + fh1::deko::kPalabrasTablaEntradas;
+  alignas(16) uint32_t compartidas_[kPalabrasCompartidas] = {};
+  std::array<uint8_t, 96> ventana_ranuras_escritas_{};
+  uint32_t ventana_n_escritas_ = 0;
+  bool compartidas_puntos_escritos_ = false;
+  const EntradaVerticesDk* compartidas_entrada_previa_ = nullptr;
+  const EntradaVerticesDk* sombra_entrada_previa_ = nullptr;
+  const EntradaVerticesDk* compartidas_atados_previos_ = nullptr;
+  const EntradaVerticesDk* sombra_atados_previos_ = nullptr;
+  uint64_t compartidas_bucles_generacion_ = UINT64_MAX;
+  uint64_t sombra_bucles_generacion_ = UINT64_MAX;
   uint32_t compartidas_previas_[kPalabrasCompartidas] = {};
-  bool ventana_previa_ = true;  // the last draw wrote the shared block's fetch-window words (EmpujarCompartidas)
+  bool ventana_previa_ = true;  // the last draw wrote the shared block's fetch-window slots (EmpujarCompartidas)
+  // HUD/UI draws (target format k_2_10_10_10_AS_10_10_10_10): verify their geometry and textures every frame, since
+  // those buffers and atlases are rewritten in place by Scaleform without a guest sync.
+  bool exigir_frescas_ = false;
   DkGpuAddr compartidas_gpu_ = 0;
   uint64_t compartidas_trabajo_ = UINT64_MAX;
   float pase_escala_ = 1.0f;
   // Dynamic resolution: the scale of the screen-sized targets now (escala_dr_) and what the governor wants next.
   float escala_dr_ = 1.0f;
+  float dr_escala_previa_ = 1.0f;
+  std::atomic<float> escala_dr_pub_{1.0f};
   uint32_t dr_paso_ = 0;                // index into dr_escalas_ (0 = full)
   std::array<float, fh1::dr::kMaxPasos> dr_escalas_{};  // fh1::dr::PasosDe's table, built at the first Swap
   uint32_t dr_pasos_ = 1;
@@ -1020,18 +1545,38 @@ class RenderDk final : public DestinosNativos {
   // Output: the guest output pass and the game's gamma ramp
   DkShader vs_salida_{};
   bool vs_salida_valido_ = false;
-  std::array<std::unique_ptr<DkShader>, 16> rampas_{};  // by variant: exact, grading, FXAA, sharpen
-  std::array<bool, 16> rampas_intentadas_{};
+  std::array<std::unique_ptr<DkShader>, 32> rampas_{};  // by variant: exact, grading, FXAA, sharpen, ramp-table
+  std::array<bool, 32> rampas_intentadas_{};
+  // Port 728 (renut-ultimate): FSR 1 Lite (EASU) & Full (EASU + RCAS) shaders & intermediate targets.
+  // Variant bits: bit 0 = RAMPA, bit 1 = GRADUACION.
+  std::array<std::unique_ptr<DkShader>, 4> fsr_easu_{};
+  std::array<bool, 4> fsr_easu_intentadas_{};
+  std::array<std::unique_ptr<DkShader>, 4> fsr_rcas_{};
+  std::array<bool, 4> fsr_rcas_intentadas_{};
+  ImagenDk fsr_intermedia_{};  // output-sized RGBA8 between EASU and RCAS (FSR 1 Full only)
+  ImagenDk fxaa_salida_{};     // DR-sized RGBA8 when FXAA + FSR 1 are both active
+  int escalado_anotado_ = -1;
   std::array<std::array<uint16_t, 3>, 256> rampa_juego_{};
   std::array<float, 256 * 4 + 8> rampa_valores_{};
-  ImagenDk rampa_tabla_;     // the ramp as a 256x1 RGBA32F texture (kFsRampa)
-  bool rampa_subir_ = true;   // rampa_valores_ changed: upload it before the next output pass
+  std::array<uint16_t, 256 * 4> rampa_f16_{};  // RGBA16F packed ramp table (2 KB vs 4 KB RGBA32F)
+  ImagenDk rampa_tabla_;                       // the ramp as a 256x1 RGBA16F texture (kFsRampa)
+  bool rampa_subir_ = true;                    // rampa_valores_ changed: upload it before the next output pass
+  bool rampa_identidad_ = true;                // true when the LUT is an exact 8-bit identity (RAMPA 0)
   uint64_t version_posproceso_ = UINT64_MAX;
   bool graduacion_ = false;
   bool rampa_gamma_ = true;
   // SMAA (fh1_dk_smaa.cpp): the three passes' shaders, the lookup textures and the targets.
   DkShader fs_smaa_[3]{};
+  DkShader fs_smaa_rampa_[3]{};   // passes 0 and 2 with inline gamma ramp for direct-to-output fusion at 1.0x
+  DkShader fs_smaa_dr_bordes_{};  // pass 0 without colour copy (edges + depth mask only) for DR-fused output
+  DkShader fs_smaa_dr_mezcla_[4]{};  // pass 2 at output resolution: index = (rampa ? 1 : 0) | (nitidez ? 2 : 0)
   bool smaa_shaders_valido_ = false;
+  bool smaa_rampa_valido_ = false;
+  bool smaa_rampa_fallo_ = false;
+  bool smaa_dr_bordes_valido_ = false;
+  bool smaa_dr_bordes_fallo_ = false;
+  bool smaa_dr_mezcla_valido_[4]{};
+  bool smaa_dr_mezcla_fallo_[4]{};
   bool smaa_fallo_ = false;  // a compile or image failure: SMAA stays off for the run
   bool smaa_tamano_avisado_ = false;
   bool smaa_subir_ = false;  // the lookup textures are uploaded in the pre-list at the first use
@@ -1043,6 +1588,10 @@ class RenderDk final : public DestinosNativos {
 
   // Statistics
   uint64_t copias_ = 0, borrados_ = 0, presentados_ = 0, rechazados_ = 0, dibujados_ = 0;
+  // Swap outcomes kept apart from the swap intervals (cuadros_*): successful paints, failed paints (the presenter
+  // called but nothing painted), held swaps (DR settle), and swaps with no paint attempt.
+  uint64_t intervalos_swap_ = 0, presentados_fallidos_ = 0, cuadros_mantenidos_ = 0, cuadros_sin_pintar_ = 0;
+  uint64_t dibujados_ultimo_swap_ = 0;
   uint64_t copias_profundidad_ = 0, borrados_profundidad_ = 0;
   uint64_t texturas_creadas_ = 0, texturas_subidas_ = 0, bytes_subidos_ = 0;
   uint64_t cambios_ranura_ = 0, barreras_ = 0;
@@ -1059,6 +1608,8 @@ class RenderDk final : public DestinosNativos {
   uint64_t cuadro_ns_ = 0, cuadro_max_ns_ = 0;
   uint32_t cuadros_sobre_35_ = 0, cuadros_sobre_50_ = 0, cuadros_medidos_ = 0;
   uint64_t informe_dibujos_ = 0, informe_fotogramas_ = 0;
+  uint64_t informe_intervalos_swap_ = 0, informe_presentados_ = 0, informe_presentados_fallidos_ = 0,
+           informe_cuadros_mantenidos_ = 0, informe_cuadros_sin_pintar_ = 0;
   // The counters at the previous report: the report gives what happened in its interval
   uint64_t informe_copias_ = 0, informe_borrados_ = 0, informe_barreras_ = 0, informe_creadas_ = 0;
   uint64_t informe_subidas_ = 0, informe_bytes_subidos_ = 0, informe_ns_grabando_ = 0, informe_lecturas_ = 0;

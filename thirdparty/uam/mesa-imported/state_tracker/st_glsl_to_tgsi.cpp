@@ -1642,27 +1642,18 @@ glsl_to_tgsi_visitor::visit_expression(ir_expression* ir, st_src_reg *op)
    case ir_unop_dFdy_coarse:
    case ir_unop_dFdy_fine:
    {
-      /* The X component contains 1 or -1 depending on whether the framebuffer
-       * is a FBO or the window system buffer, respectively.
-       * It is then multiplied with the source operand of DDY.
-       */
-      static const gl_state_index16 transform_y_state[STATE_LENGTH]
-         = { STATE_INTERNAL, STATE_FB_WPOS_Y_TRANSFORM };
-
-      unsigned transform_y_index =
-         _mesa_add_state_reference(this->prog->Parameters,
-                                   transform_y_state);
-
-      st_src_reg transform_y = st_src_reg(PROGRAM_STATE_VAR,
-                                          transform_y_index,
-                                          glsl_type::vec4_type);
-      transform_y.swizzle = SWIZZLE_XXXX;
-
-      st_src_reg temp = get_temp(glsl_type::vec4_type);
-
-      emit_asm(ir, TGSI_OPCODE_MUL, st_dst_reg(temp), transform_y, op[0]);
+      /* fincs-edit: upstream multiplies by STATE_FB_WPOS_Y_TRANSFORM.x (+1 FBO,
+       * -1 window) because Mesa's window coords flip Y against the FBO's. This
+       * fork never flips (wpos adjustment disabled above, framebuffers are
+       * always FBO-like) and the embedded constant buffer for the state var is
+       * all zeros, so the multiply silently made every dFdy 0. Emit DDY on the
+       * operand directly: the GM107 lowering (SHFL bfly-xid2 + QUADOP
+       * SUB,SUB,SUBR,SUBR) yields f(bottom)-f(top) per quad column, which is
+       * dFdy in this fork's upper-left window coords (gl_FragCoord.y = row).
+       * No shipped game shader uses dFdy; SMAA pass 1 does (abs value only in
+       * neighbours, reconstructed neighbour assumes this sign). */
       emit_asm(ir, ir->operation == ir_unop_dFdy_fine ?
-           TGSI_OPCODE_DDY_FINE : TGSI_OPCODE_DDY, result_dst, temp);
+           TGSI_OPCODE_DDY_FINE : TGSI_OPCODE_DDY, result_dst, op[0]);
       break;
    }
 
@@ -4151,6 +4142,9 @@ glsl_to_tgsi_visitor::visit(ir_call *ir)
       return;
    case ir_intrinsic_read_first_invocation:
       visit_generic_intrinsic(ir, TGSI_OPCODE_READ_FIRST);
+      return;
+   case ir_intrinsic_dk_h2op: /* pgr4-nx patch 1 (packed half precision) */
+      visit_generic_intrinsic(ir, TGSI_OPCODE_H2OP);
       return;
    case ir_intrinsic_read_invocation:
       visit_generic_intrinsic(ir, TGSI_OPCODE_READ_INVOC);

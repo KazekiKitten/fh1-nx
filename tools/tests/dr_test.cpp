@@ -89,8 +89,13 @@ int main() {
   COMPROBAR(NuevaEspera(200.0, 5.0) == 240.0);
   COMPROBAR(NuevaEspera(240.0, 5.0) == 240.0);
 
-  // The budget follows the GPU's idle gap only when frames miss 30 fps.
+  // The budget follows the GPU's idle gap smoothly across [34.5, 37.0] ms when frames miss 30 fps.
   COMPROBAR(PresupuestoEfectivo(32.0, 33.3, 5.8) == 32.0);
+  COMPROBAR(PresupuestoEfectivo(32.0, 34.5, 11.0) == 32.0);
+  // Small excursion past 34.5 ms does not cliff-drop by 10 ms (veinte44 2-second oscillation root cause).
+  COMPROBAR(std::abs(PresupuestoEfectivo(32.0, 34.75, 11.0) - 31.0) < 1e-9);
+  COMPROBAR(std::abs(PresupuestoEfectivo(32.0, 35.75, 11.0) - 27.0) < 1e-9);
+  COMPROBAR(std::abs(PresupuestoEfectivo(32.0, 37.0, 11.0) - 22.0) < 1e-9);
   COMPROBAR(std::abs(PresupuestoEfectivo(32.0, 37.7, 5.8) - 27.2) < 1e-9);
   COMPROBAR(PresupuestoEfectivo(32.0, 50.0, 40.0) == 18.0);
   COMPROBAR(PresupuestoEfectivo(24.0, 40.0, 1.0) == 24.0);
@@ -166,6 +171,52 @@ int main() {
   e.paso = 0;
   e.gpu_ms = 10.0;
   COMPROBAR(Decidir(e).paso == -1);
+
+  // Gap-aware step-up guard (veinte46): do not step up 0.85 -> 0.875 when GPU + hueco_ms > 33.0 ms
+  // (reproduces Latest 45 12:07:57 / 12:11:10 oscillation: GPU 26.5-28.1, frame 33.4-34.1, hueco 9-12).
+  n = PasosDe(0.85, t);  // 1.0, 0.9375, 0.875, 0.85
+  e = Entrada{};
+  e.escalas = t;
+  e.pasos = n;
+  e.paso = 3;  // 0.85
+  e.presupuesto_ms = 32.0;
+  e.desde_cambio_s = 60.0;
+  e.encaja_s = 5.0;
+  e.subir_s = 1.0;
+  e.espera_subir_s = 30.0;
+  e.gpu_ms = 26.5;
+  e.cuadro_ms = 33.5;
+  e.hueco_ms = 9.0;  // prev ~27.1 + 9.0 = 36.1 > 33.0 -> must NOT step up
+  r = Decidir(e);
+  COMPROBAR(r.paso == -1 && r.encaja == Resultado::Encaja::Reinicia);
+  // When GPU + hueco fits inside 33.0 ms (locked 30 FPS with headroom), step up succeeds.
+  e.gpu_ms = 22.0;
+  e.cuadro_ms = 33.3;
+  e.hueco_ms = 5.0;  // prev ~22.5 + 5.0 = 27.5 <= 33.0 -> step up to 0.875
+  COMPROBAR(Decidir(e).paso == 2);
+  // Light menu/garage scene with large capped idle gap (hueco capped at 15 ms): 12.3 + 15.0 = 27.3 <= 33.0 -> step up.
+  e.gpu_ms = 12.0;
+  e.cuadro_ms = 33.3;
+  e.hueco_ms = 21.0;
+  COMPROBAR(Decidir(e).paso == 2);
+
+  // Heavy CPU-bound 3,700-draw race (GPU 28 ms within 32 ms budget, CPU frame 44 ms, gap 16 ms):
+  // lowering resolution saves 0 FPS, so governor must keep full resolution.
+  e = Entrada{};
+  e.escalas = t;
+  e.pasos = n;
+  e.paso = 0;
+  e.presupuesto_ms = 32.0;
+  e.desde_cambio_s = 10.0;
+  e.gpu_ms = 28.0;
+  e.cuadro_ms = 44.0;
+  e.hueco_ms = 14.0;
+  COMPROBAR(Decidir(e).paso == -1);
+  // Genuine GPU-bound heavy race (GPU 38 ms > 32 ms budget, frame 50 ms): must still step down.
+  e.gpu_ms = 38.0;
+  e.cuadro_ms = 50.0;
+  e.hueco_ms = 12.0;
+  COMPROBAR(Decidir(e).paso > 0);
 
   if (fallos) {
     std::printf("%d failures\n", fallos);

@@ -72,7 +72,9 @@ def main():
     ap.add_argument('--check', action='store_true')
     a = ap.parse_args()
     # FH1-nx: the generator names the CRT routines (rexcrt_memcpy / rexcrt_memset, host code through REX_HOOK).
-    call = re.compile(r'^(\t+)((%s|%s)\(ctx, base\));$' % (a.memcpy, a.memset))
+    # Idea 64 (renut-ultimate): constant sizes up to 256 bytes, keeping any trailing REX_R1_*(); macro.
+    max_size = max(1, min(256, int(os.environ.get('RENUT_MEMCALLS_MAX', '256'))))
+    call = re.compile(r'^(\t+)((%s|%s)\(ctx, base\));(\s*REX_R1_\w+\(\);)?$' % (a.memcpy, a.memset))
     counts = collections.Counter()
     sizes = collections.Counter()
     changed = 0
@@ -80,8 +82,17 @@ def main():
         text = open(path, encoding='utf-8').read()
         lines = text.split('\n')
         known = None
+        in_ref = False
         for i, line in enumerate(lines):
-            if line.startswith(('loc_', 'DEFINE_REX_FUNC', '}')):
+            if line.startswith('#pragma push_macro("REX_STORE_U8")'):
+                in_ref = True
+                known = None
+                continue
+            if line.startswith('#pragma pop_macro("REX_STORE_U8")'):
+                in_ref = False
+                known = None
+                continue
+            if in_ref or line.startswith(('loc_', 'DEFINE_REX_FUNC', '}')):
                 known = None
                 continue
             m = SET_R5.match(line)
@@ -92,8 +103,9 @@ def main():
             if c:
                 which = 'memcpy' if c.group(3) == a.memcpy else 'memset'
                 counts[which + ' calls'] += 1
-                if known is not None and 1 <= known <= 64:
-                    lines[i] = '%sREX_%s_CONST(%d, %s);' % (c.group(1), which.upper(), known, c.group(2))
+                if known is not None and 1 <= known <= max_size:
+                    lines[i] = '%sREX_%s_CONST(%d, %s);%s' % (c.group(1), which.upper(), known, c.group(2),
+                                                              c.group(4) or '')
                     counts[which] += 1
                     sizes[(which, known)] += 1
                 known = None
@@ -123,10 +135,10 @@ def main():
         text = text.replace(anchor2, MACROS + anchor2, 1)
         open(pchs[0], 'w', encoding='utf-8', newline='\n').write(text)
     top = ', '.join('%s %d x%d' % (w, n, c) for (w, n), c in sizes.most_common(8))
-    print('inline_memcalls%s: %d of %d memcpy and %d of %d memset calls have a constant size of 1-64 bytes and are '
+    print('inline_memcalls%s: %d of %d memcpy and %d of %d memset calls have a constant size of 1-%d bytes and are '
           'inline (%d files; %d already); most common: %s' % (
               ' (check only)' if a.check else '', counts['memcpy'], counts['memcpy calls'], counts['memset'],
-              counts['memset calls'], changed, counts['already'], top))
+              counts['memset calls'], max_size, changed, counts['already'], top))
 
 
 if __name__ == '__main__':

@@ -21,11 +21,26 @@
 
 #include "fh1_dk_graphics.h"
 #include "fh1_ajustes_graficos.h"
+#include "fh1_dlc.h"
+#include "fh1_re_fixes.h"
 #include "fh1_pgo.h"
 #include "fh1_menu.h"
+#include "fh1_fps_overlay.h"
+#include "fh1_orphan_funcs.h"
 #include "fh1_perfil.h"
+#include "fh1_small_alloc.h"
+#include "live/live.h"
 
 #include "fh1_builtin_config.h"  // generated from app/fh1_switch_defaults.toml and app/fh1_switch.toml (CMake)
+
+#if defined(__SWITCH__)
+#include <rex/cvar.h>
+REXCVAR_DEFINE_BOOL(fh1_prefetch_selftest, true, "FH1",
+                    "Run one intentional faulting speculative read at startup to verify rex_spec_load exception "
+                    "handling (set false on Ryujinx)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+extern "C" uint32_t RexSpecLoadSelfTest(void);
+#endif
 
 namespace {
 
@@ -54,26 +69,39 @@ class Fh1NxApp : public rex::ReXApp {
   void OnConfigurePaths(rex::PathConfig& paths) override {
     MigrarNombresAntiguos(paths.config_path);
     config_path_ = paths.config_path;  // the settings menu edits the file this build loads (fh1nx.toml)
-    if (!paths.game_data_root.empty()) {
-      return;
-    }
     const auto folder = rex::filesystem::GetExecutableFolder();
-    if (folder.empty()) {
-      return;
+    if (paths.game_data_root.empty() && !folder.empty()) {
+      std::error_code ec;
+      auto pack = folder / "game_root";
+      pack += ".nxpack";
+      if (std::filesystem::is_regular_file(folder / "game_root" / "default.xex", ec) ||
+          std::filesystem::is_regular_file(pack, ec)) {
+        paths.game_data_root = folder / "game_root";
+      }
     }
-    std::error_code ec;
-    auto pack = folder / "game_root";
-    pack += ".nxpack";
-    if (std::filesystem::is_regular_file(folder / "game_root" / "default.xex", ec) ||
-        std::filesystem::is_regular_file(pack, ec)) {
-      paths.game_data_root = folder / "game_root";
-    }
+    // Configure Title Update 4 update_data_root (xex_apply_patches + pre-v4 save backup on TU4 builds).
+    fh1nx::dlc::ConfigurePaths(paths, folder);
   }
 
   // The PGO-instrumented build (FH1_PGO=generate) saves its counts to pgo/ every 2 minutes, when the game loses focus
   // (HOME menu: it may be closed from there) and at exit. Nothing in other builds.
   void OnPostSetup() override {
+    fh1nx::RegisterOrphanFunctions(runtime()->function_dispatcher());
+    fh1nx::PatchMotionBlurStencilThreshold();
+#if defined(__SWITCH__)
+    if (REXCVAR_GET(fh1_prefetch_selftest)) {
+      const uint32_t v = RexSpecLoadSelfTest();
+      REXLOG_INFO("[prefetch] RexSpecLoadSelfTest -> 0x{:08X} ({})", v,
+                  v == 0 ? "speculative load handler active" : "unexpected");
+    }
+#endif
+    fh1::small_alloc::Enable();
     fh1nx::pgo::Start();
+    // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay.
+    fh1nx::dlc::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(), user_data_root(),
+                                  game_data_root());
+    // Native Forza Horizon-styled FPS overlay (fh1_fps_overlay.h): single draw in the presenter, touch-draggable.
+    fh1::fps_overlay::Configurar(game_data_root(), config_path_, [this] { return window(); });
     // Pinyon Shift's settings menu: the pause menu's SETTINGS row and L + R + Minus (fh1_menu.h).
     menu_ = std::make_unique<fh1nx::MenuFh1>(
         *this,
@@ -85,9 +113,15 @@ class Fh1NxApp : public rex::ReXApp {
   // renut-nx's profiler window (fh1_show_profiler, the settings menu's DEVELOPER page).
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override { fh1::perfil::Instalar(drawer); }
   void OnWindowFocusChanged(bool focused) override {
-    if (!focused) fh1nx::pgo::DumpNow();
+    if (!focused) {
+      fh1nx::pgo::DumpNow();
+    } else {
+      forza::LiveResumed(1.0);
+    }
   }
   void OnShutdown() override {
+    forza::LiveShutdown();
+    fh1::fps_overlay::Apagar();
     menu_.reset();  // its host UI before the presenter and the drawer go
     fh1::perfil::Desinstalar();  // before the drawer the window removes itself from
     fh1nx::pgo::Stop();

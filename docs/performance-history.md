@@ -453,20 +453,132 @@ Four console runs (veinte34 to veinte37), and the round's value is mostly in wha
   "resolves skipped as repeats" so one run says whether the pair is real or differs by an offset. Worth ~0.43 ms of the
   4.72, pending the console.
 
-## What's next
+## 28. Output masks, baked variants, compile-thread throttle (veinte39 to veinte42, 2026-11-23)
 
-By expected gain:
-- **The draw count (2026-11-22).** It is now the dominant term in both costs: 9.04 us of decoder (and the same of recorder) a
-  draw, and the scene pass is geometry-bound while the GPU's fill rate has room at low scales. 23 % of the draws are
-  depth-only for 2.3 ms of GPU. The mild lever is the geometric slider (`fh1_area_pantalla_profundidad`, reflections); the
-  real one is per-draw decoder work (constant-run reuse with a write guard), which is a project.
-- **The copies and clears at the fill limit (2026-11-22).** Not implementation-limited: the only honest levers are fewer
-  pixels (the repeat-resolve skip above, and whatever else the guest duplicates) and the small-resolve family (~1.06 ms)
-  that cannot scale with DR.
-- **SMAA, 2.0-2.25 ms a frame,** ROP-bound like the copies; no cheap win found, and the only free A/B is turning it off.
-- **The Direct3D layer** replaced at its interface (much of the game's render thread and of the command thread).
-- **The render thread's waits.** The game's D3D fence words are written by the recorder, so the render thread waits for the
-  decoder and the recorder (5-16 ms a frame) with one frame in flight, and the GPU idles 4-9 ms between works. The decoder
-  and recorder are two serially dependent threads that Blur does not have; porting the geometry store's store cards
-  (`banjo_renut_store_cards`, the SDK API is present but no `REX_CARD` instrumentation is generated) is the one CPU lever
-  left with a known size, about 2.4 ms of the recorder at 30 FPS.
+- **p4 shader specialisation and output masks (`fh1_dk_vs_salidas`, 905/906)** trimmed unused vertex outputs and folded constant-zero inputs per draw, plus vertex-buffer bind deduplication (`Grabado::vtx`) and `ShaderDe` variant-key memoisation.
+- **veinte39 / veinte41** revealed that the background shader compiler ran at 90-100 % of core 0 (the main thread's core) in 100-200 s bursts while compiling new output-mask variants, dragging those windows from 26 to 22 FPS and producing 25 of the 69 windows with >150 ms frames. Baking the 12,086 variants into `shadercache_dksh.bin`, throttling background compiles to a 1/3 duty cycle across cores 0-2, slowing DKSH cache fsyncs (2/5 min), raising the image heap cap to 736 MB, and adding a `ShaderDe` last-answer fast path produced **veinte42** (`Latest 42`, 339 gameplay windows, 92,020 frames):
+  - `1,000-1,800` draws (n=185): **25.86 FPS**, GPU 31.87 ms (`scene` 15.55, `copies` 5.05, `clears` 1.23, `SMAA` 2.00, `idle` 6.91), decoder 15.9 ms, recorder 17.5 ms (`9.33 us/draw`).
+  - `1,800-2,400` draws (n=122): **25.07 FPS**, GPU 34.51 ms (`scene` 17.58, `copies` 5.20, `clears` 1.18, `SMAA` 2.25, `idle` 5.85), decoder 20.8 ms, recorder 21.8 ms (`8.42 us/draw`).
+  - `2,400-3,200` draws (n=31): **20.73 FPS**, GPU 38.33 ms (`scene` 19.18, `copies` 5.99, `clears` 1.29, `SMAA` 2.36, `idle` 10.21), decoder 25.7 ms, recorder 26.4 ms (`8.20 us/draw`).
+  - `3,200+` draws (n=1): **19.00 FPS**, GPU 39.98 ms (`scene` 24.07, `idle` 12.60), decoder 35.3 ms, recorder 35.4 ms.
+  - Native 1.00x (DR off, n=31, avg 1,869 draws): **23.39 FPS**, GPU 39.39 ms (`scene` 19.40, `copies` 6.58, `clears` 1.51, `SMAA` 2.82, `idle` 3.60).
+  - Remaining CPU contention in `rex_profile.log`: `UpdateGuestClock` 30.6k calls/s with **2,279 contentions/s** (peak 14,340/s); all 4 cores at 325 % mean; `IdentificarShader` hashing/map churn on `IM_LOAD_IMMEDIATE` costing 2.77-5.73 ms/frame.
+
+## 29. Lock-free clock, incremental allocators, hardware compression, partial submits (veinte43, 2026-11-24)
+
+Built from the cuatro-pillar pass across `FH1-nx` and `sdk-fh1nx`:
+- **Lock-free guest clock seqlock** (`sdk-fh1nx/src/core/clock.cpp`) + 64-bit `ScaleTicks` fast path + cached `QueryGuestSystemTimeOffset` fraction, plus `always_inline` on `vmsum3`/`vmsum4` (`include/rex/ppc/intrinsics.h`).
+- **Incremental allocators and pre-warmed image heap**: `fh1_dk_trozo.h` bitmask alignment + `max_libre` fast-skip, 14-chunk (448 MiB) retained image heap baseline (`fh1_dk_nucleo.cpp`), incremental soft-watermark texture eviction (`fh1_dk_texturas.cpp`), incremental geometry sweep + `DevolverLote` (`fh1_dk_geometria.cpp`).
+- **Decoder/recorder hot-path trims**: 2048-entry second-sighting filter in `IdentificarShader` (`fh1_dk_graphics.cpp`), cached cvar flags & NEON single-pass shadow writes (`command_processor.cpp`), persistent `compartidas_` + pre-filtered boolean spec list + inline 16-byte register compare/copy (`fh1_dk_dibujos.cpp`), 32-bit word readback swizzle (`fh1_dk_destinos.cpp`).
+- **Config (`fh1nx.toml`)**: `fh1_dk_envio_parcial = 1500`, `fh1_dk_compresion_color = true`, `fh1_dk_compresion_profundidad = true`.
+
+Console run **`Latest 43`** (`fh1nx_002.log`, 94 gameplay windows, 30,791 frames, heavily weighted toward 2,500-4,194-draw races; run 1 `fh1nx_001.log` truncated at boot on an early restart):
+- **By draw band (vs veinte42):**
+  - `1,000-1,800` draws (n=29): **27.31 FPS** (+1.45 FPS), GPU 32.04 ms (`copies` 4.61, `clears` 0.31, `idle` 4.61), decoder 14.9 ms, recorder 16.0 ms (`8.81 us/draw`).
+  - `1,800-2,400` draws (n=27): **24.38 FPS** (includes 10 native-1.0x DR-off windows), GPU 37.93 ms (`copies` 4.82, `clears` 0.35, `idle` 3.12), decoder 20.7 ms, recorder 21.2 ms.
+  - `2,400-3,200` draws (n=26): **23.76 FPS** (+3.03 FPS), GPU 41.12 ms (`copies` 4.73, `clears` 0.31, `idle` 1.14), decoder 30.1 ms, recorder 30.3 ms.
+  - `3,200+` draws (n=12, up to 4,194 draws): **20.56 FPS** (+1.56 FPS), GPU 47.95 ms (`copies` 4.78, `clears` 0.29, `idle` 0.95), decoder 27.3 ms, recorder 28.6 ms (`7.91 us/draw`).
+  - **Native 1.00x (DR off, n=10, avg 1,790 draws):** **25.76 FPS** (+2.37 FPS / +10.1 % vs veinte42's 23.39 FPS), GPU 37.90 ms (-1.49 ms; `clears` 1.51 -> 0.42 ms, `idle` 3.60 -> 1.15 ms, `scene` 19.40 -> 18.55 ms).
+- **What clearly won:**
+  - `UpdateGuestClock` contention dropped **2,279/s -> 0.0/s (max 0)**; `Guest 825A6320` (render thread) fell **54.5 % -> 48.4 %** of a core.
+  - Hardware compression cut `clears` **1.19 -> 0.31 ms** (-74 %) and `copies` **5.07 -> 4.53 ms** at 0.85x.
+  - `IdentificarShader` second-sighting filter cut decoder shader loads **2.77-5.73 ms -> 1.85-2.09 ms** (-55 % on heavy races).
+  - Image heap stayed flat at **14 chunks** through early races (peak 19 vs 23).
+- **What `Latest 43` exposed (why we still miss locked 30 FPS):**
+  1. **Mid-pass partial-submit starvation + timer inflation:** On `frame 7244` (3,701 draws), per-draw GPU timing totals only **34.4 ms** (`scene` 20.32, `draws` 27.44, `copies` 4.59, `clears` 0.29, `SMAA` 2.08), yet pass-level `GPU scene` reported **29.66-32.10 ms** because `fh1_dk_envio_parcial = 1500` submits halfway through the scene pass and the GPU sits starved for ~9-12 ms inside the pass waiting for the CPU recorder to reach draw 3,000.
+  2. **Decoder type-0 regression & yield spike:** `type-0 registers` rose **0.283 -> 0.402 us/pkt** (13.65 -> 17.41 ms mean, up to 25.16 ms), `D3D callback lag waits` rose **138 -> 201 / 10 s**, and `svcSleepThread` yields more than doubled (**33,025 -> 71,097 /s**), pushing `GPU Commands` p90 from 62.3 % -> 81.2 % and `GPU Recorder` p90 from 63.1 % -> 83.1 %.
+  3. **True GPU & CPU budget still over 33.3 ms in heavy races (2,500-4,194 draws):** True GPU busy is 34-36 ms at 3,700 draws (and 37.9 ms at 1,800 draws native 1.0x), while decoder and recorder still take 28-39 ms each at 3,500-4,200 draws and `step_gate` serializes medium scenes (`step_to_swap_ms` 68-76 ms at `lead = 2`).
+  4. **Hitches remain (40 logged by minute 6, up to 653 ms)** during race loads/transitions and periodic 30 s spikes (`02:03:09`, `02:03:39`, `02:04:09`) with 0 textures created, 0 shaders loaded, and 0 ms GPU waits — pointing to upstream/sync/CPU stalls rather than image-heap allocation.
+
+## 30. Split-record tile skip, lock-free sync, shader/SMAA trims (veinte44, 2026-11-24)
+
+Built across `FH1-nx` and `sdk-fh1nx`:
+- **Fixed `veinte43` regressions**: restored `PacketWriteRegistersFromMem` single-register fast path (`command_processor.cpp`), raised `gpu_decode_time_max_lag` `16 -> 96` (`fh1nx.toml`), eliminated `71k/s` `svcSleepThread` spin-yields (`address_event_core.h` / `threading_switch.cpp`), and moved `EnviarParcialSiToca` to pass boundaries (`fh1_dk_destinos.cpp`).
+- **Re-enabled `fh1_saltar_buffers_mosaico = true` under `gpu_record_thread`** via decoder capture hooks, merged contiguous depth/color band copies, trimmed redundant transfer barriers, and optimized SMAA passes + p5 GLSL passes.
+
+Console run **`Latest 44`** (`fh1nx_002.log`, 312 gameplay windows, 3 hours incl. sleep; `rex_profile.log`, 295 gameplay snapshots):
+- **By draw band (median across windows):**
+  - `800-1,499` draws (n=99): **26.9 FPS** (`p50 36.0 ms`, `p95 43.3 ms`), GPU **26.3 ms** (`scene` 13.7, `copies` 4.2, `SMAA` 1.29, `idle` 10.8), decoder 15.6 ms, recorder 13.4 ms (`8.76 us/draw`).
+  - `1,500-1,999` draws (n=87): **26.4 FPS** (`p50 37.3 ms`, `p95 47.8 ms`), GPU **28.6 ms** (`scene` 16.0, `copies` 4.1, `SMAA` 1.64, `idle` 10.0), decoder 21.3 ms, recorder 18.8 ms (`8.36 us/draw`).
+  - `2,000-2,499` draws (n=111): **26.8 FPS** (`p50 37.5 ms`, `p95 39.8 ms`), GPU **29.1 ms** (`scene` 16.3, `copies` 4.1, `SMAA` 1.88, `idle` 8.3), decoder 23.3 ms, recorder 20.0 ms (`8.08 us/draw`).
+  - `2,500-3,499` draws (n=13): **21.1 FPS** (`p50 46.6 ms`, `p95 57.5 ms`), GPU **43.0 ms** (`scene` 29.5, `copies` 4.2, `SMAA` 1.84, `idle` 5.9), decoder 34.1 ms, recorder 30.4 ms (`8.83 us/draw`).
+  - `3,500+` draws (n=2, up to 4,146 draws): **13.6-17.9 FPS** (`p50 55.2-63.7 ms`), GPU 51.7-60.2 ms (`copies` reported 15.1-19.5 ms due to unbracketed partial-submit idle gap), decoder 44.4-51.4 ms, recorder 36.8 ms.
+  - **All 312 windows:** **26.7 FPS** (`p50 37.4 ms`, `p95 42.5 ms`), GPU **29.1 ms** (`idle` **8.4 ms**), decoder **22.3 ms**, recorder **19.3 ms** (`8.32 us/draw`: `setup 1.19, textures 1.46, state 2.30, vertices 1.75, indices 0.07, const+draw 1.51`).
+- **What clearly won:**
+  - `svcSleepThread` yields dropped **`71,097/s -> 0/s`** in steady gameplay; `D3D callback lag waits = 0`; `ring_gpu_wait = 0.00 ms`.
+  - `type-0 registers` recovered **`0.402 -> 0.21 us/pkt`**; `SMAA` fell **`2.08 -> 1.67 ms`**; `copies` fell **`4.61 -> 4.1 ms`**; transfer barriers dropped to **10-19/frame**; median GPU fell to **29.1 ms** (under the 33.3 ms 30 FPS budget across 95 % of gameplay!).
+- **Exact root causes exposed by `Latest 44` (100 % proven by log & source correlation):**
+  1. **Periodic 204-1,205 ms freezes every ~60-70 s (33 of 58 gameplay hitches — 1-to-1 match!):** `fh1_dk_graphics.cpp:875` calls `buffers_mosaico_.clear()` once `known > 8192`, synchronously destroying 8,192 `std::unordered_map` nodes and >30,000 nested `std::vector` heap allocations on the decoder thread while wiping all hot static entries.
+  2. **8.8-22.3 ms/frame wasted in later-tile buffer decoding (~45 % of the entire Decoder thread!):**
+     - **94.4 % of all captures (`1,508,367` of `1,598,272`) were pure Tile-1 <-> Tile-2 ping-pong thrashing** because `clave` omitted `bin_select_`/`bin_mask_`, so predicated buffers overwrote each other on every tile of every frame.
+     - **99.6 % of all capture refusals (`177,607` of `178,349`) came from just 3 items:** register `0x0F01` (`XE_GPU_REG_RB_BC_CONTROL`, 90,836-114,176 refusals, zero write side effects), packet `0x54` (`PM4_INTERRUPT`, 85,297-106,811 refusals), and packet `0x5B` (`PM4_EVENT_WRITE_ZPD`, 1,474-1,624 refusals).
+  3. **95 % of gameplay stuck at 26.4-26.9 FPS despite 29.1 ms GPU & 8.4-10.8 ms GPU idle:**
+     - `simulation.step_gate` is held 81-82 % of the time (`lead = 2`, `step_to_swap_ms = 75-88 ms`, so `FPS = 2000 / step_to_swap_ms = 22.7-26.6 FPS`; locking 30.0 FPS requires `step_to_swap_ms <= 66.6 ms`).
+     - `Guest 825A6320` (game's D3D render thread, 47-51 % CPU, zero spinning) was listed in `switch_guest_priority_entries = "8255AE10:2B,825A6320,82FB4AF8"` without `:XX`, leaving it at priority **`0x3A`** — 14 levels below Main (`0x2B`), Decoder (`0x2C`), and Recorder (`0x2C`) — so it was constantly preempted on Cores 0-2.
+  4. **Self-inflicted 2.0-second DR oscillation causing 273-373 ms hitches:** every `0.85 -> 0.875` step-up recreated scaled targets + SMAA, spiking `dr_cuadro_ms_` above `34.5 ms`, which triggered `PresupuestoEfectivo`'s 10 ms cliff (`32.0 -> 22.0 ms`) and forced an immediate step back down `0.875 -> 0.85` exactly 2.0 s later.
+  5. **Unbracketed partial-submit GPU timing:** `EnviarParcialSiToca` flushed mid-frame without marking `kGpuHuecoEntreTrabajos`, billing ~11 ms of GPU starvation on 4,100-draw scenes into `copies` (`4.1 -> 15.1 ms`) and inflating `dr_gpu_ms_`.
+
+## 31. Freeze-free mosaic cache, partial-submit timer fix, and priority/depth regressions exposed (veinte45, 2026-11-24)
+
+Built across `FH1-nx` and `sdk-fh1nx`:
+- **Fixed-size 4-way set-associative `CacheMosaico` (`fh1_dk_graphics.cpp`):** 4,096 slots separated by `(bin_select_, bin_mask_)` for predicated buffers, reusing evicted vectors in place (eliminating periodic `clear()` stalls); added `0x0F01` (`RB_BC_CONTROL`), `PM4_INTERRUPT`, and `PM4_EVENT_WRITE_ZPD` capture/replay support.
+- **Partial-submit GPU timer bracketing (`fh1_dk_destinos.cpp`):** closed the preceding GPU category with `MarcarGpu(kGpuHuecoEntreTrabajos)` before `nucleo_.EnviarParcial()`.
+- **DR transition smoothing (`fh1_dk_dr.h`, `fh1_dk_destinos.cpp`):** smoothed `PresupuestoEfectivo` across `[34.5, 37.0]` ms and filtered `> 120 ms` post-change recreation spikes from `dr_cuadro_ms_`.
+- **Decoder/Recorder trims (`command_processor.cpp`, `fh1_dk_dibujos.cpp`, `fh1_switch_defaults.toml`):** zero-fill-free `RecordWords` buffer, 4-entry `ShaderDe` cache, inline 24-byte fetch compares, dirty-gated shared constant scans, and `Guest 825A6320` raised to `0x2C`.
+
+Console run **`Latest 45`** (`fh1nx_002.log`, 98 gameplay 10 s windows, ~18 min of free roam + races up to 3,879 draws; `rex/rex_profile.log`, 94 gameplay snapshots):
+- **By draw band (median across windows, vs `Latest 44`):**
+  - `800-1,499` draws (n=19): **26.6 FPS** (`p50 36.6 ms`, `p95 45.5 ms`; L44: 26.9, 36.0/43.2), GPU **26.0 ms** (`idle` **11.9 ms**), decoder **16.3 ms**, recorder **14.9 ms**, fence waits **2.14 ms** (L44: 1.57).
+  - `1,500-1,999` draws (n=29): **25.5 FPS** (`p50 38.4 ms`, `p95 52.2 ms`; L44: 26.4, 37.3/47.8), GPU **26.6 ms** (`idle` **13.1 ms**), decoder **21.4 ms**, recorder **18.1 ms**, fence waits **5.17 ms** (L44: 0.88).
+  - `2,000-2,499` draws (n=33): **24.0 FPS** (`p50 41.2 ms`, `p95 56.0 ms`; L44: 26.8, 37.5/39.8), GPU **29.0 ms** (`idle` **13.5 ms**), decoder **26.9 ms** (L44: 23.3), recorder **22.0 ms** (L44: 20.0), fence waits **7.80 ms** (L44: 0.00).
+  - `2,500-3,499` draws (n=11): **21.4 FPS** (`p50 46.0 ms`, `p95 59.8 ms`; L44: 21.0, 47.2/57.4), GPU **33.5 ms** (L44: 43.0, `idle` **14.0 ms**), decoder **34.6 ms**, recorder **29.1 ms**, fence waits **8.38 ms** (L44: 4.81).
+  - `3,500+` draws (n=6, up to 3,879 draws): **18.8 FPS** (`p50 52.3 ms`, `p95 65.2 ms`; L44: 13.6, 63.7/104.1), GPU **35.9 ms** (`copies` 4.7 vs L44's fake 17.3; `idle` **17.4 ms**), decoder **42.0 ms** (L44: 51.4), recorder **33.9 ms** (L44: 36.8), fence waits **10.36 ms** (L44: 22.24).
+- **What clearly won:**
+  - **100 % of periodic 60-second `204-1,205 ms` freezes are GONE** (`CacheMosaico` stayed capped at `4,096 known` with zero `clear()` stalls across 18 minutes vs 33 freezes in `Latest 44`).
+  - **Heavy-scene partial-submit GPU timing & throughput fixed:** `3,500+` draws jumped **`13.6 -> 18.8 FPS`** (`p95 104.1 -> 65.2 ms`, GPU `60.2 -> 35.9 ms`, `copies 17.3 -> 4.7 ms`).
+  - **Later-tile refusal/bin-thrash fixes worked 99.9 %:** `entered with other bins` dropped **`2,204,247 -> 0`**, packet refusals dropped **`109,637 -> 0`** during driving, register refusals dropped **`115,376 -> 252`**.
+  - **True GPU time is now UNDER 33.3 ms across >90 % of gameplay** (`26.0-29.0 ms` up to 2,500 draws, `33.5 ms` at 2,500-3,499, `35.9 ms` at 3,879 draws), proving the remaining shortfall to locked 30.0 FPS is **CPU pipeline latency & GPU idle (`11.9-17.4 ms/frame`)**, not GPU fill/geometry cost.
+- **Exact root causes of the regressions and FPS shortfall in `Latest 45` (100 % proven by log & stack symbolization):**
+  1. **CRITICAL BUG — Depth-0 primary-ring segments hijacked `capturando_ = true`, disabling `CacheMosaico` for all ~640 nested Depth-1+ static display lists:** Allowing `0x0F01`/`PM4_INTERRUPT` let Depth-0 rotating ring segments pass `EscanearBufferMosaico` and set `capturando_ = true`. Every nested Depth-1+ display list then hit `if (capturando_) { ... CommandProcessor::ExecuteIndirectBuffer(); return; }` (`fh1_dk_graphics.cpp:883`), collapsing `replaced` from **`3,389,463 -> 36`** (while `draws or resolves kept` exploded `982 -> 49,378`), pushing `later-tile time` up to **`11.35-14.80 ms/frame`** and making `EscanearBufferMosaico` + `CapturarBufferMosaico` the #1 hotspot in `GPU Commands` (`102.4 %` peak CPU; `91,856` type-0 packets = `19.5-20.8 ms/frame` decoded 3x over!). Proof in the log itself: at `12:18:45`, when an outer buffer hit a refused packet, `replaced` jumped `36 -> 98,456` (148M dwords) and `later-tile time` collapsed `11.35 -> 2.77 ms`.
+  2. **Priority-inversion fence-wait explosion (`Guest 825A6320:2C`):** Putting the render thread at `0x2C` (equal to `GPU Commands` and `GPU Recorder`, all on `mask 0x7`) reproduced Section 26's FIFO priority inversion: `the game's fence waits` exploded **`0.00 -> 7.80 ms/frame`** in 2,000-2,499 draws (`0.88 -> 5.17 ms` in 1,500-1,999), `GPU idle` rose `8.3 -> 13.5 ms`, `p95` rose `39.8 -> 56.0 ms`, and `2,000-2,499` FPS dropped `26.8 -> 24.0`. In addition, `GPU Commands` (`0x2C`, `mask 0x7`) could schedule onto Core 1 and FIFO-block `GPU Recorder` (`0x2C`, pinned exclusively to Core 1 `mask 0x2`).
+  3. **5 remaining DR `0.85 -> 0.875 -> 0.85` oscillations (every 2-4 s):** `Decidir` stepped up whenever `Prevision <= 30.5 ms` while `cuadro_ms <= 34.5 ms`, ignoring `hueco_ms` (`8-13 ms`). Stepping up immediately violated `PresupuestoEfectivo`'s gap-aware budget (`33.0 - hueco_ms = 20-24 ms`) once `cuadro_ms` crossed `34.5 ms`, stepping right back down 2 s later and causing a `114 ms` hitch at `12:11:13`.
+  4. **Symbolized `GPU Commands` + `GPU Recorder` contention & hot-path overhead:**
+     - `GPU Commands` wait stacks showed heavy `record_mutex_` contention in `PublishRecordBatch` (`183.9`), `EVENT_WRITE_SHD` (`80.9`), and `RecordLagGuard` (`36.7`, locking `record_mutex_` 29x/frame despite `0` lag waits!), plus heap `malloc`/`free` churn from `RecordCall` lambdas (`EVENT_WRITE_SHD`, `XE_SWAP`) exceeding libstdc++'s 16-byte `std::function` SOO.
+     - `GPU Recorder` (`33.9 ms` at 3,800 draws) spent top CPU in: `RecordThreadMain` (`steady_clock::now()` syscalls twice per batch), `AlmacenGeometria::Buscar` out-of-line `Consultar` + `BarrerIncremental` `_M_erase` (`_free_r` 0.8 %) + per-work `lote` vector allocation, 4-slot `ultima_busqueda_` conflict misses in `ShaderDe`, 512-slot `cache_fetch_` conflict misses into `PrepararTextura::VistaDe`, and unconditional `EmpujarCompartidas` scans on every draw.
+
+## 32. Depth-1+ mosaic recovery, priority fix, and heavy-race bottleneck breakdown (veinte46, 2026-11-24)
+
+Built across `FH1-nx` and `sdk-fh1nx`:
+- **Gated `CacheMosaico` to Depth 1+ nested display lists (`trace_ib_depth() >= 1`)** + tight linear pointer later-tile fast path in `CommandProcessor::ExecuteIndirectBuffer` (`SkipModeFast() == 3`).
+- **Fixed priority inversion & core contention:** moved game render thread `825A6320` to `0x2D` (below Decoder/Recorder `0x2C`), pinned `GPU Commands` off Core 1 (`mask 0x5`), and added gap-aware DR step-up guard (`fh1_dk_dr.h`).
+- **Lock-free `RecordLagGuard` + zero-alloc inline records (`kRecordEventWriteShd` / `kRecordXeSwap`)**, `cntpct_el0` batch timing, 64-draw `D3dDrawIssue` batching, inlined `AlmacenGeometria::Buscar` fast path, widened `ShaderDe` (`4 -> 64`) and `cache_fetch_` (`512 -> 2048`), and unchanged-header skip in `EmpujarCompartidas`.
+
+Console run **`Latest 46`** (`fh1nx_001.log`, 117 gameplay 10 s windows, ~22 min of free roam + races up to 4,145 draws; `rex/rex_profile.log`, 125 snapshots):
+- **By draw band (median across windows, vs `Latest 45`):**
+  - `800-1,499` draws (n=20): **25.4 FPS** (`p50 35.9 ms`, `p95 49.6 ms`), GPU **24.2 ms** (`idle` 14.3), decoder **14.0 ms** (L45: 16.3), recorder **15.9 ms**, fence waits **1.82 ms** (L45: 2.14).
+  - `1,500-1,999` draws (n=50): **26.0 FPS** (`p50 37.2 ms`, `p95 48.0 ms`; L45: 25.5), GPU **28.9 ms** (`idle` 10.3), decoder **17.1 ms** (L45: 21.4), recorder **18.2 ms**, fence waits **0.73 ms** (L45: 5.17).
+  - `2,000-2,499` draws (n=32): **23.8 FPS** (`p50 41.0 ms`, `p95 54.1 ms`), GPU **29.5 ms** (`idle` 13.1), decoder **22.4 ms** (L45: 26.9), recorder **21.7 ms**, fence waits **0.44 ms** (L45: 7.80).
+  - `2,500-3,499` draws (n=8): **22.7 FPS** (`p50 44.2 ms`, `p95 56.5 ms`; L45: 21.4), GPU **30.9 ms** (L45: 33.5, `idle` 13.8), decoder **24.4 ms** (L45: 34.6), recorder **24.9 ms** (L45: 29.1), fence waits **0.33 ms** (L45: 8.38).
+  - `3,500+` draws (n=7, up to **4,145 draws**): **18.4 FPS** overall median (**18.8-20.5 FPS** steady-state post-compile; collapsed to **11.7-14.2 FPS**, `p95 130.6-142.3 ms` during mid-race background shader compilation!), GPU **34.0-35.8 ms** (`scene` 19.9-20.7, `copies` 4.21-4.79, `SMAA` 1.61-1.67, `idle` 18.1), decoder **34.3-41.0 ms**, recorder **36.1-42.7 ms** (`8.66 us/draw`), fence waits **0.87-1.31 ms** steady-state (L45: 10.36).
+  - **All 117 windows:** **24.4 FPS** (`p50 39.4 ms`, `p95 50.7 ms`), GPU **29.1 ms** (`copies` 4.14, `SMAA` 1.65, `idle` 13.1), decoder **18.8 ms** (49.0 % med / 93.5 % peak CPU), recorder **19.5 ms** (51.2 % med / 96.1 % peak CPU; `8.25 us/draw`: `setup 1.23, textures 1.55, state 2.25, vertices 1.67, indices 0.08, const+draw 1.41`), fence waits **0.65 ms**.
+- **What clearly won:**
+  - **Depth-1+ `CacheMosaico` recovered 100 %:** `replaced` jumped **`36 -> 10,786,082`** (**6.97 billion dwords** skipped, `0` captures refused!), cutting Decoder CPU **`21.4-34.6 -> 17.1-24.4 ms`** across 1.5k-3.5k draws.
+  - **Priority inversion crushed:** fence waits fell **`5.17-10.36 -> 0.33-1.31 ms`** across all steady-state bands, and `2,500-3,499` draws jumped **`21.4 -> 22.7 FPS`** (GPU `33.5 -> 30.9 ms`, decoder `-10.2 ms`, recorder `-4.2 ms`).
+- **Exact root causes why heavy races (`3,500-4,145` draws) still missed locked 30 FPS:**
+  1. **Shader compiler starvation (`11.7-14.2 FPS` collapse):** `fh1_dk_compilador.cpp` ran at priority `0x2B` (above Decoder/Recorder `0x2C` and Render `0x2D`), and `fh1_dk_dibujos.cpp` passed `urgente = !especulativa` (= `true`) to async `Encolar`, disabling the duty-cycle rest during background race shader compiles.
+  2. **Decoder still `34.3-41.0 ms` in heavy races:** `type-0 registers` (`16.5 ms`), `later-tile` XXH3 + big-endian double-swapping (`4.8-9.3 ms`), `shader loads` (`2.9-3.7 ms`), and `RingBuffer` per-packet loop overhead on Tile 0 / Depth >= 2.
+  3. **Recorder still `36.1-42.7 ms` in heavy races:** ~45,000 virtual `WriteRegistersHost` calls/frame inside `ExecuteRecordBatch`, `XXH3_64bits` fallback on all `<= 512 B` geometry buffers (`2.38 us/draw` vertices) and texture checks (`1.32-1.55 us/draw`), 1-slot `texturas_previas_` cache, per-draw `valores_vs`/`valores_ps` + `ShaderDe` rebuild (`2.26 us/draw`), and depth-only draws (39 % of heavy draws) executing color/blend setup.
+  4. **GPU `34.0-35.8 ms` (exceeding 33.33 ms budget by ~1.7-2.4 ms):** `copies 4.21-4.79 ms` with **`0.00` swaps instead of copies** (because `DestinoColor`/`DestinoProfundidad` allocated oversized `1280x1280` / `1040x1040` textures instead of exact `1280x720` / `1024x1024`, preventing zero-copy whole-target & 3-band clearing swaps), `~64-71` fragment barriers/frame, software-bilinear `kFsCopiaEstirada`, separate full-screen `PintarSalida` pass after SMAA, and 1-slot lazy front cache missing FH1's double-buffered front targets (`1D728000` / `1C149000`).
+  5. **System noise:** `DelayExecution(0)` yield storm (`2,070-3,389/s`) and 311 `XmaContext` warning log lines on Core 3.
+
+## What's next (`veinte47`)
+
+See `docs/opt-plan-veinte47.md` for the 4-batch audited optimization push targeting **locked 30.0 FPS across all scenes including 3,500-4,145+ draw heavy races** with **zero picture quality compromise** and **zero game-logic risk**:
+- **Batch 1 (Compiler Starvation & `CacheMosaico` Turbo):** Lower background compiler priority `0x2B -> 0x30` (temporary `0x2B` boost only during synchronous blocking compiles) and pass `urgente = false` on all async `Encolar` calls; replace `XXH3` in `HuellaBufferMosaico` with ARM64 hardware CRC32C (`__crc32cd`/`__crc32d`) + guarded sampled/interval verification + cached `host_ptr` + host-endian `PacketWriteRegistersHost` replay (eliminating double byte-swaps).
+- **Batch 2 (Extreme Decoder Acceleration):** Unified linear-pointer indirect-buffer fast loop in `CommandProcessor::ExecuteIndirectBuffer` covering Tile 0 & all non-wrapping IBs (direct Type-2 NOP, inline Type-0 single/small-run shadow+record, fast Type-3 dispatch); non-atomic decoder counters + CRC32C/fast VS identity check + redundant active-shader emit skip in `IdentificarShader`.
+- **Batch 3 (Extreme Recorder Acceleration):** Inline `ExecuteRecordBatch` `>= 0x2000` register writes bypassing ~45k virtual calls/frame; ARM64 hardware CRC32C for ALL geometry buffers (including `<= 512 B`) & texture hash checks + `fh1_dk_geometria_intervalo_max` `4 -> 8`; depth-only draw fast path, 512-entry `DrawShaderCache`, per-slot dirty bitmask `fetch_sucias_mask_` + 64-entry per-PS handle cache, dirty-tracked `compartidas`, and 1-vec4 gap bridging in `EmpujarSucias`.
+- **Batch 4 (Extreme GPU & System Optimizations):** Exact-height targets (`1280x720` color/depth for `pitch == 1280`, `1024x1024` depth for `pitch == 1040`, saving ~36 MB VRAM) unlocking zero-copy whole-target & 3-band clearing color/depth swaps (4-slot `CadenaBandas` pattern tracker + `IntercambiarImagenes` + mid-chain `RestaurarContenido` guard); hardware bilinear `kFsCopiaEstirada`; fused direct-to-swapchain SMAA+gamma-ramp at 1.0x (2 KB `RGBA16_Float` LUT, eliminating full-screen `PintarSalida` pass & redundant SMAA barriers); 2-slot double-buffered lazy front buffer active with SMAA/FXAA/DR; `DelayExecution(0)` below-normal sleep `100 -> 250 us` and `XmaContext` warning rate-limiting.
+
+
+
+

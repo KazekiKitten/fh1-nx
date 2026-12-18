@@ -92,12 +92,13 @@ class DedupeVertices {
    * It stays at 16384 because evicting live entries is wasted work, but enlarging it further
    * will not bring more savings.
    */
-  static constexpr size_t kRanuras = 16384;
+  static constexpr size_t kRanuras = 4096;  // 160 KiB (fits cleanly in Switch L2 alongside AlmacenGeometria)
 
   // A frame starts: everything recorded before becomes invalid (the upload buffer has been reset).
   void NuevoFotograma(uint64_t fotograma) {
     // fotograma_ can never equal kVacia, which marks an unused entry.
     fotograma_ = fotograma == kVacia ? 0 : fotograma;
+    rangos_cursor_ = 0;
   }
 
   // The guest may have synchronized with the GPU and rewritten memory: what was recorded
@@ -105,6 +106,7 @@ class DedupeVertices {
   void Olvidar() {
     ++generacion_;
     ++olvidos_;
+    rangos_cursor_ = 0;
   }
 
   // true if that range is already copied in this frame's upload buffer. 'offset' then holds
@@ -119,18 +121,38 @@ class DedupeVertices {
     ++consultas_;
     const uint64_t clave = Clave(direccion, orden);
     const Entrada& e = tabla_[Indice(clave, bytes)];
-    if (e.fotograma != fotograma_ || e.generacion != generacion_ || e.clave != clave ||
-        e.bytes != bytes) {
-      return false;
+    if (e.fotograma == fotograma_ && e.generacion == generacion_ && e.clave == clave &&
+        e.bytes == bytes) {
+      if (huella != 0 && e.huella != huella) {
+        ++discrepancias_;
+        return false;
+      }
+      ++aciertos_;
+      bytes_ahorrados_ += bytes;
+      offset = e.offset;
+      return true;
     }
-    if (huella != 0 && e.huella != huella) {
-      ++discrepancias_;
-      return false;
+    // Ports 570/648/696 (renut_fetch_copy_contained): exact sub-range reuse inside a larger
+    // already-uploaded range with the same byte order and 4-byte-aligned displacement.
+    if (huella == 0 && bytes > 0) {
+      const uint64_t fin = direccion + uint64_t(bytes);
+      for (const RangoReciente& r : rangos_) {
+        if (r.fotograma != fotograma_ || r.generacion != generacion_ || r.orden != orden) {
+          continue;
+        }
+        if (direccion >= r.direccion && fin <= r.direccion + uint64_t(r.bytes)) {
+          const uint64_t delta = direccion - r.direccion;
+          if ((delta & 3u) == 0) {
+            ++aciertos_;
+            ++contenidos_;
+            bytes_ahorrados_ += bytes;
+            offset = r.offset + delta;
+            return true;
+          }
+        }
+      }
     }
-    ++aciertos_;
-    bytes_ahorrados_ += bytes;
-    offset = e.offset;
-    return true;
+    return false;
   }
 
   // Records a copy just made. 'huella' is only used in the paranoid mode of Buscar.
@@ -148,11 +170,22 @@ class DedupeVertices {
     e.huella = huella;
     e.fotograma = fotograma_;
     e.generacion = generacion_;
+    if (bytes >= 512) {
+      RangoReciente& r = rangos_[rangos_cursor_ & (kRangosRecientes - 1)];
+      r.direccion = direccion;
+      r.offset = offset;
+      r.fotograma = fotograma_;
+      r.bytes = bytes;
+      r.generacion = generacion_;
+      r.orden = orden;
+      ++rangos_cursor_;
+    }
   }
 
   // Counters for the C6 report (deltas between reports, like the others).
   uint64_t consultas() const { return consultas_; }
   uint64_t aciertos() const { return aciertos_; }
+  uint64_t contenidos() const { return contenidos_; }
   uint64_t bytes_ahorrados() const { return bytes_ahorrados_; }
   uint64_t colisiones() const { return colisiones_; }
   uint64_t olvidos() const { return olvidos_; }
@@ -162,7 +195,7 @@ class DedupeVertices {
   static constexpr uint64_t kVacia = ~uint64_t(0);
 
   struct Entrada {
-    uint64_t clave = 0;           // (direccion << 2) | orden
+    uint64_t clave = 0;           // (direccion << 3) | (orden & 0x7)
     uint64_t offset = 0;          // offset inside the upload buffer
     uint64_t huella = 0;          // paranoid mode only
     uint64_t fotograma = kVacia;  // kVacia = never used
@@ -172,7 +205,7 @@ class DedupeVertices {
   static_assert(sizeof(Entrada) == 40, "the entry has to fit in 40 bytes");
 
   static uint64_t Clave(uint64_t direccion, uint32_t orden) {
-    return (direccion << 2) | (uint64_t(orden) & 0x3);
+    return (direccion << 3) | (uint64_t(orden) & 0x7);
   }
 
   // Multiply-and-shift mix (splitmix). Cheap, and it spreads aligned addresses well, which is
@@ -185,12 +218,25 @@ class DedupeVertices {
     return size_t(x) & (kRanuras - 1);
   }
 
+  static constexpr size_t kRangosRecientes = 8;  // 256 B (4 cache lines, fast linear sub-range scan)
+  struct RangoReciente {
+    uint64_t direccion = 0;
+    uint64_t offset = 0;
+    uint64_t fotograma = kVacia;
+    uint32_t bytes = 0;
+    uint32_t generacion = 0;
+    uint32_t orden = 0;
+  };
+  std::array<RangoReciente, kRangosRecientes> rangos_{};
+  uint32_t rangos_cursor_ = 0;
+
   std::array<Entrada, kRanuras> tabla_{};
   uint64_t fotograma_ = 0;
   uint32_t generacion_ = 0;
 
   uint64_t consultas_ = 0;
   uint64_t aciertos_ = 0;
+  uint64_t contenidos_ = 0;
   uint64_t bytes_ahorrados_ = 0;
   uint64_t colisiones_ = 0;
   uint64_t olvidos_ = 0;

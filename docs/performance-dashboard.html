@@ -1,0 +1,2294 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FH1-nx — Switch Handheld Performance Telemetry &amp; Build Comparison</title>
+  <!-- Google Fonts: Inter & JetBrains Mono -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace']
+          }
+        }
+      }
+    };
+  </script>
+  <style>
+    /* =========================================================================
+       DESIGN TOKENS — Dark (Default) & Light Telemetry Themes
+       ========================================================================= */
+    :root,
+    [data-theme="dark"] {
+      --bg: #0c0e13;
+      --card: #151821;
+      --card-elevated: #1b1f2b;
+      --secondary: #1e2330;
+      --popover: #1b202c;
+      --foreground: #e6e8ec;
+      --muted-foreground: #8f97a8;
+      --border: #262b38;
+      --border-subtle: rgba(38, 43, 56, 0.7);
+      --primary: #3b82f6;
+      --primary-foreground: #ffffff;
+      --success: #22c55e;
+      --warning: #f59e0b;
+      --destructive: #ef4444;
+      --info: #38bdf8;
+      --chart-1: #3b82f6;
+      --chart-2: #10b981;
+      --chart-3: #f59e0b;
+      --chart-4: #a855f7;
+      --chart-5: #ef4444;
+      --code-bg: #0f1219;
+      --glow-1: rgba(59, 130, 246, 0.14);
+      --glow-2: rgba(16, 185, 129, 0.08);
+      --nav-bg: rgba(12, 14, 19, 0.84);
+      --shadow-card: 0 4px 20px rgba(0, 0, 0, 0.25);
+      --shadow-tooltip: 0 10px 28px rgba(0, 0, 0, 0.48);
+    }
+
+    [data-theme="light"] {
+      --bg: #f6f8fa;
+      --card: #ffffff;
+      --card-elevated: #f9fafb;
+      --secondary: #f0f3f7;
+      --popover: #ffffff;
+      --foreground: #111827;
+      --muted-foreground: #5b6475;
+      --border: #dfe4ec;
+      --border-subtle: rgba(223, 228, 236, 0.8);
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --success: #16a34a;
+      --warning: #d97706;
+      --destructive: #dc2626;
+      --info: #0284c7;
+      --chart-1: #2563eb;
+      --chart-2: #059669;
+      --chart-3: #d97706;
+      --chart-4: #9333ea;
+      --chart-5: #dc2626;
+      --code-bg: #eef2f7;
+      --glow-1: rgba(37, 99, 235, 0.08);
+      --glow-2: rgba(5, 150, 105, 0.05);
+      --nav-bg: rgba(246, 248, 250, 0.86);
+      --shadow-card: 0 2px 12px rgba(15, 23, 42, 0.05);
+      --shadow-tooltip: 0 10px 24px rgba(15, 23, 42, 0.14);
+    }
+
+    * { box-sizing: border-box; }
+
+    html {
+      scroll-behavior: smooth;
+      background-color: var(--bg);
+      color: var(--foreground);
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--bg);
+      color: var(--foreground);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    /* Ambient top gradient glow */
+    .ambient-glow {
+      position: fixed;
+      inset: 0 0 auto 0;
+      height: 420px;
+      pointer-events: none;
+      z-index: 0;
+      background:
+        radial-gradient(ellipse 65% 55% at 22% -10%, var(--glow-1), transparent 70%),
+        radial-gradient(ellipse 50% 45% at 82% 0%, var(--glow-2), transparent 68%);
+    }
+
+    /* Reusable surface & token classes */
+    .surface-nav {
+      background: var(--nav-bg);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+
+    .surface-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-card);
+      transition: background-color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .surface-secondary {
+      background: var(--secondary);
+      border: 1px solid var(--border);
+    }
+
+    .text-fg { color: var(--foreground); }
+    .text-muted { color: var(--muted-foreground); }
+    .border-token { border-color: var(--border); }
+
+    code {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+      font-size: 11px;
+      background: var(--code-bg);
+      border: 1px solid var(--border-subtle);
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--foreground);
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      line-height: 1.35;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .badge-success {
+      background: color-mix(in srgb, var(--success) 15%, transparent);
+      color: var(--success);
+    }
+    .badge-warning {
+      background: color-mix(in srgb, var(--warning) 16%, transparent);
+      color: var(--warning);
+    }
+    .badge-danger {
+      background: color-mix(in srgb, var(--destructive) 15%, transparent);
+      color: var(--destructive);
+    }
+    .badge-info {
+      background: color-mix(in srgb, var(--info) 15%, transparent);
+      color: var(--info);
+    }
+    .badge-muted {
+      background: var(--secondary);
+      color: var(--muted-foreground);
+      border: 1px solid var(--border-subtle);
+    }
+
+    /* Navigation Tabs & Filter Pills */
+    .nav-tab {
+      color: var(--muted-foreground);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .nav-tab:hover {
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--foreground) 6%, transparent);
+    }
+    .nav-tab.active {
+      background: var(--primary);
+      color: var(--primary-foreground);
+      box-shadow: 0 2px 10px color-mix(in srgb, var(--primary) 35%, transparent);
+    }
+
+    .pill {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--muted-foreground);
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: all 0.14s ease;
+      white-space: nowrap;
+    }
+    .pill:hover {
+      border-color: var(--primary);
+      color: var(--foreground);
+    }
+    .pill.active {
+      background: color-mix(in srgb, var(--primary) 16%, transparent);
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+
+    /* Tab Panels with smooth fade-in */
+    .tab-panel {
+      display: none;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .tab-panel.active {
+      display: flex;
+      animation: panelFadeIn 0.2s ease-out;
+    }
+    @keyframes panelFadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Pulse indicator for telemetry mark */
+    @keyframes telemetryPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .pulse-dot {
+      animation: telemetryPulse 2.2s ease-in-out infinite;
+    }
+
+    /* Charts & Tooltips */
+    .chart-wrap {
+      position: relative;
+      width: 100%;
+      height: 280px;
+      user-select: none;
+    }
+    .chart-wrap-sm {
+      position: relative;
+      width: 100%;
+      height: 235px;
+      user-select: none;
+    }
+    .chart-wrap svg,
+    .chart-wrap-sm svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      overflow: visible;
+    }
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      background: var(--popover);
+      color: var(--foreground);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 12px;
+      line-height: 1.45;
+      box-shadow: var(--shadow-tooltip);
+      z-index: 30;
+      max-width: 260px;
+      opacity: 0;
+      transition: opacity 0.12s ease;
+    }
+    .chart-tooltip.show { opacity: 1; }
+    .tt-title { font-weight: 700; margin-bottom: 4px; color: var(--foreground); }
+    .tt-row { display: flex; justify-content: space-between; gap: 14px; font-variant-numeric: tabular-nums; }
+    .tt-key { color: var(--muted-foreground); }
+    .tt-val { font-weight: 600; font-family: 'JetBrains Mono', monospace; }
+
+    /* Form Controls */
+    .control-input {
+      width: 100%;
+      background: var(--secondary);
+      color: var(--foreground);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-family: inherit;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .control-input:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+    }
+
+    /* Tables */
+    table.data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      font-variant-numeric: tabular-nums;
+    }
+    table.data-table th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted-foreground);
+      padding: 10px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      user-select: none;
+    }
+    table.data-table th[data-sort] { cursor: pointer; }
+    table.data-table th[data-sort]:hover { color: var(--foreground); }
+    table.data-table th.num,
+    table.data-table td.num {
+      text-align: right;
+      font-family: 'JetBrains Mono', monospace;
+    }
+    table.data-table td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      vertical-align: middle;
+    }
+    table.data-table tbody tr {
+      transition: background 0.12s ease;
+    }
+    table.data-table tbody tr:hover {
+      background: color-mix(in srgb, var(--foreground) 4%, transparent);
+    }
+    table.data-table tbody tr.selected-row {
+      background: color-mix(in srgb, var(--primary) 12%, transparent);
+    }
+
+    /* Inline FPS Progress Bar */
+    .bar-cell {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .inline-bar-track {
+      width: 52px;
+      height: 6px;
+      background: var(--secondary);
+      border-radius: 999px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .inline-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+    }
+
+    /* Changelog Accordions */
+    .cl-item {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--card-elevated);
+      overflow: hidden;
+      transition: border-color 0.15s ease;
+    }
+    .cl-item:hover {
+      border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    }
+    .cl-chevron {
+      transition: transform 0.18s ease;
+    }
+    .cl-item.open .cl-chevron {
+      transform: rotate(180deg);
+    }
+    .cl-body {
+      display: none;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .cl-item.open .cl-body {
+      display: block;
+    }
+
+    /* Staged Banner */
+    .staged-banner {
+      background: color-mix(in srgb, var(--primary) 8%, var(--card));
+      border: 1px dashed color-mix(in srgb, var(--primary) 65%, transparent);
+    }
+    .staged-highlight {
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 40%, transparent);
+    }
+
+    /* Custom subtle scrollbar */
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb {
+      background: var(--border);
+      border-radius: 999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: var(--muted-foreground);
+    }
+  </style>
+</head>
+<body class="relative">
+  <!-- Subtle Top Ambient Glow -->
+  <div class="ambient-glow" aria-hidden="true"></div>
+
+  <!-- =========================================================================
+       STICKY TOP NAVIGATION BAR
+       ========================================================================= -->
+  <header class="surface-nav sticky top-0 z-40 w-full">
+    <div class="max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8">
+      <div class="flex items-center justify-between h-16 gap-3">
+        <!-- Brand Mark & Subtitle -->
+        <a href="#evolution" id="brand-home" class="flex items-center gap-3 no-underline group shrink-0">
+          <div class="w-9 h-9 rounded-xl flex items-center justify-center relative"
+               style="background: color-mix(in srgb, var(--primary) 16%, transparent); border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent);">
+            <!-- Telemetry Pulse SVG Icon -->
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="2 12 6 12 9 4 14 20 17 12 22 12"></polyline>
+            </svg>
+            <span class="pulse-dot absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full" style="background: var(--success);"></span>
+          </div>
+          <div class="leading-tight">
+            <div class="flex items-center gap-2">
+              <span class="text-base font-extrabold tracking-tight text-fg">FH1-nx</span>
+              <span class="hidden sm:inline-flex text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md badge-info">deko3d</span>
+            </div>
+            <div class="text-[11px] text-muted font-medium">Switch Handheld Performance Telemetry</div>
+          </div>
+        </a>
+
+        <!-- Desktop Top-Level Navigation Tabs -->
+        <nav class="hidden lg:flex items-center gap-1 p-1 rounded-xl surface-secondary" role="tablist" aria-label="Primary Navigation">
+          <button class="nav-tab active px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="evolution" role="tab" aria-selected="true">FPS Evolution</button>
+          <button class="nav-tab px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="compare" role="tab" aria-selected="false">Head-to-Head</button>
+          <button class="nav-tab px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="matrix" role="tab" aria-selected="false">All Builds</button>
+          <button class="nav-tab px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="changelog" role="tab" aria-selected="false">Changelog</button>
+          <button class="nav-tab px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="session" role="tab" aria-selected="false">v47 Session (PGO)</button>
+        </nav>
+
+        <!-- Right Status Pill & Dark/Light Theme Toggle -->
+        <div class="flex items-center gap-2.5 shrink-0">
+          <div class="hidden md:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-mono text-muted surface-secondary">
+            <span class="w-1.5 h-1.5 rounded-full" style="background: var(--success);"></span>
+            <span>Stock Handheld &bull; Oct 24&ndash;Nov 26</span>
+          </div>
+
+          <button id="theme-toggle" type="button"
+                  class="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold text-fg surface-secondary hover:border-[var(--primary)] transition cursor-pointer"
+                  aria-label="Toggle Dark or Light Theme" title="Toggle Dark / Light Theme">
+            <!-- Sun Icon (shown in dark mode to switch to light) -->
+            <svg id="icon-sun" class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+            </svg>
+            <!-- Moon Icon (shown in light mode to switch to dark) -->
+            <svg id="icon-moon" class="w-4 h-4 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+            <span id="theme-label" class="hidden sm:inline">Light</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Mobile / Tablet Navigation Row -->
+      <div class="flex lg:hidden items-center justify-between gap-2 pb-3 overflow-x-auto">
+        <div class="inline-flex items-center gap-1 p-1 rounded-xl surface-secondary shrink-0" role="tablist" aria-label="Mobile Navigation">
+          <button class="nav-tab active px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="evolution" role="tab">FPS Evolution</button>
+          <button class="nav-tab px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="compare" role="tab">Head-to-Head</button>
+          <button class="nav-tab px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="matrix" role="tab">All Builds</button>
+          <button class="nav-tab px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="changelog" role="tab">Changelog</button>
+          <button class="nav-tab px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer" data-tab="session" role="tab">v47 Session (PGO)</button>
+        </div>
+        <span class="md:hidden text-[10.5px] font-mono text-muted shrink-0">Stock Handheld &bull; Oct 24&ndash;Nov 26</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- =========================================================================
+       MAIN CENTERED RESPONSIVE CONTAINER
+       ========================================================================= -->
+  <main class="relative z-10 max-w-[1240px] mx-auto px-4 sm:px-6 lg:px-8 pt-6 pb-14 flex flex-col gap-5">
+
+    <!-- Compact High-Impact Hero Header -->
+    <section class="surface-card rounded-2xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+      <div class="max-w-2xl">
+        <div class="flex items-center gap-2 flex-wrap mb-2">
+          <span class="badge badge-info">Stock Handheld Switch (460.8 MHz GPU)</span>
+          <span class="badge badge-muted font-mono">19 Tracked Builds &bull; Step 4 &rarr; veinte47</span>
+        </div>
+        <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-fg m-0">
+          FH1-nx Performance History &amp; Build Comparison
+        </h1>
+        <p class="text-xs sm:text-sm text-muted mt-1.5 mb-0 leading-relaxed">
+          Measured console telemetry tracking the engineering progression from the first stock handheld bring-up through the newly logged <code class="font-mono">veinte47</code> fresh PGO console run (<code class="font-mono">rex_profile.log</code>, 50 &times; 10s windows).
+        </p>
+      </div>
+
+      <div class="flex items-center gap-2.5 flex-wrap shrink-0">
+        <button id="hero-btn-v47" type="button"
+                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer transition"
+                style="background: color-mix(in srgb, var(--success) 15%, transparent); color: var(--success); border: 1px solid color-mix(in srgb, var(--success) 40%, transparent);">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="2 12 6 12 9 4 14 20 17 12 22 12"></polyline>
+          </svg>
+          <span>v47 Session (PGO)</span>
+        </button>
+
+        <button id="hero-btn-compare" type="button"
+                class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold cursor-pointer transition"
+                style="background: var(--primary); color: var(--primary-foreground); box-shadow: 0 4px 14px color-mix(in srgb, var(--primary) 32%, transparent);">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="18" y1="20" x2="18" y2="10"></line>
+            <line x1="12" y1="20" x2="12" y2="4"></line>
+            <line x1="6" y1="20" x2="6" y2="14"></line>
+          </svg>
+          <span>Head-to-Head Comparator</span>
+        </button>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         EXACT KPI STRIP (4 CARDS)
+         ========================================================================= -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5" aria-label="Key Performance Indicators">
+      <div class="surface-card rounded-2xl p-4 flex flex-col gap-1.5">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-muted">Stock Progression</div>
+        <div class="text-xl sm:text-2xl font-extrabold tracking-tight text-fg tabular-nums flex items-baseline gap-2 flex-wrap">
+          <span>12.0 &rarr; 26.7</span>
+          <span class="badge badge-success">+123%</span>
+        </div>
+        <div class="text-[11.5px] text-muted tabular-nums">Free-roam / median FPS (Step 4 &rarr; v44)</div>
+      </div>
+
+      <div class="surface-card rounded-2xl p-4 flex flex-col gap-1.5">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-muted">Heavy 3.5k+ Races</div>
+        <div class="text-xl sm:text-2xl font-extrabold tracking-tight text-fg tabular-nums flex items-baseline gap-2 flex-wrap">
+          <span>14.2 &rarr; 20.5</span>
+          <span class="badge badge-success">+6.3 FPS</span>
+        </div>
+        <div class="text-[11.5px] text-muted tabular-nums">v0.2.0 (3k+) &rarr; Latest 46 steady (up to 4,145 draws)</div>
+      </div>
+
+      <div class="surface-card rounded-2xl p-4 flex flex-col gap-1.5">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-muted">GPU Busy (Normal)</div>
+        <div class="text-xl sm:text-2xl font-extrabold tracking-tight text-fg tabular-nums flex items-baseline gap-2 flex-wrap">
+          <span>24&ndash;29 ms</span>
+          <span class="badge badge-info">&lt; 33.3 ms</span>
+        </div>
+        <div class="text-[11.5px] text-muted tabular-nums">Under 30 FPS budget in &gt;90% of gameplay</div>
+      </div>
+
+      <div class="surface-card rounded-2xl p-4 flex flex-col gap-1.5">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-muted">Latest Measured Build</div>
+        <div class="text-xl sm:text-2xl font-extrabold tracking-tight text-fg tabular-nums flex items-baseline gap-2 flex-wrap">
+          <span>24.2 FPS Avg</span>
+          <span class="badge badge-success">v47 Measured</span>
+        </div>
+        <div class="text-[11.5px] text-muted tabular-nums">Fresh PGO stock (19.8&ndash;29.6 FPS); 0 underruns / 0 clock locks</div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         TAB 1: FPS EVOLUTION
+         ========================================================================= -->
+    <section id="tab-evolution" class="tab-panel active" role="tabpanel">
+      <!-- Build-by-Build Performance Trajectory Card -->
+      <div class="surface-card rounded-2xl p-5">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-bold text-fg m-0">Build-by-Build Performance Trajectory</h2>
+            <p class="text-xs text-muted mt-0.5 mb-0">Click or hover any build point to inspect GPU/CPU telemetry. Dashed line = 30.0 FPS target (33.3 ms).</p>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap" id="metric-pills">
+            <button class="pill active" data-metric="headline">Headline FPS</button>
+            <button class="pill" data-metric="light">Light (&lt;1.8k)</button>
+            <button class="pill" data-metric="med">Mid (1.8&ndash;2.5k)</button>
+            <button class="pill" data-metric="heavy">Heavy (2.5k+)</button>
+      <!-- Measured Console Run Highlight Card (veinte47 Fresh PGO) -->
+      <div id="staged-v47" class="surface-card rounded-2xl p-5 transition-shadow duration-300" style="border-color: color-mix(in srgb, var(--success) 45%, var(--border));">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-3">
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <strong class="text-sm sm:text-base font-bold text-fg">veinte47 (Fresh PGO) &mdash; Console Run Logged</strong>
+            <span class="badge badge-success">Measured &bull; 2026-11-26</span>
+            <span class="badge badge-muted font-mono">rex_profile.log &bull; 50 &times; 10s windows</span>
+          </div>
+          <button id="evo-jump-session" type="button"
+                  class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer shrink-0 self-start sm:self-auto transition"
+                  style="background: var(--primary); color: var(--primary-foreground);">
+            <span>Open v47 Session Tab</span>
+            <span>&rarr;</span>
+          </button>
+        </div>
+        <p class="text-xs text-muted mb-3.5 mt-0 leading-relaxed">
+          First full handheld console run of <code>veinte47</code> compiled with fresh PGO across three clock regimes (~8.3 min total, 0 audio underruns, 0 <code>UpdateGuestClock</code> contentions, SoC 35.0&ndash;40.1 &deg;C):
+        </p>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="surface-secondary rounded-xl p-3">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[10.5px] font-bold uppercase tracking-wider text-muted">Stock Handheld</span>
+              <span class="badge badge-info font-mono">1020 / 460.8 / 1331</span>
+            </div>
+            <div class="text-base font-extrabold font-mono text-fg">24.2 FPS Avg</div>
+            <div class="text-[11px] text-muted mt-0.5">26 gameplay windows (19.8&ndash;29.6 FPS); Rec 49.9% (20.6 ms/f), Cmd 44.9% (18.6 ms/f).</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-3">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[10.5px] font-bold uppercase tracking-wider text-muted">RAM OC (Heavy Race)</span>
+              <span class="badge badge-warning font-mono">1020 / 460.8 / 1600</span>
+            </div>
+            <div class="text-base font-extrabold font-mono text-fg">23.2 FPS Avg</div>
+            <div class="text-[11px] text-muted mt-0.5">8 heavy race windows (W28&ndash;W35, 20.5&ndash;25.4 FPS); Rec 64.1%, Cmd 57.3%.</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-3">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="text-[10.5px] font-bold uppercase tracking-wider text-muted">CPU OC</span>
+              <span class="badge badge-muted font-mono">1224 / 460.8 / 1331</span>
+            </div>
+            <div class="text-base font-extrabold font-mono text-fg">24.1 FPS Avg</div>
+            <div class="text-[11px] text-muted mt-0.5">10 gameplay windows (W37&ndash;W47, 20.9&ndash;26.9 FPS); lower CPU load (262&ndash;307%).</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         TAB 2: HEAD-TO-HEAD COMPARATOR
+         ========================================================================= -->
+    <section id="tab-compare" class="tab-panel" role="tabpanel">
+      <div class="surface-card rounded-2xl p-5">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-bold text-fg m-0">Head-to-Head Build Comparator</h2>
+            <p class="text-xs text-muted mt-0.5 mb-0">Compare FPS bands, GPU timing breakdown, and CPU pipeline overhead between any two measured builds.</p>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap" id="compare-presets">
+            <button class="pill" data-a="veinte46" data-b="veinte47">v46 vs v47</button>
+            <button class="pill" data-a="v020" data-b="veinte47">v0.2.0 vs v47</button>
+            <button class="pill" data-a="v020" data-b="veinte46">v0.2.0 vs v46</button>
+            <button class="pill" data-a="veinte45" data-b="veinte46">v45 vs v46</button>
+            <button class="pill" data-a="veinte42" data-b="veinte43">v42 vs v43</button>
+          </div>
+        </div>
+
+        <!-- Dropdown Selectors -->
+        <div class="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-end">
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-muted mb-1.5" for="sel-a">Baseline (Build A)</label>
+            <select id="sel-a" class="control-input cursor-pointer"></select>
+          </div>
+          <div class="text-xs font-extrabold text-muted text-center md:pb-2.5 tracking-widest">VS</div>
+          <div>
+            <label class="block text-[11px] font-bold uppercase tracking-wider text-muted mb-1.5" for="sel-b">Comparison (Build B)</label>
+            <select id="sel-b" class="control-input cursor-pointer"></select>
+          </div>
+        </div>
+
+        <!-- 4 Delta Cards -->
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4" id="compare-deltas"></div>
+
+        <!-- Grouped Bar Chart -->
+        <div class="mt-6">
+          <div class="flex items-center justify-between gap-2 flex-wrap mb-2.5">
+            <div class="text-xs font-bold uppercase tracking-wider text-fg">FPS Across Draw-Count Bands</div>
+            <div class="flex items-center gap-3 flex-wrap text-[11.5px] text-muted" id="cmp-legend"></div>
+          </div>
+          <div class="chart-wrap-sm" id="cmp-chart-wrap">
+            <svg id="cmp-svg" viewBox="0 0 680 220" preserveAspectRatio="none"></svg>
+            <div class="chart-tooltip" id="cmp-tooltip"></div>
+          </div>
+        </div>
+
+        <!-- Telemetry Diff Table -->
+        <div class="w-full overflow-x-auto mt-5">
+          <table class="data-table" id="cmp-table">
+            <thead>
+              <tr>
+                <th>Telemetry Metric</th>
+                <th class="num" id="cmp-th-a">Build A</th>
+                <th class="num" id="cmp-th-b">Build B</th>
+                <th class="num">Delta (B &minus; A)</th>
+              </tr>
+            </thead>
+            <tbody id="cmp-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         TAB 3: ALL BUILDS MATRIX
+         ========================================================================= -->
+    <section id="tab-matrix" class="tab-panel" role="tabpanel">
+      <div class="surface-card rounded-2xl p-5">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-bold text-fg m-0">Complete Build Matrix (Step 4 &rarr; veinte47)</h2>
+            <p class="text-xs text-muted mt-0.5 mb-0">Click column headers to sort. Click a row to inspect in Evolution, or use quick Compare actions.</p>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap" id="era-pills">
+            <button class="pill active" data-era="all">All (19)</button>
+            <button class="pill" data-era="early">Early (Steps 4&ndash;23)</button>
+            <button class="pill" data-era="v020">v0.2.0 &ndash; v35</button>
+            <button class="pill" data-era="modern">v42 &ndash; v47</button>
+          </div>
+        </div>
+
+        <div class="w-full overflow-x-auto">
+          <table class="data-table" id="matrix-table">
+            <thead>
+              <tr>
+                <th data-sort="order">Build <span class="sort-ind"></span></th>
+                <th data-sort="date">Date <span class="sort-ind"></span></th>
+                <th class="num" data-sort="headline">Headline <span class="sort-ind"></span></th>
+                <th class="num" data-sort="light">Light <span class="sort-ind"></span></th>
+                <th class="num" data-sort="med">Mid <span class="sort-ind"></span></th>
+                <th class="num" data-sort="heavy">Heavy <span class="sort-ind"></span></th>
+                <th class="num" data-sort="vheavy">3.5k+ <span class="sort-ind"></span></th>
+                <th class="num" data-sort="gpu">GPU ms <span class="sort-ind"></span></th>
+                <th>Key Notes</th>
+                <th class="num">Actions</th>
+              </tr>
+            </thead>
+            <tbody id="matrix-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         TAB 4: ENGINEERING CHANGELOG
+         ========================================================================= -->
+    <section id="tab-changelog" class="tab-panel" role="tabpanel">
+      <div class="surface-card rounded-2xl p-5">
+        <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-bold text-fg m-0">Engineering Changelog</h2>
+            <p class="text-xs text-muted mt-0.5 mb-0">Extracted from <code>docs/progress.md</code> (Steps 0&ndash;3, v0.2.0, veinte1&ndash;42) and <code>performance-history.md</code> (veinte43&ndash;46).</p>
+          </div>
+          <button class="pill shrink-0 self-start sm:self-auto" id="cl-sort-btn">Order: Newest First</button>
+        </div>
+
+        <div class="flex flex-col md:flex-row gap-3 md:items-center mb-4">
+          <div class="flex-1">
+            <input type="text" id="cl-search" class="control-input" placeholder="Search builds, shaders, FMOD, DR, CacheMosaico, physics...">
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap" id="cl-cat-pills">
+            <button class="pill active" data-cat="all">All</button>
+            <button class="pill" data-cat="renderer">Renderer/GPU</button>
+            <button class="pill" data-cat="cpu">CPU/Codegen</button>
+            <button class="pill" data-cat="audio">Audio/Video</button>
+            <button class="pill" data-cat="dr">DR/Pacing</button>
+            <button class="pill" data-cat="fixes">Fixes/Bisects</button>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-2.5 max-h-[820px] overflow-y-auto pr-1" id="cl-list"></div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         TAB 5: v47 SESSION (FRESH PGO — rex_profile.log)
+         ========================================================================= -->
+    <section id="tab-session" class="tab-panel" role="tabpanel">
+      <!-- Regime Summary Strip (4 Mini-Cards) -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div class="surface-card rounded-2xl p-4 flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-muted">Stock Handheld</span>
+            <span class="badge badge-info font-mono">1020/460.8/1331</span>
+          </div>
+          <div class="text-xl font-extrabold font-mono text-fg mt-0.5">24.2 FPS avg</div>
+          <div class="text-[11.5px] text-muted">26 gameplay windows (19.8&ndash;29.6 FPS)</div>
+        </div>
+
+        <div class="surface-card rounded-2xl p-4 flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-muted">RAM OC</span>
+            <span class="badge badge-warning font-mono">1020/460.8/1600</span>
+          </div>
+          <div class="text-xl font-extrabold font-mono text-fg mt-0.5">23.2 FPS avg</div>
+          <div class="text-[11.5px] text-muted">8 heavy race windows (W28&ndash;W35)</div>
+        </div>
+
+        <div class="surface-card rounded-2xl p-4 flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-muted">CPU OC</span>
+            <span class="badge badge-muted font-mono">1224/460.8/1331</span>
+          </div>
+          <div class="text-xl font-extrabold font-mono text-fg mt-0.5">24.1 FPS avg</div>
+          <div class="text-[11.5px] text-muted">10 gameplay windows (W37&ndash;W47, CPU 262&ndash;307%)</div>
+        </div>
+
+        <div class="surface-card rounded-2xl p-4 flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-muted">System Health</span>
+            <span class="badge badge-success">Clean</span>
+          </div>
+          <div class="text-xl font-extrabold font-mono text-fg mt-0.5">0 Underruns</div>
+          <div class="text-[11.5px] text-muted">0 UpdateGuestClock contentions, SoC 35.0&ndash;40.1 &deg;C</div>
+        </div>
+      </div>
+
+      <!-- 50-Window Interactive Timeline Chart -->
+      <div class="surface-card rounded-2xl p-5">
+        <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-base font-bold text-fg m-0">veinte47 Fresh PGO &mdash; 50-Window Session Timeline (rex_profile.log)</h2>
+            <p class="text-xs text-muted mt-0.5 mb-0">50 &times; 10s intervals (~8.3 min). Shaded bands show clock regimes (RAM 1600 MHz, CPU 1224 MHz). W22 normalized from 20s accumulation.</p>
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap" id="session-metric-pills">
+            <button class="pill active" data-smetric="fps">Game FPS</button>
+            <button class="pill" data-smetric="gpu_threads">GPU Rec / Cmd %</button>
+            <button class="pill" data-smetric="cpu">Total CPU %</button>
+          </div>
+        </div>
+
+        <div class="flex items-center justify-between gap-3 flex-wrap mb-2 text-[11px] text-muted" id="session-legend"></div>
+
+        <div class="chart-wrap" id="session-chart-wrap">
+          <svg id="session-svg" viewBox="0 0 680 260" preserveAspectRatio="none"></svg>
+          <div class="chart-tooltip" id="session-tooltip"></div>
+        </div>
+      </div>
+
+      <!-- Compact Top-6 Thread Breakdown Table -->
+      <div class="surface-card rounded-2xl p-5">
+        <div class="mb-3">
+          <h2 class="text-base font-bold text-fg m-0">Top-6 Thread CPU% Breakdown by Clock Regime</h2>
+          <p class="text-xs text-muted mt-0.5 mb-0">Average per-core CPU utilization (100% = 1 full core; 400% = all 4 cores) across gameplay windows in <code>rex_profile.log</code>.</p>
+        </div>
+        <div class="w-full overflow-x-auto">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Thread</th>
+                <th>Role / Core Affinity</th>
+                <th class="num">Stock (1020/1331)</th>
+                <th class="num">RAM OC (1600)</th>
+                <th class="num">CPU OC (1224)</th>
+              </tr>
+            </thead>
+            <tbody id="session-threads-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- =========================================================================
+         FOOTER — DATA PROVENANCE
+         ========================================================================= -->
+    <footer class="mt-4 pt-5 border-t border-token flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-muted">
+      <div class="flex items-center gap-2 flex-wrap">
+        <span class="font-bold text-fg">FH1-nx Performance Telemetry</span>
+        <span>&bull;</span>
+        <span>Measured on Stock Handheld Nintendo Switch</span>
+      </div>
+      <div class="flex items-center gap-1.5 flex-wrap font-mono text-[11px]">
+        <span>Provenance:</span>
+        <code>docs/performance-history.md</code>
+        <code>docs/progress.md</code>
+        <code>docs/opt-plan-veinte47.md</code>
+        <code>rex_profile.log</code>
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    // =========================================================================
+    // VERIFIED DATASET (100% grounded in docs/performance-history.md,
+    // docs/progress.md, and docs/opt-plan-veinte47.md)
+    // =========================================================================
+    const BUILDS = [
+      {
+        id: "step4", order: 1, short: "Step 4", name: "Step 4: First Stock Run", date: "2026-10-26", era: "early", status: "measured",
+        headline: 12.0, light: 19.0, med: 12.0, heavy: 10.0, vheavy: null, native1x: 12.0,
+        gpu: 38.0, gpuIdle: 35.0, dec: 57.9, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "None/FXAA", dr: "Off", freezes: "Compile stalls (4-9 FPS)",
+        summary: "First stock-clock handheld measurement. 19-28 FPS initial, ~10 FPS in heavier areas, 4-9 FPS for 170 s during live shader compilation. Ring thread 82% of a core (57.9 ms/frame)."
+      },
+      {
+        id: "step8", order: 2, short: "Step 8", name: "Step 8: Func Order + LTO", date: "2026-10-28", era: "early", status: "measured",
+        headline: 13.0, light: null, med: 13.0, heavy: null, vheavy: null, native1x: 13.0,
+        gpu: 37.2, gpuIdle: 36.0, dec: 41.5, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "FXAA", dr: "Off", freezes: "0 compile stalls",
+        summary: "PC shader precompile (7,401 variants), Ring rounds 1-3 (57.9 -> 41.5 ms), 1,500 hot functions ordered, 55 specialized hot functions, and LTO. Free roam 12-14 FPS at stock clocks; CPU-bound at 310%."
+      },
+      {
+        id: "step14", order: 3, short: "Step 14", name: "Step 14: No-Volatile + PGO", date: "2026-10-30", era: "early", status: "measured",
+        headline: 14.7, light: null, med: 14.7, heavy: null, vheavy: null, native1x: 14.7,
+        gpu: null, gpuIdle: null, dec: 55.9, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "FXAA", dr: "Off", freezes: "Clean picture",
+        summary: "Replaced buggy bulk copy sub_82A7B3C4 with native copy, unlocking no-volatile + LTO + PGO + 460.8 MHz GPU + FMOD natives. Game threads ~30% cheaper; all threads 225 ms/frame."
+      },
+      {
+        id: "step15", order: 4, short: "Step 15", name: "Step 15: Cmd Thread Clean", date: "2026-10-31", era: "early", status: "measured",
+        headline: 15.8, light: null, med: 15.8, heavy: null, vheavy: null, native1x: 15.8,
+        gpu: null, gpuIdle: null, dec: 37.3, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "FXAA", dr: "Off", freezes: "Clean",
+        summary: "Removed stale toml tile-skip, eliminated ~6,300 std::function shader-load allocs/frame, and added geometry-hash prefetching. Command thread dropped 55.9 -> 37.3 ms (-33%), total CPU 225 -> 199 ms."
+      },
+      {
+        id: "step16", order: 5, short: "Step 16", name: "Step 16: FMOD 24 kHz", date: "2026-11-01", era: "early", status: "measured",
+        headline: 17.6, light: null, med: 17.6, heavy: null, vheavy: null, native1x: 17.6,
+        gpu: null, gpuIdle: null, dec: 38.3, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "FXAA", dr: "Off", freezes: "Clean",
+        summary: "Mixed FMOD at 24 kHz (thread 26.0 -> 14.5 ms, -44%), plus native vehicle physics (tyres 36 -> 5.9 ms/s) and FFmpeg movies (locked 30 FPS). All threads 199 -> 178 ms/frame."
+      },
+      {
+        id: "step21", order: 6, short: "Step 21", name: "Step 21: Tile Skip + 128MB", date: "2026-11-03", era: "early", status: "measured",
+        headline: 18.4, light: 20.6, med: 18.3, heavy: 16.4, vheavy: null, native1x: 18.4,
+        gpu: null, gpuIdle: null, dec: 36.0, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "FXAA", dr: "Off", freezes: "0 geo evictions",
+        summary: "Later-tile draw/ALU skip (9.7-12.9 -> 2.2-5.9 ms), 128 MB geometry store, and Horizon 0x3A thread priorities. +16% / +11% / +6% FPS at 1,500 / 1,800 / 2,100 draws; frames >50 ms fell 43.5% -> 31.8%."
+      },
+      {
+        id: "step23", order: 7, short: "Step 23", name: "Step 23: Fresh PGO + Gen", date: "2026-11-04", era: "early", status: "measured",
+        headline: 19.2, light: null, med: 19.2, heavy: 15.6, vheavy: null, native1x: 19.2,
+        gpu: null, gpuIdle: null, dec: null, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        aa: "FXAA", dr: "Off", freezes: "Clean",
+        summary: "banjo-nx shader passes (-7-10% GPU) + renut-nx rotate_word_shifts & non_argument_as_local + fresh console PGO profile. 1,500+ draw scenes jumped 16.3 -> 19.2 FPS (+18%, 62.1 -> 52.9 ms)."
+      },
+      {
+        id: "v020", order: 8, short: "v0.2.0", name: "Release 0.2.0 (fh1nx-renut)", date: "2026-11-05", era: "v020", status: "measured",
+        headline: 20.4, light: 24.1, med: 21.4, heavy: 18.7, vheavy: 14.2, native1x: 20.4,
+        gpu: 40.8, gpuIdle: null, dec: null, rec: null, fence: null, copies: null, clears: null, smaa: null,
+        band1000: 24.1, band1500: 21.7, band2000: 21.1, band2500: 18.7, band3500: 14.2,
+        aa: "FXAA", dr: "Off", freezes: "12 windows <20 FPS (min 11.9)",
+        summary: "21 renut-nx post-codegen CPU passes + fresh PGO (binary 125.1 -> 85.6 MB). Official Mustang vs Mustang baseline (47 windows, avg 2,104 draws): 20.4 FPS avg (21.5 median), 14.2 FPS at 3,000+ draws, GPU 40.8 ms."
+      },
+      {
+        id: "veinte31", order: 9, short: "v31", name: "veinte31 (Split + DR 75%)", date: "2026-11-20", era: "v020", status: "measured",
+        headline: 24.4, light: 24.9, med: 24.7, heavy: 22.1, vheavy: 20.0, native1x: null,
+        gpu: 31.7, gpuIdle: 5.8, dec: 18.0, rec: 18.0, fence: 9.4, copies: 5.2, clears: null, smaa: 1.2,
+        band1000: null, band1500: 24.9, band2000: 24.7, band2500: 22.1, band3500: 20.0,
+        aa: "SMAA", dr: "On (75% floor)", freezes: "0 underruns; flash/shake fixed",
+        summary: "Two-thread command split re-enabled, 32 kHz native FMOD + XMA on Core 3, Dynamic Resolution with 15-Swap hold & texture parking. 18.7 min races: 24.4 FPS avg (2,140 draws), GPU 31.7 ms + 5.8 ms idle."
+      },
+      {
+        id: "veinte32_nodr", order: 10, short: "v32 (off)", name: "veinte32 (Mustang A/B, DR Off)", date: "2026-11-20", era: "v020", status: "measured",
+        headline: 22.2, light: 26.5, med: 21.5, heavy: 19.9, vheavy: 19.9, native1x: 22.2,
+        gpu: 43.8, gpuIdle: null, dec: null, rec: null, fence: 14.5, copies: null, clears: null, smaa: 2.7,
+        band1000: 26.5, band1500: 21.6, band2000: 21.4, band2500: null, band3500: 19.9,
+        aa: "SMAA", dr: "Mostly Off", freezes: "4 windows <20 FPS (min 19.2)",
+        summary: "Matched Mustang vs Mustang run against v0.2.0 (48 windows). Even with SMAA (+2.7 ms GPU) and handicapped prio2c+lag48 toml (fence waits 13-16 ms), beat v0.2.0 overall (22.2 vs 20.4) and crushed 3k+ draws (19.9 vs 14.2)."
+      },
+      {
+        id: "veinte32_dr", order: 11, short: "v32 (DR)", name: "veinte32 (Mustang A/B, DR On)", date: "2026-11-20", era: "v020", status: "measured",
+        headline: 25.0, light: 28.6, med: 24.6, heavy: 20.5, vheavy: 20.5, native1x: null,
+        gpu: 32.0, gpuIdle: null, dec: null, rec: null, fence: 14.5, copies: null, clears: null, smaa: 2.7,
+        band1000: 28.6, band1500: 26.0, band2000: 23.2, band2500: 20.5, band3500: null,
+        aa: "SMAA", dr: "On (70% floor)", freezes: "Lag-48 artifacts (reverted)",
+        summary: "Same Mustang vs Mustang event with DR active (7.3 min): 25.0 FPS average, 28.6 FPS at 1,000-1,499 draws, 26.0 FPS at 1,500-1,999 (+20% vs v0.2.0), and 20.5 FPS above 2,500 draws (+44% vs v0.2.0)."
+      },
+      {
+        id: "veinte34", order: 12, short: "v34", name: "veinte34 (Precision Limiter)", date: "2026-11-21", era: "v020", status: "measured",
+        headline: 26.1, light: 29.8, med: 24.0, heavy: 21.8, vheavy: 19.8, native1x: null,
+        gpu: 37.4, gpuIdle: 6.7, dec: 21.5, rec: 23.1, fence: null, copies: 5.0, clears: 1.08, smaa: 2.31,
+        band1000: 29.9, band1500: 26.1, band2000: 24.0, band2500: 21.8, band3500: 19.8,
+        aa: "SMAA", dr: "On (0.85 floor)", freezes: "Low-draw locked 30.0 FPS",
+        summary: "Precision sleep+yield frame limiter closed wake lateness (0.00 ms avg): low-draw scenes locked at 30.0 FPS (p50 33.3 ms). 1,362 draws hit 29.9 FPS, 1,771 hit 29.8 FPS; proved 3k+ races were GPU-bound (43.6 ms)."
+      },
+      {
+        id: "veinte35", order: 13, short: "v35", name: "veinte35 (DR 0.70 Audit)", date: "2026-11-21", era: "v020", status: "measured",
+        headline: 26.9, light: 26.9, med: 24.7, heavy: 20.7, vheavy: 20.7, native1x: null,
+        gpu: 32.7, gpuIdle: 9.0, dec: 21.6, rec: 31.4, fence: null, copies: 4.9, clears: 1.0, smaa: 2.25,
+        band1000: 26.9, band1500: 26.9, band2000: 24.7, band2500: 20.7, band3500: 20.7,
+        aa: "SMAA", dr: "On (0.70 floor)", freezes: "Visual bug <0.85 -> floor 0.85",
+        summary: "Allowed governor down to 0.70x (896x504): 3k+ rose only 19.8 -> 20.7 FPS (GPU 43.6 -> 39.4 ms), proving scene pass is geometry-bound, not pixel-bound. Verified floor kept at 0.85x; decoder fits 9.04 us/draw."
+      },
+      {
+        id: "veinte42", order: 14, short: "v42", name: "veinte42 (p4 Masks, 12k DKSH)", date: "2026-11-23", era: "modern", status: "measured",
+        headline: 25.86, light: 25.86, med: 25.07, heavy: 20.73, vheavy: 19.00, native1x: 23.39,
+        gpu: 34.51, gpuIdle: 5.85, dec: 20.8, rec: 21.8, fence: null, copies: 5.20, clears: 1.18, smaa: 2.25,
+        band1000: 25.86, band1500: 25.86, band2000: 25.07, band2500: 20.73, band3500: 19.00,
+        aa: "SMAA", dr: "On (0.85 floor)", freezes: "1/3 duty compile throttle",
+        summary: "339 gameplay windows (92,020 frames). Baked 12,086 output-mask shader variants into shadercache_dksh.bin, throttled background compiles, 736 MB image heap cap. Native 1.0x = 23.39 FPS (GPU 39.39 ms)."
+      },
+      {
+        id: "veinte43", order: 15, short: "v43", name: "veinte43 (Seqlock + HW Comp)", date: "2026-11-24", era: "modern", status: "measured",
+        headline: 27.31, light: 27.31, med: 24.38, heavy: 23.76, vheavy: 20.56, native1x: 25.76,
+        gpu: 37.93, gpuIdle: 3.12, dec: 20.7, rec: 21.2, fence: null, copies: 4.78, clears: 0.31, smaa: 2.08,
+        band1000: 27.31, band1500: 27.31, band2000: 24.38, band2500: 23.76, band3500: 20.56,
+        aa: "SMAA", dr: "On (0.85) + 1.0x", freezes: "Clock locks 2,279->0/s; 40 hitches",
+        summary: "Lock-free guest clock seqlock (0 contentions/s), HW color/depth compression (clears 1.19 -> 0.31 ms, -74%), incremental allocators, 2048-entry shader filter. Native 1.0x jumped 23.39 -> 25.76 FPS (+10.1%), 2.4-3.2k jumped +3.03 FPS."
+      },
+      {
+        id: "veinte44", order: 16, short: "v44", name: "veinte44 (Split Tile Skip)", date: "2026-11-24", era: "modern", status: "measured",
+        headline: 26.7, light: 26.9, med: 26.8, heavy: 21.1, vheavy: 13.6, native1x: null,
+        gpu: 29.1, gpuIdle: 8.4, dec: 22.3, rec: 19.3, fence: 0.88, copies: 4.1, clears: 0.31, smaa: 1.67,
+        band1000: 26.9, band1500: 26.4, band2000: 26.8, band2500: 21.1, band3500: 13.6,
+        aa: "SMAA (opt)", dr: "On (0.85 floor)", freezes: "33 mosaic clear() freezes (204-1205 ms)",
+        summary: "312 gameplay windows (3 hrs). Eliminated 71k/s svcSleepThread yields (-> 0/s), type-0 0.402 -> 0.21 us/pkt, SMAA 2.08 -> 1.67 ms, median GPU fell to 29.1 ms (<33.3 ms in 95% of gameplay!). Exposed CacheMosaico clear() freezes & unbracketed 3.5k+ partial submits."
+      },
+      {
+        id: "veinte45", order: 17, short: "v45", name: "veinte45 (Latest 45: 0 Freezes)", date: "2026-11-24", era: "modern", status: "measured",
+        headline: 25.5, light: 26.6, med: 24.0, heavy: 21.4, vheavy: 18.8, native1x: null,
+        gpu: 29.0, gpuIdle: 13.5, dec: 26.9, rec: 22.0, fence: 7.80, copies: 4.7, clears: 0.31, smaa: 1.67,
+        band1000: 26.6, band1500: 25.5, band2000: 24.0, band2500: 21.4, band3500: 18.8,
+        aa: "SMAA (opt)", dr: "On (0.85 floor)", freezes: "0 periodic freezes (was 33!)",
+        summary: "98 windows (18 min). 4,096-slot CacheMosaico eliminated 100% of 60 s freezes; bracketed partial submits boosted 3.5k+ draws 13.6 -> 18.8 FPS (GPU 60.2 -> 35.9 ms, copies 17.3 -> 4.7 ms). True GPU is 26-29 ms up to 2.5k draws; exposed Depth-0 capturando_ bug & 825A6320:2C priority inversion."
+      },
+      {
+        id: "veinte46", order: 18, short: "v46", name: "veinte46 (Latest 46: 10.8M Mosaic)", date: "2026-11-24", era: "modern", status: "measured",
+        headline: 24.4, light: 25.4, med: 23.8, heavy: 22.7, vheavy: 18.4, native1x: null,
+        gpu: 29.1, gpuIdle: 13.1, dec: 18.8, rec: 19.5, fence: 0.65, copies: 4.14, clears: 0.28, smaa: 1.65,
+        band1000: 25.4, band1500: 26.0, band2000: 23.8, band2500: 22.7, band3500: 18.4,
+        aa: "SMAA (opt)", dr: "On (gap-guarded)", freezes: "0 periodic freezes; 11.7-14.2 FPS during bg compile",
+        summary: "117 windows (22 min, up to 4,145 draws). Depth-1+ CacheMosaico hit 10.8M replacements (6.97B dwords skipped, 0 refused); 825A6320:2D crushed fence waits 7.80 -> 0.44 ms (0.65 ms all-gameplay). 2.5k-3.5k jumped 21.4 -> 22.7 FPS (dec -10.2 ms), 3.5k+ reached 20.5 FPS steady, but compiler starvation (prio 0x2B + urgente=true), Decoder/Recorder 35-41 ms, and GPU 34-35.8 ms (0.00 swaps) capped heavy races."
+      },
+      {
+        id: "veinte47", order: 19, short: "v47 (PGO)", name: "veinte47 (Fresh PGO Console Run)", date: "2026-11-26", era: "modern", status: "measured",
+        headline: 24.2, light: 28.6, med: 25.0, heavy: 22.2, vheavy: 19.9, native1x: null,
+        gpu: null, gpuIdle: null, dec: 18.6, rec: 20.6, fence: null, copies: null, clears: null, smaa: null,
+        aa: "SMAA+Ramp (fused)", dr: "On (gap-guarded)", freezes: "0 audio underruns, 0 clock contentions; stock gameplay avg 24.2 FPS (19.8–29.6)",
+        summary: "First console run of veinte47 with fresh PGO (rex_profile.log, 50 x 10s windows, ~8.3 min). Stock handheld (1020/460.8/1331.2 MHz) averaged 24.2 FPS across 26 gameplay windows (median 24.3, heavy racing 19.8–24.5 FPS, peak 29.6 FPS). GPU Recorder averaged 49.9% CPU (20.6 ms/f) and GPU Commands 44.9% (18.6 ms/f). RAM OC (1600 MHz) averaged 23.2 FPS in heavy races; CPU OC (1224 MHz) averaged 24.1 FPS with lower CPU load (262–307%). Note: rex_profile.log does not log deko3d GPU-ms or draw-count buckets."
+      }
+    ];
+
+    // =========================================================================
+    // v47 FRESH PGO CONSOLE SESSION (rex_profile.log — 50 x 10s windows)
+    // =========================================================================
+    const V47_SESSION = [
+      {w:1, fps:28.5, cpu:48, rec:8.2, cmd:0.8, gA:8.0, gB:8.9, regime:"stock", tag:"Menu", temp:35.2},
+      {w:2, fps:29.2, cpu:50, rec:9.7, cmd:2.6, gA:12.7, gB:13.1, regime:"stock", tag:"Menu", temp:35.4},
+      {w:3, fps:28.2, cpu:204, rec:4.5, cmd:3.5, gA:22.4, gB:40.4, regime:"stock", tag:"Load", temp:36.0},
+      {w:4, fps:23.9, cpu:322, rec:47.4, cmd:35.8, gA:56.3, gB:27.5, regime:"stock", tag:"Play", temp:36.9},
+      {w:5, fps:26.6, cpu:364, rec:51.4, cmd:44.2, gA:46.1, gB:44.4, regime:"stock", tag:"Play", temp:37.4},
+      {w:6, fps:25.0, cpu:353, rec:47.6, cmd:41.8, gA:47.2, gB:42.7, regime:"stock", tag:"Play", temp:37.8},
+      {w:7, fps:26.4, cpu:345, rec:42.2, cmd:35.8, gA:49.3, gB:43.2, regime:"stock", tag:"Play", temp:37.6},
+      {w:8, fps:26.0, cpu:347, rec:43.0, cmd:38.5, gA:47.5, gB:47.2, regime:"stock", tag:"Play", temp:38.0},
+      {w:9, fps:25.9, cpu:314, rec:27.3, cmd:24.5, gA:49.0, gB:48.3, regime:"stock", tag:"Play", temp:37.8},
+      {w:10, fps:24.2, cpu:296, rec:35.0, cmd:31.9, gA:47.9, gB:50.6, regime:"stock", tag:"Play", temp:37.9},
+      {w:11, fps:24.2, cpu:295, rec:39.0, cmd:35.5, gA:51.6, gB:49.3, regime:"stock", tag:"Play", temp:37.9},
+      {w:12, fps:21.5, cpu:323, rec:41.9, cmd:38.0, gA:50.3, gB:41.4, regime:"stock", tag:"Play", temp:37.9},
+      {w:13, fps:21.6, cpu:297, rec:40.6, cmd:36.6, gA:53.8, gB:42.0, regime:"stock", tag:"Play", temp:38.1},
+      {w:14, fps:22.5, cpu:327, rec:35.1, cmd:32.1, gA:52.8, gB:42.4, regime:"stock", tag:"Play", temp:38.1},
+      {w:15, fps:24.3, cpu:268, rec:40.7, cmd:34.9, gA:59.3, gB:39.7, regime:"stock", tag:"Play", temp:38.2},
+      {w:16, fps:27.9, cpu:231, rec:40.3, cmd:34.4, gA:63.6, gB:25.5, regime:"stock", tag:"Play", temp:37.9},
+      {w:17, fps:29.4, cpu:181, rec:3.9, cmd:3.1, gA:20.9, gB:48.3, regime:"stock", tag:"Load", temp:37.7},
+      {w:18, fps:20.3, cpu:351, rec:38.1, cmd:35.5, gA:33.1, gB:32.6, regime:"stock", tag:"Race Load", temp:38.2},
+      {w:19, fps:24.5, cpu:317, rec:60.0, cmd:56.2, gA:55.4, gB:38.5, regime:"stock", tag:"Race", temp:38.3},
+      {w:20, fps:22.9, cpu:296, rec:54.4, cmd:53.3, gA:57.2, gB:38.5, regime:"stock", tag:"Race", temp:38.4},
+      {w:21, fps:19.8, cpu:361, rec:70.6, cmd:65.6, gA:45.8, gB:48.9, regime:"stock", tag:"Heavy Race", temp:38.6},
+      {w:22, fps:21.7, cpu:367, rec:65.7, cmd:57.0, gA:46.5, gB:55.1, regime:"stock", tag:"Race (20s norm)", temp:39.0, normNote:"Raw log accumulated 20s into 10s interval (43.4 fps / 734% CPU)"},
+      {w:23, fps:22.8, cpu:357, rec:64.0, cmd:55.4, gA:46.2, gB:56.4, regime:"stock", tag:"Race", temp:39.0},
+      {w:24, fps:22.9, cpu:352, rec:64.2, cmd:58.0, gA:46.1, gB:56.8, regime:"stock", tag:"Race", temp:39.0},
+      {w:25, fps:22.6, cpu:354, rec:63.2, cmd:57.9, gA:45.7, gB:54.3, regime:"stock", tag:"Race", temp:39.2},
+      {w:26, fps:19.9, cpu:353, rec:67.6, cmd:63.0, gA:45.8, gB:51.4, regime:"stock", tag:"Heavy Race", temp:39.1},
+      {w:27, fps:28.6, cpu:304, rec:67.3, cmd:59.9, gA:77.9, gB:22.0, regime:"stock", tag:"Play", temp:39.6},
+      {w:28, fps:25.4, cpu:280, rec:59.2, cmd:52.7, gA:71.2, gB:26.2, regime:"ram1600", tag:"Race", temp:39.3},
+      {w:29, fps:20.5, cpu:337, rec:60.3, cmd:53.1, gA:46.2, gB:48.7, regime:"ram1600", tag:"Heavy Race", temp:39.3},
+      {w:30, fps:24.5, cpu:364, rec:63.5, cmd:54.6, gA:45.7, gB:57.3, regime:"ram1600", tag:"Race", temp:39.5},
+      {w:31, fps:24.2, cpu:344, rec:64.8, cmd:57.1, gA:45.8, gB:57.9, regime:"ram1600", tag:"Race", temp:39.6},
+      {w:32, fps:23.9, cpu:342, rec:63.2, cmd:57.0, gA:44.9, gB:54.4, regime:"ram1600", tag:"Race", temp:39.8},
+      {w:33, fps:21.2, cpu:340, rec:67.6, cmd:63.2, gA:45.0, gB:49.7, regime:"ram1600", tag:"Heavy Race", temp:39.6},
+      {w:34, fps:21.9, cpu:345, rec:61.8, cmd:55.2, gA:43.8, gB:54.5, regime:"ram1600", tag:"Heavy Race", temp:39.7},
+      {w:35, fps:24.3, cpu:339, rec:72.3, cmd:65.4, gA:57.7, gB:39.5, regime:"ram1600", tag:"Race", temp:40.1},
+      {w:36, fps:29.6, cpu:319, rec:86.2, cmd:80.0, gA:85.9, gB:13.3, regime:"stock", tag:"Light/Post", temp:39.9},
+      {w:37, fps:26.8, cpu:297, rec:71.3, cmd:64.9, gA:73.3, gB:22.4, regime:"cpu1224", tag:"Play", temp:39.9},
+      {w:38, fps:21.4, cpu:274, rec:48.2, cmd:41.2, gA:54.2, gB:43.8, regime:"cpu1224", tag:"Play", temp:39.6},
+      {w:39, fps:22.3, cpu:283, rec:51.8, cmd:45.8, gA:55.0, gB:42.2, regime:"cpu1224", tag:"Play", temp:40.0},
+      {w:40, fps:23.1, cpu:298, rec:54.9, cmd:49.0, gA:50.8, gB:47.6, regime:"cpu1224", tag:"Play", temp:39.8},
+      {w:41, fps:20.9, cpu:278, rec:54.1, cmd:49.6, gA:53.9, gB:43.3, regime:"cpu1224", tag:"Play", temp:39.6},
+      {w:42, fps:21.9, cpu:284, rec:51.6, cmd:47.8, gA:56.3, gB:40.9, regime:"cpu1224", tag:"Play", temp:39.9},
+      {w:43, fps:24.8, cpu:262, rec:53.2, cmd:46.3, gA:61.5, gB:36.4, regime:"cpu1224", tag:"Play", temp:39.7},
+      {w:44, fps:26.6, cpu:263, rec:50.2, cmd:45.2, gA:63.5, gB:33.2, regime:"cpu1224", tag:"Play", temp:40.0},
+      {w:45, fps:29.6, cpu:175, rec:16.5, cmd:14.0, gA:36.1, gB:57.1, regime:"cpu1224", tag:"Menu", temp:39.2},
+      {w:46, fps:26.4, cpu:283, rec:30.9, cmd:25.1, gA:37.9, gB:32.4, regime:"cpu1224", tag:"Load", temp:39.7},
+      {w:47, fps:26.9, cpu:307, rec:45.4, cmd:40.8, gA:52.9, gB:48.1, regime:"cpu1224", tag:"Play", temp:39.8},
+      {w:48, fps:25.0, cpu:310, rec:37.8, cmd:35.1, gA:47.0, gB:55.8, regime:"stock", tag:"Play", temp:39.7},
+      {w:49, fps:24.6, cpu:347, rec:44.8, cmd:41.6, gA:45.8, gB:62.7, regime:"stock", tag:"Play", temp:39.7},
+      {w:50, fps:26.0, cpu:341, rec:48.4, cmd:43.0, gA:48.4, gB:61.6, regime:"stock", tag:"Play", temp:39.6}
+    ];
+
+    const CHANGELOG = [
+      {
+        date: "2026-11-26", build: "veinte47", cat: "renderer", badge: "Measured • Fresh PGO", badgeType: "success",
+        title: "4-Batch Extreme Lock-30 Push & Fresh PGO Console Run (rex_profile.log)",
+        source: "opt-plan-veinte47.md / rex_profile.log",
+        bullets: [
+          "<strong>Console Run Measured (<code>rex_profile.log</code>, 50 &times; 10s windows, ~8.3 min):</strong> Stock handheld (<code>1020/460.8/1331.2 MHz</code>) averaged <strong>24.2 FPS</strong> across 26 gameplay windows (median 24.3, heavy racing 19.8&ndash;24.5 FPS, peak 29.6 FPS); GPU Recorder averaged <strong>49.9% CPU (20.6 ms/f)</strong> and GPU Commands <strong>44.9% (18.6 ms/f)</strong>. RAM OC (<code>1600 MHz</code>) averaged <strong>23.2 FPS</strong> in heavy races (W28&ndash;W35); CPU OC (<code>1224 MHz</code>) averaged <strong>24.1 FPS</strong> with lower CPU load (262&ndash;307%). 0 audio underruns and 0 <code>UpdateGuestClock</code> contentions.",
+          "<strong>Batch 1 (Compiler &amp; Mosaic Turbo):</strong> Lowered background shader compiler priority <code>0x2B &rarr; 0x30</code> (temporary <code>0x2B</code> boost only for synchronous compiles) and forced <code>urgente = false</code> on async <code>Encolar</code>; replaced <code>XXH3</code> in <code>CacheMosaico</code> with ARM64 HW CRC32C + guarded sampling + cached <code>host_ptr</code> + host-endian <code>PacketWriteRegistersHost</code>.",
+          "<strong>Batch 2 (Linear IB Decoder):</strong> Unified direct linear-pointer loop in <code>CommandProcessor::ExecuteIndirectBuffer</code> for Tile 0 &amp; all non-wrapping IBs (direct Type-2 NOP, inline Type-0 shadow+record, fast Type-3 dispatch), plus non-atomic counters, CRC32C/fast VS identity check, and redundant active-shader emit skip.",
+          "<strong>Batch 3 (Recorder Turbo):</strong> Inlined <code>ExecuteRecordBatch</code> <code>&ge;0x2000</code> register writes (~45k virtual calls/frame eliminated); ARM64 HW CRC32C for all geometry (incl. <code>&le;512 B</code>) &amp; texture hashes + <code>intervalo_max 4 &rarr; 8</code>; depth-only draw fast path, 512-entry <code>DrawShaderCache</code>, per-slot <code>fetch_sucias_mask_</code> + 64-entry PS handle cache, dirty-tracked <code>compartidas</code>, and 1-vec4 gap bridging in <code>EmpujarSucias</code>.",
+          "<strong>Batch 4 (GPU Zero-Copy &amp; System):</strong> Exact <code>1280&times;720</code> color/depth &amp; <code>1024&times;1024</code> depth targets (~36 MB VRAM saved) unlocking zero-copy whole-target &amp; 3-band clearing swaps (4-slot <code>CadenaBandas</code> + <code>IntercambiarImagenes</code>); HW bilinear <code>kFsCopiaEstirada</code>; fused direct-to-swapchain SMAA+gamma-ramp at 1.0x (2 KB F16 LUT); 2-slot double-buffered lazy front cache; <code>DelayExecution(0)</code> backoff (100 &rarr; 250 us) &amp; <code>XmaContext</code> warning rate-limit."
+        ]
+      },
+      {
+        date: "2026-11-24", build: "veinte46", cat: "cpu", badge: "10.8M Mosaic • 0.65 ms Fence", badgeType: "success",
+        title: "Depth-1+ Mosaic Recovery, Thread Priority Fix & Zero-Alloc Pipeline (Latest 46)",
+        source: "performance-history.md §32",
+        bullets: [
+          "Gated <code>CacheMosaico</code> to nested Depth-1+ indirect buffers (<code>trace_ib_depth() &gt;= 1</code>) + linear later-tile fast path: replacements recovered <strong>36 &rarr; 10,786,082</strong> (6.97B dwords skipped, 0 refused), cutting Decoder <code>21.4-34.6 &rarr; 17.1-24.4 ms</code> across 1.5k-3.5k draws.",
+          "Fixed FIFO priority inversion (<code>825A6320:2D</code>, <code>GPU Commands</code> mask <code>0x5</code>): fence waits fell <strong>7.80 &rarr; 0.44 ms</strong> at 2.0-2.5k and <strong>8.38 &rarr; 0.33 ms</strong> at 2.5-3.5k (<code>21.4 &rarr; 22.7 FPS</code>).",
+          "Steady-state <code>3,500+</code> draws reached <strong>20.5 FPS</strong> (up to 4,145 draws), while exposing compiler starvation (11.7-14.2 FPS during prio <code>0x2B</code> async compiles), 35-41 ms heavy Decoder/Recorder CPU, and 34.0-35.8 ms GPU with 0.00 resolve swaps."
+        ]
+      },
+      {
+        date: "2026-11-24", build: "veinte45", cat: "renderer", badge: "0 Freezes • +5.2 FPS @3.5k+", badgeType: "success",
+        title: "Freeze-Free 4,096-Slot CacheMosaico & Partial-Submit GPU Timer Fix (Latest 45)",
+        source: "performance-history.md §31",
+        bullets: [
+          "Replaced unbounded <code>std::unordered_map</code> mosaic cache with fixed-size 4-way set-associative 4,096-slot <code>CacheMosaico</code> keyed by <code>(bin_select_, bin_mask_)</code>, reusing vectors in place: <strong>100% of periodic 204-1,205 ms freezes eliminated</strong> (0 vs 33 in Latest 44).",
+          "Bracketed <code>EnviarParcialSiToca</code> with <code>kGpuHuecoEntreTrabajos</code>: <code>3,500+</code> draw races jumped <strong>13.6 -> 18.8 FPS</strong> (p95 104.1 -> 65.2 ms, GPU 60.2 -> 35.9 ms, copies 17.3 -> 4.7 ms).",
+          "True GPU time confirmed under 33.3 ms across &gt;90% of gameplay (26.0-29.0 ms up to 2,500 draws).",
+          "Log & stack analysis pinpointed two regressions: Depth-0 buffers setting <code>capturando_ = true</code> (dropping nested hits 3.38M -> 36) and <code>825A6320:2C</code> reproducing FIFO fence-wait inflation (0.00 -> 7.80 ms at 2.0-2.5k draws)."
+        ]
+      },
+      {
+        date: "2026-11-24", build: "veinte44", cat: "renderer", badge: "26.7 FPS Med • 29.1 ms GPU", badgeType: "success",
+        title: "Split-Record Tile Skip, 0/s Sleep Yields & SMAA/p5 Shader Trims (Latest 44)",
+        source: "performance-history.md §30",
+        bullets: [
+          "Restored single-register fast path in <code>PacketWriteRegistersFromMem</code> (type-0 packets 0.402 -> 0.21 us/pkt), raised <code>gpu_decode_time_max_lag</code> 16 -> 96, and eliminated <code>71,097/s -> 0/s</code> <code>svcSleepThread</code> spin-yields.",
+          "Re-enabled <code>fh1_saltar_buffers_mosaico</code> under <code>gpu_record_thread</code>, merged contiguous band copies, trimmed transfer barriers to 10-19/frame, and optimized SMAA (2.08 -> 1.67 ms) + p5 GLSL passes.",
+          "Across 312 gameplay windows (3 hrs): <strong>26.7 FPS median</strong> (26.9 at 0.8-1.5k, 26.8 at 2.0-2.5k), GPU <strong>29.1 ms</strong>, 0 D3D lag waits, 0.00 ms ring GPU wait."
+        ]
+      },
+      {
+        date: "2026-11-24", build: "veinte43", cat: "cpu", badge: "+10.1% Native 1.0x • 0 Clock Locks", badgeType: "success",
+        title: "Lock-Free Guest Clock Seqlock, Incremental Allocators & HW Compression (Latest 43)",
+        source: "performance-history.md §29",
+        bullets: [
+          "Replaced mutex-contended <code>UpdateGuestClock</code> with lock-free seqlock: contentions dropped <strong>2,279/s -> 0.0/s (max 0)</strong>; render thread CPU fell 54.5% -> 48.4%.",
+          "Enabled hardware color &amp; depth compression: GPU clears dropped <strong>1.19 -> 0.31 ms (-74%)</strong> and copies 5.07 -> 4.53 ms.",
+          "Added 14-chunk (448 MiB) retained image heap baseline, incremental texture/geometry eviction, and 2048-entry shader filter (shader loads -55%).",
+          "Native 1.00x (DR off) jumped <strong>23.39 -> 25.76 FPS (+2.37 FPS)</strong>; 1.0-1.8k hit <strong>27.31 FPS</strong>; 2.4-3.2k jumped <strong>+3.03 FPS</strong> (20.73 -> 23.76)."
+        ]
+      },
+      {
+        date: "2026-11-23", build: "veinte39-42", cat: "renderer", badge: "12,086 Baked Shaders", badgeType: "info",
+        title: "p4 Shader Specialization, Output Masks (905/906) & Background Compile Throttle",
+        source: "progress.md (L3745-3754) & performance-history.md §28",
+        bullets: [
+          "Added per-draw vertex output masks (905/906), unreceived color trim (901), blend skip (900), vertex bind dedupe, and variant-key memoization.",
+          "Diagnosed <code>veinte39</code> stutter as cold-cache compiles saturating Core 0; baked all <strong>12,086 variants</strong> (48.5 MB) into <code>shadercache_dksh.bin</code>.",
+          "Added 1/3 duty-cycle compile throttling across Cores 0-2, slowed DKSH fsyncs to 2-5 min, raised image heap cap to 736 MB, and added <code>ShaderDe</code> last-answer fast path.",
+          "<code>veinte42</code> (339 windows, 92,020 frames): 25.86 FPS (1.0-1.8k), 25.07 FPS (1.8-2.4k), 23.39 FPS Native 1.0x."
+        ]
+      },
+      {
+        date: "2026-11-21", build: "veinte34-37", cat: "dr", badge: "Locked 30.0 FPS Low-Draw", badgeType: "success",
+        title: "Precision Frame Limiter, Geometry-Bound DR Audit & Fill-Limit Copy Profiling",
+        source: "progress.md (L3718-3743) & performance-history.md §27",
+        bullets: [
+          "<code>veinte34</code>: <code>fh1_dk_limite_precision</code> aimed sleep early by measured wake lateness + 2 ms yield tail: wake lateness fell to <strong>0.00 ms avg</strong> and low-draw scenes locked at <strong>30.0 FPS</strong> (p50 33.3 ms, p99 33.8 ms; up from 28.3-28.6).",
+          "<code>veinte35</code>: Tested DR floor 0.70x (896x504): 3k+ draws gained only 0.9 FPS (19.8 -> 20.7), proving the scene pass is geometry-bound (and <0.85x showed visual corruption, locking verified floor at 0.85x).",
+          "<code>veinte36</code>: Fused register-run byte swaps in SDK decoder (confirmed guest-memory-load bound at ~9.0-9.2 us/draw).",
+          "<code>veinte37</code>: Audited all 43 GPU copies/frame (every bucket at 1.5-1.9 Gpix/s fill limit, retiring <code>dkCmdBufCopyImage</code>) and added write-stamped repeat-resolve skipping (~0.43 ms saved)."
+        ]
+      },
+      {
+        date: "2026-11-20", build: "veinte31-32", cat: "dr", badge: "25.0 FPS Mustang A/B", badgeType: "success",
+        title: "Release 0.2.0 vs veinte32 Matched Event, Gap-Aware DR & Motion-Blur DR Fix",
+        source: "progress.md (L3706-3717) & performance-history.md §25-26",
+        bullets: [
+          "Matched Mustang vs Mustang event (new save, stock handheld): <code>Release 0.2.0</code> averaged <strong>20.4 FPS</strong> (14.2 at 3k+ draws) vs <code>veinte32</code> <strong>22.2 FPS</strong> DR-off (19.9 at 3k+) and <strong>25.0 FPS</strong> DR-on (+44% above 2.5k draws).",
+          "Proved <code>gpu_decode_time_max_lag = 48</code> + render-thread <code>0x2C</code> tripled fence waits (5.3 -> 13-16 ms) and caused 23k cause-12 rejections; reverted cleanly.",
+          "Added gap-aware DR budget (<code>PresupuestoEfectivo</code>), 60 s chunk retention, and O(1) top-of-heap soft-failure guard.",
+          "Traced DR edge-block artifacts to scaled Motion Blur velocity pass (disabled motion blur while DR active via <code>fh1_motion_blur_con_dr</code>) and fixed cutscene shadow occlusion by restoring full depth-pass area."
+        ]
+      },
+      {
+        date: "2026-11-19", build: "veinte28-30", cat: "fixes", badge: "DR Flash & OOM Fixed", badgeType: "info",
+        title: "Eliminated DR White Flash, Image Heap OOM Crashes & Texture Churn Shake",
+        source: "progress.md (L3695-3705)",
+        bullets: [
+          "Fixed deko3d OOM abort (chunk 24 / 736 MB) with 704 MB image cap, 384 MB texture cap, and exponential governor backoff (30 s -> 240 s) stopping 78x target-recreation churn.",
+          "Eliminated photosensitive white flash on DR transitions via <code>fh1_dk_dr_mantener</code> (15-Swap frame hold while scaled targets settle).",
+          "Fixed DR visual shake in <code>veinte30</code>: 6,995 textures created/freed in 2 min due to alternating-address targets not being parked; restored per-scale parking and fixed stale GPU timer sample after DR toggle."
+        ]
+      },
+      {
+        date: "2026-11-16", build: "veinte19-27", cat: "audio", badge: "Core 3 Audio • Split Back On", badgeType: "info",
+        title: "Two-Thread Command Split Restored & 32 kHz Native FMOD Audio on Core 3",
+        source: "progress.md (L3583-3636) & performance-history.md §25",
+        bullets: [
+          "Discovered <code>gpu_record_thread</code> had been left off in staged toml since the black-lines hunt; re-enabling it lifted 2k/2.5k/3k/3.5k draws from 18.8/16.3/14.4/13.9 to <strong>20.8/18.3/16.8/15.3 FPS</strong>.",
+          "Moved FMOD mixer (32 kHz native output path) and XMA decoder to Core 3 (visiting only kicked contexts) with <strong>0 audio underruns</strong>.",
+          "Completed second ultimate-base rebase evaluation and merged best renderer/audio ideas cleanly onto the stable <code>0.2.0</code> branch."
+        ]
+      },
+      {
+        date: "2026-11-15", build: "veinte11-17", cat: "fixes", badge: "Black Lines Solved", badgeType: "success",
+        title: "Live Bisect & Frame-Ring Capture: Black Vertex Lines Under AI Cars Fixed",
+        source: "progress.md (L3428-3575)",
+        bullets: [
+          "Built in-memory frame ring &amp; background dump writer (<code>Fh1FrameDump</code>) to capture transient visual glitches without freezing the console.",
+          "17 live toml bisect runs pinpointed the black spikes/lines under AI cars to spinning-tire blur draws (VS <code>6E099F7C</code> + PS <code>7B1E976EB01819D3</code> in <code>Cars/shaders_v16.fxobj</code>).",
+          "Fixed cleanly by skipping the broken tire-blur vertex shader without touching any other car geometry."
+        ]
+      },
+      {
+        date: "2026-11-13", build: "veinte1-10", cat: "cpu", badge: "Clean 0.2.0 Tree", badgeType: "info",
+        title: "Scrapped Unstable Rebase, Launched veinte Series, MSAA & Physics Natives",
+        source: "progress.md (L3139-3420)",
+        bullets: [
+          "Scrapped unstable <code>ultimate-base</code> rebase (missing collisions, late streaming, input delay) and restored settings menu, live profiler HUD, and headlight scissor culling onto the proven <code>0.2.0</code> tree.",
+          "Added native box-contact physics (<code>sub_82D145B8</code>) and ported 2x/4x live MSAA (<code>fh1_msaa</code>) + address-event waits (port 65) + in-game menu controls (audio quality, reflection rate, Capture-button dumps)."
+        ]
+      },
+      {
+        date: "2026-11-10", build: "split / fsr / faros", cat: "renderer", badge: "Split Pipeline & DR Written", badgeType: "info",
+        title: "Split Decoder/Recorder Architecture, Dynamic Resolution, FSR 1 & Headlight Scissor",
+        source: "progress.md (L2567-3130)",
+        bullets: [
+          "Implemented <code>gpu_record_thread</code> two-thread command pipeline with decoder-side shader identity and two works in flight (<code>fh1nx-split</code>).",
+          "Wrote initial Dynamic Resolution target scaling, AMD FSR 1 (EASU/RCAS) shaders, even frame pacing, and headlight road-pool frustum scissor (<code>fh1_dk_recorte_faros</code>).",
+          "Tested native GPU display lists (<code>fh1nx-native</code>) and dropped them after console A/B showed net loss."
+        ]
+      },
+      {
+        date: "2026-11-05", build: "Release 0.2.0", cat: "cpu", badge: "Code 125->86 MB • +9% FPS", badgeType: "success",
+        title: "renut-nx's 21 Post-Codegen CPU Passes, Fresh PGO & Release v0.2.0",
+        source: "progress.md (L2017-2120) & performance-history.md §24",
+        bullets: [
+          "Ported 21 post-codegen C++ passes (<code>tools/codegen_post.sh</code>): loop/leaf locals, dead register writes dropped, redundant flush-mode switches removed (178.6M checks, 0 wrong), RO constant folding (18.3M checks), NEON swizzles/permutes, inline float-to-int &amp; physical-memory offset 0 (832k branches gone).",
+          "Fresh 16-minute console PGO + LTO shrank game code <strong>125.1 -> 85.6 MB</strong>, cutting 1,500-2,800 draw frame times <strong>53.6 -> 49.2 ms (-8%)</strong> and command thread 18.6 -> 16.2 us/draw.",
+          "Shipped <strong>Release v0.2.0</strong> (<code>fh1nx-renut</code> + <code>shaders_p2</code> + <code>dksh_p2</code>); followed by Switch in-game Settings Menu (<code>fh1nx-menu1</code>) and segment walker A/B (<code>segs1-4</code>)."
+        ]
+      },
+      {
+        date: "2026-11-03", build: "Step 21-23", cat: "renderer", badge: "+16% / +18% FPS", badgeType: "success",
+        title: "Later-Tile Skip, 128 MB Geometry Store, banjo-nx Shaders & Codegen PGO",
+        source: "progress.md (L1868-2016) & performance-history.md §21-23",
+        bullets: [
+          "Skipped redundant tile-2 draw/ALU packets (9.7-12.9 -> 2.2-5.9 ms), doubled geometry store to 128 MB (0 evictions), and moved Main/Render/FMOD off time-sliced <code>0x3B</code> to <code>0x3A</code> (+16% at 1.5k draws).",
+          "Applied 22 <code>banjo-nx</code> GLSL passes to all 3,867 shaders (pixel shaders -26% code, GPU -7-10% per frame).",
+          "Enabled <code>rotate_word_shifts</code> &amp; <code>non_argument_as_local</code> (<code>ctx.r11</code> uses 1.07M -> 14k) with fresh PGO: 1,500+ draw scenes jumped <strong>16.3 -> 19.2 FPS (+18%)</strong>."
+        ]
+      },
+      {
+        date: "2026-11-01", build: "Step 16-20", cat: "audio", badge: "17.6 FPS • 30 FPS Movies", badgeType: "success",
+        title: "FMOD 24 kHz Mixing, Native Vehicle Physics, FFmpeg Movies & Night/Blur Fixes",
+        source: "progress.md (L1612-1865) & performance-history.md §16-20",
+        bullets: [
+          "Switched FMOD software mixing from 48 kHz to 24 kHz (<code>fh1_audio_mezcla_hz</code>): mixer thread fell <strong>26.0 -> 14.5 ms (-44%)</strong>, lifting stock average to <strong>17.6 FPS</strong>.",
+          "Hand-wrote native C++ vehicle physics (tyres 36 -> 5.9 ms/s, moving averages 15 -> 1.8 ms/s, box planes 0 diffs in 10.4M calls).",
+          "Routed WMV3 movies through FFmpeg (<code>fh1_video_nativo</code>): <strong>35-40 -> 13-16 ms/frame</strong> (locked 30 FPS at stock clocks); fixed night lighting and motion blur rendering.",
+          "A/B tested 4-core FMOD pinning (-6% FPS due to system contention) and left Core 3 to Horizon OS at this stage."
+        ]
+      },
+      {
+        date: "2026-10-30", build: "Step 11-15", cat: "fixes", badge: "Cmd 55.9->37.3 ms", badgeType: "success",
+        title: "Bisected sub_82A7B3C4 Bulk Copy, Unlocked No-Volatile + PGO & FMOD Natives",
+        source: "progress.md (Step 3) & performance-history.md §11-15",
+        bullets: [
+          "13-round binary bisect across 247 translated files found the exact culprit behind no-<code>volatile</code> &amp; PGO vertex explosions: <code>sub_82A7B3C4</code> (22,000 ARM64 instructions of unaligned 128-bit shuffles). Replaced with native <code>fh1_copia_nativa.cpp</code>: game threads ~30% cheaper.",
+          "Hand-wrote bit-exact native FMOD mixer DSPs (SFX reverb 3.3x, two-path IIR 3.4x, biquad 2.3x faster; reverb 3.9% -> 1.8% of total CPU).",
+          "Cleaned command thread leftovers (stale toml tile-skip, 6,300 <code>std::function</code> allocs/frame, geometry-hash prefetch): command thread <strong>55.9 -> 37.3 ms (-33%)</strong>, stock average 14.7 -> 15.8 FPS."
+        ]
+      },
+      {
+        date: "2026-10-26", build: "Step 3-10", cat: "renderer", badge: "First Playable + 460 MHz GPU", badgeType: "info",
+        title: "deko3d Renderer Live in Game, PC Shader Precompiler & Ring Thread Rounds 1-3",
+        source: "progress.md (L761-1400) & performance-history.md §3-10",
+        bullets: [
+          "Replaced SDK null GPU backend with live deko3d renderer (first stock run: ~10-14 FPS in heavy areas, 4-9 FPS while compiling shaders).",
+          "Built <code>tools/dksh_precompile</code> compiling 7,401 shader variants on PC in 2 min, plus table-driven vertex fetches so 0 shaders compile on-console.",
+          "Ring thread rounds 1-3 (bulk constant runs, dirty-mark pushes, CRC32C hardware hashing, direct-mapped caches): <strong>57.9 -> 41.5 ms/frame</strong>.",
+          "Fixed SDK clock-request link bug so handheld GPU actually runs at official <strong>460.8 MHz</strong> instead of 307.2 MHz."
+        ]
+      },
+      {
+        date: "2026-10-24", build: "Step 0-2", cat: "renderer", badge: "GPU 53 -> 29.2 ms", badgeType: "success",
+        title: "Project Launch: GPU Budget Probe & 21-Run deko3d Frame Replay Bring-Up",
+        source: "progress.md (L5-760) & performance-history.md §1-2",
+        bullets: [
+          "Timed all 133 pixel shaders of FH1's opening drive on Switch handheld via <code>tools/switch/probe</code> (estimate 15-30 ms -> native deko3d feasible within 33.3 ms).",
+          "Debugged 21 console replay runs to clear GPU hangs and render the full opening-drive frame.",
+          "Initial replay took <strong>53 ms GPU</strong> (19.9 ms in 11 full-screen light passes blocked by alpha-test <code>discard</code>). Adding alpha-func specialization (903) and early-Z (909) cut frame GPU time to <strong>29.2-30.7 ms</strong>."
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // APP STATE & CONFIGURATION
+    // =========================================================================
+    const METRICS = {
+      headline: { label: "Headline / Avg FPS", unit: " FPS", target: 30, max: 32, min: 8, higherBetter: true, colorVar: "--chart-1", fallback: "#3b82f6" },
+      light:    { label: "Light Scenes (<1.8k draws)", unit: " FPS", target: 30, max: 32, min: 14, higherBetter: true, colorVar: "--chart-2", fallback: "#10b981" },
+      med:      { label: "Mid Scenes (1.8k–2.5k draws)", unit: " FPS", target: 30, max: 32, min: 8, higherBetter: true, colorVar: "--chart-3", fallback: "#f59e0b" },
+      heavy:    { label: "Heavy Races (2.5k+ draws)", unit: " FPS", target: 30, max: 32, min: 8, higherBetter: true, colorVar: "--chart-4", fallback: "#a855f7" },
+      gpu:      { label: "GPU Busy Time (ms)", unit: " ms", target: 33.3, max: 52, min: 20, higherBetter: false, colorVar: "--chart-5", fallback: "#ef4444" }
+    };
+    const VALID_TABS = ["evolution", "compare", "matrix", "changelog", "session"];
+
+    let activeTab = "evolution";
+    let activeMetric = "headline";
+    let selectedBuildId = "veinte47";
+    let sessionMetric = "fps";
+    let matrixEra = "all";
+    let matrixSort = { key: "order", dir: 1 };
+    let clCat = "all";
+    let clSearch = "";
+    let clNewestFirst = true;
+
+    // Reads active CSS custom property value for live SVG theme rendering
+    function cssVar(name, fallback) {
+      try {
+        const v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+        return v || fallback;
+      } catch (err) {
+        return fallback;
+      }
+    }
+
+    // =========================================================================
+    // THEME MANAGEMENT (DARK / LIGHT) + LIVE CHART RE-RENDER
+    // =========================================================================
+    function applyTheme(theme, persist = true) {
+      const normalized = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", normalized);
+
+      const iconSun = document.getElementById("icon-sun");
+      const iconMoon = document.getElementById("icon-moon");
+      const label = document.getElementById("theme-label");
+
+      if (normalized === "dark") {
+        iconSun.classList.remove("hidden");
+        iconMoon.classList.add("hidden");
+        label.textContent = "Light";
+      } else {
+        iconSun.classList.add("hidden");
+        iconMoon.classList.remove("hidden");
+        label.textContent = "Dark";
+      }
+
+      if (persist) {
+        try { localStorage.setItem("fh1nx-theme", normalized); } catch (e) {}
+      }
+
+      // Re-render all SVG charts so strokes, axes, and fills match the new theme
+      renderAllCharts();
+    }
+
+    function initTheme() {
+      let saved = "dark";
+      try {
+        const stored = localStorage.getItem("fh1nx-theme");
+        if (stored === "light" || stored === "dark") saved = stored;
+      } catch (e) {}
+      applyTheme(saved, false);
+
+      document.getElementById("theme-toggle").addEventListener("click", () => {
+        const current = document.documentElement.getAttribute("data-theme") || "dark";
+        applyTheme(current === "dark" ? "light" : "dark", true);
+      });
+    }
+
+    // =========================================================================
+    // TAB & URL HASH NAVIGATION
+    // =========================================================================
+    function setActiveTab(tabId, updateHash = true) {
+      const target = VALID_TABS.includes(tabId) ? tabId : "evolution";
+      activeTab = target;
+
+      document.querySelectorAll(".nav-tab[data-tab]").forEach(btn => {
+        const isActive = btn.dataset.tab === target;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      });
+
+      document.querySelectorAll(".tab-panel").forEach(panel => {
+        panel.classList.toggle("active", panel.id === "tab-" + target);
+      });
+
+      if (updateHash && window.location.hash !== "#" + target) {
+        try {
+          history.replaceState(null, "", "#" + target);
+        } catch (e) {
+          window.location.hash = target;
+        }
+      }
+    }
+
+    function openComparison(buildAId, buildBId) {
+      const selA = document.getElementById("sel-a");
+      const selB = document.getElementById("sel-b");
+      if (buildAId) selA.value = buildAId;
+      if (buildBId) selB.value = buildBId;
+      renderComparator();
+      setActiveTab("compare", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    document.querySelectorAll(".nav-tab[data-tab]").forEach(btn => {
+      btn.addEventListener("click", () => setActiveTab(btn.dataset.tab, true));
+    });
+
+    document.getElementById("brand-home").addEventListener("click", (e) => {
+      e.preventDefault();
+      setActiveTab("evolution", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    document.getElementById("hero-btn-v47").addEventListener("click", () => {
+      setActiveTab("session", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    document.getElementById("evo-jump-session").addEventListener("click", () => {
+      setActiveTab("session", true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    document.getElementById("hero-btn-compare").addEventListener("click", () => {
+      setActiveTab("compare", true);
+    });
+
+    window.addEventListener("hashchange", () => {
+      const hashTab = window.location.hash.replace("#", "").trim();
+      if (VALID_TABS.includes(hashTab)) {
+        setActiveTab(hashTab, false);
+      }
+    });
+
+    // =========================================================================
+    // TAB 1: EVOLUTION LINE CHART & INSPECTOR
+    // =========================================================================
+    function renderEvolutionChart() {
+      const svg = document.getElementById("evo-svg");
+      const tooltip = document.getElementById("evo-tooltip");
+      const wrap = document.getElementById("evo-chart-wrap");
+      const m = METRICS[activeMetric];
+      const measured = BUILDS.filter(b => b.status === "measured" && b[activeMetric] !== null);
+
+      const W = 680, H = 260;
+      const pad = { top: 20, right: 24, bottom: 42, left: 42 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+
+      const vals = measured.map(b => b[activeMetric]);
+      const yMin = Math.min(m.min, Math.floor(Math.min(...vals) - 2));
+      const yMax = Math.max(m.max, Math.ceil(Math.max(...vals, m.target) + 2));
+
+      const xOf = (i) => pad.left + (measured.length === 1 ? plotW / 2 : (i / (measured.length - 1)) * plotW);
+      const yOf = (v) => pad.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+      const strokeCol = cssVar(m.colorVar, m.fallback);
+      const gridCol = cssVar("--border", "#262b38");
+      const mutedCol = cssVar("--muted-foreground", "#8f97a8");
+      const fgCol = cssVar("--foreground", "#e6e8ec");
+      const targetCol = m.higherBetter ? cssVar("--success", "#22c55e") : cssVar("--warning", "#f59e0b");
+      const cardBg = cssVar("--card", "#151821");
+
+      let html = `<defs>
+        <linearGradient id="evoArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${strokeCol}" stop-opacity="0.28"/>
+          <stop offset="100%" stop-color="${strokeCol}" stop-opacity="0.01"/>
+        </linearGradient>
+      </defs>`;
+
+      // Horizontal Gridlines & Y-Axis Ticks
+      const ticks = 5;
+      for (let t = 0; t <= ticks; t++) {
+        const v = yMin + (t / ticks) * (yMax - yMin);
+        const y = yOf(v);
+        html += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${gridCol}" stroke-width="1" stroke-opacity="0.6"/>`;
+        html += `<text x="${pad.left - 7}" y="${y + 3.5}" text-anchor="end" fill="${mutedCol}" font-size="10" font-family="'JetBrains Mono', monospace">${v.toFixed(0)}</text>`;
+      }
+
+      // Reference Target Line (30.0 FPS Goal or 33.3 ms Budget)
+      const ty = yOf(m.target);
+      html += `<line x1="${pad.left}" y1="${ty}" x2="${W - pad.right}" y2="${ty}" stroke="${targetCol}" stroke-width="1.35" stroke-dasharray="5,4"/>`;
+      html += `<text x="${W - pad.right}" y="${ty - 5}" text-anchor="end" fill="${targetCol}" font-size="10" font-weight="700" font-family="'JetBrains Mono', monospace">${m.higherBetter ? "30.0 FPS GOAL" : "33.3 ms BUDGET"}</text>`;
+
+      // Area Fill + Trajectory Path + Interactive Data Points
+      if (measured.length > 0) {
+        const pts = measured.map((b, i) => [xOf(i), yOf(b[activeMetric])]);
+        const lineD = pts.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+        const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${(pad.top + plotH).toFixed(1)} L${pts[0][0].toFixed(1)},${(pad.top + plotH).toFixed(1)} Z`;
+        html += `<path d="${areaD}" fill="url(#evoArea)"/>`;
+        html += `<path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+
+        measured.forEach((b, i) => {
+          const [cx, cy] = pts[i];
+          const isSel = b.id === selectedBuildId;
+          const r = isSel ? 6 : 4;
+          const labelStep = measured.length > 13 ? 2 : 1;
+          const showLabel = (i % labelStep === 0) || i === measured.length - 1 || isSel;
+          if (showLabel) {
+            html += `<text x="${cx}" y="${H - 12}" text-anchor="middle" fill="${isSel ? fgCol : mutedCol}" font-size="9.5" font-weight="${isSel ? 700 : 500}" font-family="'JetBrains Mono', monospace">${b.short}</text>`;
+          }
+          if (isSel) {
+            html += `<line x1="${cx}" y1="${pad.top}" x2="${cx}" y2="${pad.top + plotH}" stroke="${strokeCol}" stroke-width="1" stroke-dasharray="2,3" stroke-opacity="0.65"/>`;
+          }
+          html += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${isSel ? strokeCol : cardBg}" stroke="${strokeCol}" stroke-width="2.2" data-id="${b.id}" style="cursor:pointer;"/>`;
+          html += `<circle cx="${cx}" cy="${cy}" r="14" fill="transparent" data-id="${b.id}" style="cursor:pointer;"/>`;
+        });
+      }
+
+      svg.innerHTML = html;
+
+      svg.querySelectorAll("circle[data-id]").forEach(el => {
+        const b = BUILDS.find(x => x.id === el.dataset.id);
+        if (!b) return;
+        el.addEventListener("mouseenter", (e) => {
+          const rect = wrap.getBoundingClientRect();
+          const px = e.clientX - rect.left;
+          const py = e.clientY - rect.top;
+          tooltip.innerHTML = `
+            <div class="tt-title">${b.name}</div>
+            <div class="tt-row"><span class="tt-key">${m.label}</span><span class="tt-val">${b[activeMetric]}${m.unit}</span></div>
+            ${b.gpu !== null ? `<div class="tt-row"><span class="tt-key">GPU Busy</span><span class="tt-val">${b.gpu} ms</span></div>` : ""}
+            ${b.dec !== null ? `<div class="tt-row"><span class="tt-key">Decoder</span><span class="tt-val">${b.dec} ms</span></div>` : ""}
+            <div class="tt-row"><span class="tt-key">Date</span><span class="tt-val">${b.date}</span></div>
+          `;
+          tooltip.classList.add("show");
+          const tw = tooltip.offsetWidth || 190;
+          const left = Math.min(Math.max(8, px - tw / 2), rect.width - tw - 8);
+          const top = py > 100 ? py - 92 : py + 16;
+          tooltip.style.left = left + "px";
+          tooltip.style.top = top + "px";
+        });
+        el.addEventListener("mouseleave", () => tooltip.classList.remove("show"));
+        el.addEventListener("click", () => {
+          selectedBuildId = b.id;
+          renderEvolutionChart();
+          renderInspector();
+          renderMatrix();
+        });
+      });
+    }
+
+    function renderInspector() {
+      const box = document.getElementById("evo-inspector");
+      const b = BUILDS.find(x => x.id === selectedBuildId) || BUILDS.find(x => x.id === "veinte47");
+      const fmt = (v, u) => (v !== null && v !== undefined) ? `${v}${u}` : "—";
+
+      const isMeasured = b.status === "measured";
+      const cmpV020Btn = isMeasured && b.id !== "v020"
+        ? `<button type="button" class="pill" id="insp-cmp-v020">Compare vs v0.2.0</button>`
+        : "";
+      const cmpLatestBtn = isMeasured && b.id !== "veinte47"
+        ? `<button type="button" class="pill" id="insp-cmp-v47">Compare vs v47</button>`
+        : (isMeasured ? `<button type="button" class="pill" id="insp-cmp-v46">Compare vs v46</button>` : "");
+
+      box.innerHTML = `
+        <div class="lg:col-span-7 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 flex-wrap mb-2">
+              <span class="text-sm sm:text-base font-bold text-fg">${b.name}</span>
+              <span class="badge badge-muted font-mono">${b.date}</span>
+              <span class="badge badge-info">${b.aa}</span>
+              <span class="badge badge-muted">DR: ${b.dr}</span>
+            </div>
+            <p class="text-xs sm:text-[13px] text-muted m-0 mb-2.5 leading-relaxed">${b.summary}</p>
+            <div class="text-xs text-muted">
+              <strong class="text-fg">Stability / Notes:</strong> ${b.freezes}
+            </div>
+          </div>
+          ${(cmpV020Btn || cmpLatestBtn) ? `
+            <div class="flex items-center gap-2 flex-wrap pt-1">
+              ${cmpV020Btn}
+              ${cmpLatestBtn}
+            </div>
+          ` : ""}
+        </div>
+
+        <div class="lg:col-span-5 grid grid-cols-2 sm:grid-cols-3 gap-2.5 self-start">
+          <div class="surface-secondary rounded-xl p-2.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Headline</div>
+            <div class="text-sm font-bold font-mono text-fg mt-1">${fmt(b.headline, " FPS")}</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-2.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Light (&lt;1.8k)</div>
+            <div class="text-sm font-bold font-mono text-fg mt-1">${fmt(b.light, " FPS")}</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-2.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Heavy (2.5k+)</div>
+            <div class="text-sm font-bold font-mono text-fg mt-1">${fmt(b.heavy, " FPS")}</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-2.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">GPU Busy</div>
+            <div class="text-sm font-bold font-mono text-fg mt-1">${fmt(b.gpu, " ms")}</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-2.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">GPU Idle</div>
+            <div class="text-sm font-bold font-mono text-fg mt-1">${fmt(b.gpuIdle, " ms")}</div>
+          </div>
+          <div class="surface-secondary rounded-xl p-2.5">
+            <div class="text-[10px] font-bold uppercase tracking-wider text-muted">Dec / Rec (ms)</div>
+            <div class="text-sm font-bold font-mono text-fg mt-1">${b.dec !== null ? b.dec : "—"} / ${b.rec !== null ? b.rec : "—"}</div>
+          </div>
+        </div>
+      `;
+
+      const btn020 = document.getElementById("insp-cmp-v020");
+      if (btn020) btn020.addEventListener("click", () => openComparison("v020", b.id));
+
+      const btn47 = document.getElementById("insp-cmp-v47");
+      if (btn47) btn47.addEventListener("click", () => openComparison(b.id, "veinte47"));
+
+      const btn46 = document.getElementById("insp-cmp-v46");
+      if (btn46) btn46.addEventListener("click", () => openComparison("veinte46", b.id));
+    }
+
+    document.querySelectorAll("#metric-pills .pill").forEach(p => {
+      p.addEventListener("click", () => {
+        document.querySelectorAll("#metric-pills .pill").forEach(x => x.classList.remove("active"));
+        p.classList.add("active");
+        activeMetric = p.dataset.metric;
+        renderEvolutionChart();
+      });
+    });
+
+    // =========================================================================
+    // TAB 1: DRAW-COUNT BAND BAR CHART (v0.2.0 -> Latest 46)
+    // =========================================================================
+    function renderBandComparisonChart() {
+      const svg = document.getElementById("band-svg");
+      const legend = document.getElementById("band-legend");
+      const tooltip = document.getElementById("band-tooltip");
+      const wrap = document.getElementById("band-chart-wrap");
+
+      const series = [
+        { id: "v020", label: "v0.2.0", color: cssVar("--muted-foreground", "#8f97a8") },
+        { id: "veinte32_dr", label: "v32 (DR)", color: cssVar("--chart-3", "#f59e0b") },
+        { id: "veinte44", label: "v44", color: cssVar("--chart-4", "#a855f7") },
+        { id: "veinte45", label: "v45", color: cssVar("--chart-2", "#10b981") },
+        { id: "veinte46", label: "v46 (Latest)", color: cssVar("--chart-1", "#3b82f6") }
+      ];
+      const bands = [
+        { key: "band1000", label: "0.8k–1.5k" },
+        { key: "band1500", label: "1.5k–2.0k" },
+        { key: "band2000", label: "2.0k–2.5k" },
+        { key: "band2500", label: "2.5k–3.5k" },
+        { key: "band3500", label: "3.5k+ Draws" }
+      ];
+
+      legend.innerHTML = series.map(s =>
+        `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${s.color}"></span>${s.label}</span>`
+      ).join("");
+
+      const W = 680, H = 220;
+      const pad = { top: 18, right: 16, bottom: 32, left: 38 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+      const yMax = 32;
+      const yOf = (v) => pad.top + plotH - (v / yMax) * plotH;
+
+      const gridCol = cssVar("--border", "#262b38");
+      const mutedCol = cssVar("--muted-foreground", "#8f97a8");
+      const successCol = cssVar("--success", "#22c55e");
+
+      let html = "";
+      [0, 10, 20, 30].forEach(v => {
+        const y = yOf(v);
+        html += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${v === 30 ? successCol : gridCol}" stroke-width="${v === 30 ? 1.25 : 1}" ${v === 30 ? 'stroke-dasharray="4,4"' : 'stroke-opacity="0.55"'}/>`;
+        html += `<text x="${pad.left - 6}" y="${y + 3.5}" text-anchor="end" fill="${v === 30 ? successCol : mutedCol}" font-size="10" font-family="'JetBrains Mono', monospace">${v}</text>`;
+      });
+
+      const groupW = plotW / bands.length;
+      const barGap = 3;
+      const usableW = groupW - 18;
+      const barW = (usableW - barGap * (series.length - 1)) / series.length;
+
+      bands.forEach((band, bi) => {
+        const gx = pad.left + bi * groupW + 9;
+        html += `<text x="${gx + usableW / 2}" y="${H - 10}" text-anchor="middle" fill="${mutedCol}" font-size="10.5" font-weight="600">${band.label}</text>`;
+
+        series.forEach((s, si) => {
+          const b = BUILDS.find(x => x.id === s.id);
+          const val = b ? b[band.key] : null;
+          const bx = gx + si * (barW + barGap);
+          if (val !== null && val !== undefined) {
+            const by = yOf(val);
+            const bh = Math.max(2, pad.top + plotH - by);
+            html += `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${s.color}" opacity="0.92" data-build="${b.name}" data-band="${band.label}" data-val="${val}" style="cursor:pointer;"/>`;
+          }
+        });
+      });
+
+      svg.innerHTML = html;
+
+      svg.querySelectorAll("rect[data-val]").forEach(r => {
+        r.addEventListener("mouseenter", (e) => {
+          const rect = wrap.getBoundingClientRect();
+          tooltip.innerHTML = `
+            <div class="tt-title">${r.dataset.build}</div>
+            <div class="tt-row"><span class="tt-key">${r.dataset.band}</span><span class="tt-val">${r.dataset.val} FPS</span></div>
+          `;
+          tooltip.classList.add("show");
+          const tw = tooltip.offsetWidth || 165;
+          tooltip.style.left = Math.min(Math.max(8, e.clientX - rect.left - tw / 2), rect.width - tw - 8) + "px";
+          tooltip.style.top = Math.max(6, e.clientY - rect.top - 62) + "px";
+        });
+        r.addEventListener("mouseleave", () => tooltip.classList.remove("show"));
+      });
+    }
+
+    // =========================================================================
+    // TAB 2: HEAD-TO-HEAD COMPARATOR
+    // =========================================================================
+    const selA = document.getElementById("sel-a");
+    const selB = document.getElementById("sel-b");
+
+    function initComparator() {
+      const measured = BUILDS.filter(b => b.status === "measured");
+      measured.forEach(b => {
+        selA.add(new Option(`${b.name} (${b.date})`, b.id));
+        selB.add(new Option(`${b.name} (${b.date})`, b.id));
+      });
+      selA.value = "veinte46";
+      selB.value = "veinte47";
+
+      selA.addEventListener("change", renderComparator);
+      selB.addEventListener("change", renderComparator);
+
+      document.querySelectorAll("#compare-presets .pill").forEach(btn => {
+        btn.addEventListener("click", () => {
+          selA.value = btn.dataset.a;
+          selB.value = btn.dataset.b;
+          renderComparator();
+        });
+      });
+      renderComparator();
+    }
+
+    function renderComparator() {
+      const a = BUILDS.find(x => x.id === selA.value);
+      const b = BUILDS.find(x => x.id === selB.value);
+      if (!a || !b) return;
+
+      // Highlight active preset pill if it matches
+      document.querySelectorAll("#compare-presets .pill").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.a === a.id && btn.dataset.b === b.id);
+      });
+
+      const colA = cssVar("--chart-3", "#f59e0b");
+      const colB = cssVar("--chart-1", "#3b82f6");
+
+      // 4 Delta Mini-Stat Cards
+      const deltaCards = [
+        { label: "Headline FPS", va: a.headline, vb: b.headline, unit: " FPS", higher: true },
+        { label: "Heavy 2.5k+ FPS", va: a.heavy, vb: b.heavy, unit: " FPS", higher: true },
+        { label: "3.5k+ Draws FPS", va: a.vheavy, vb: b.vheavy, unit: " FPS", higher: true },
+        { label: "GPU Busy", va: a.gpu, vb: b.gpu, unit: " ms", higher: false }
+      ];
+
+      document.getElementById("compare-deltas").innerHTML = deltaCards.map(d => {
+        let diffHtml = `<span class="badge badge-muted">N/A</span>`;
+        if (d.va !== null && d.vb !== null) {
+          const diff = d.vb - d.va;
+          const good = d.higher ? diff > 0.05 : diff < -0.05;
+          const bad = d.higher ? diff < -0.05 : diff > 0.05;
+          const cls = good ? "badge-success" : bad ? "badge-danger" : "badge-muted";
+          diffHtml = `<span class="badge ${cls}">${diff >= 0 ? "+" : ""}${diff.toFixed(1)}${d.unit}</span>`;
+        }
+        return `
+          <div class="surface-secondary rounded-xl p-3">
+            <div class="text-[10.5px] font-bold uppercase tracking-wider text-muted">${d.label}</div>
+            <div class="flex items-center justify-between gap-2 mt-1.5 flex-wrap">
+              <span class="text-sm font-bold font-mono text-fg">${d.vb !== null ? d.vb + d.unit : "—"}</span>
+              ${diffHtml}
+            </div>
+            <div class="text-[11px] text-muted mt-1 font-mono">vs ${d.va !== null ? d.va + d.unit : "—"}</div>
+          </div>
+        `;
+      }).join("");
+
+      // Legend
+      document.getElementById("cmp-legend").innerHTML = `
+        <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${colA}"></span>A: ${a.short}</span>
+        <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${colB}"></span>B: ${b.short}</span>
+      `;
+
+      // Grouped Bar Chart
+      const svg = document.getElementById("cmp-svg");
+      const tooltip = document.getElementById("cmp-tooltip");
+      const wrap = document.getElementById("cmp-chart-wrap");
+      const bands = [
+        { key: "headline", label: "Headline" },
+        { key: "band1000", label: "0.8–1.5k" },
+        { key: "band1500", label: "1.5–2.0k" },
+        { key: "band2000", label: "2.0–2.5k" },
+        { key: "band2500", label: "2.5–3.5k" },
+        { key: "band3500", label: "3.5k+" },
+        { key: "native1x", label: "Native 1.0x" }
+      ].filter(bn => (a[bn.key] !== null && a[bn.key] !== undefined) || (b[bn.key] !== null && b[bn.key] !== undefined));
+
+      const W = 680, H = 220;
+      const pad = { top: 20, right: 16, bottom: 32, left: 38 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+      const yMax = 32;
+      const yOf = (v) => pad.top + plotH - (v / yMax) * plotH;
+      const gridCol = cssVar("--border", "#262b38");
+      const mutedCol = cssVar("--muted-foreground", "#8f97a8");
+      const fgCol = cssVar("--foreground", "#e6e8ec");
+      const successCol = cssVar("--success", "#22c55e");
+
+      let html = "";
+      [0, 10, 20, 30].forEach(v => {
+        const y = yOf(v);
+        html += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${v === 30 ? successCol : gridCol}" stroke-width="${v === 30 ? 1.25 : 1}" ${v === 30 ? 'stroke-dasharray="4,4"' : 'stroke-opacity="0.55"'}/>`;
+        html += `<text x="${pad.left - 6}" y="${y + 3.5}" text-anchor="end" fill="${v === 30 ? successCol : mutedCol}" font-size="10" font-family="'JetBrains Mono', monospace">${v}</text>`;
+      });
+
+      const groupW = plotW / Math.max(1, bands.length);
+      const barW = Math.min(28, (groupW - 22) / 2);
+
+      bands.forEach((bn, i) => {
+        const cx = pad.left + i * groupW + groupW / 2;
+        html += `<text x="${cx}" y="${H - 10}" text-anchor="middle" fill="${mutedCol}" font-size="10.5" font-weight="600">${bn.label}</text>`;
+
+        const va = a[bn.key];
+        const vb = b[bn.key];
+        if (va !== null && va !== undefined) {
+          const y = yOf(va), h = Math.max(2, pad.top + plotH - y), x = cx - barW - 2;
+          html += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${colA}" opacity="0.9" data-b="${a.name}" data-k="${bn.label}" data-v="${va}" style="cursor:pointer;"/>`;
+          html += `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" fill="${fgCol}" font-size="9.5" font-family="'JetBrains Mono', monospace">${va}</text>`;
+        }
+        if (vb !== null && vb !== undefined) {
+          const y = yOf(vb), h = Math.max(2, pad.top + plotH - y), x = cx + 2;
+          html += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${colB}" opacity="0.95" data-b="${b.name}" data-k="${bn.label}" data-v="${vb}" style="cursor:pointer;"/>`;
+          html += `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" fill="${fgCol}" font-size="9.5" font-weight="700" font-family="'JetBrains Mono', monospace">${vb}</text>`;
+        }
+      });
+      svg.innerHTML = html;
+
+      svg.querySelectorAll("rect[data-v]").forEach(r => {
+        r.addEventListener("mouseenter", (e) => {
+          const rect = wrap.getBoundingClientRect();
+          tooltip.innerHTML = `<div class="tt-title">${r.dataset.b}</div><div class="tt-row"><span class="tt-key">${r.dataset.k}</span><span class="tt-val">${r.dataset.v} FPS</span></div>`;
+          tooltip.classList.add("show");
+          const tw = tooltip.offsetWidth || 165;
+          tooltip.style.left = Math.min(Math.max(8, e.clientX - rect.left - tw / 2), rect.width - tw - 8) + "px";
+          tooltip.style.top = Math.max(6, e.clientY - rect.top - 58) + "px";
+        });
+        r.addEventListener("mouseleave", () => tooltip.classList.remove("show"));
+      });
+
+      // Telemetry Diff Table
+      document.getElementById("cmp-th-a").textContent = a.short;
+      document.getElementById("cmp-th-b").textContent = b.short;
+
+      const rows = [
+        { name: "GPU Busy (ms)", k: "gpu", u: " ms", higher: false },
+        { name: "GPU Idle Between Works (ms)", k: "gpuIdle", u: " ms", higher: false },
+        { name: "Copies (ms)", k: "copies", u: " ms", higher: false },
+        { name: "Clears (ms)", k: "clears", u: " ms", higher: false },
+        { name: "SMAA (ms)", k: "smaa", u: " ms", higher: false },
+        { name: "Decoder CPU (ms)", k: "dec", u: " ms", higher: false },
+        { name: "Recorder CPU (ms)", k: "rec", u: " ms", higher: false },
+        { name: "Game Fence Waits (ms)", k: "fence", u: " ms", higher: false },
+        { name: "Anti-Aliasing", k: "aa", text: true },
+        { name: "Dynamic Resolution", k: "dr", text: true },
+        { name: "Hitches / Stability", k: "freezes", text: true }
+      ];
+
+      document.getElementById("cmp-tbody").innerHTML = rows.map(r => {
+        const va = a[r.k], vb = b[r.k];
+        if (r.text) {
+          return `<tr><td class="text-fg font-medium">${r.name}</td><td class="num text-muted">${va || "—"}</td><td class="num text-fg">${vb || "—"}</td><td class="num text-muted">—</td></tr>`;
+        }
+        let deltaCell = `<span class="text-muted">—</span>`;
+        if (va !== null && va !== undefined && vb !== null && vb !== undefined) {
+          const diff = vb - va;
+          const good = r.higher ? diff > 0.05 : diff < -0.05;
+          const bad = r.higher ? diff < -0.05 : diff > 0.05;
+          const cls = good ? "badge-success" : bad ? "badge-danger" : "badge-muted";
+          deltaCell = `<span class="badge ${cls}">${diff >= 0 ? "+" : ""}${diff.toFixed(2)}${r.u}</span>`;
+        }
+        return `<tr>
+          <td class="text-fg font-medium">${r.name}</td>
+          <td class="num text-muted">${va !== null && va !== undefined ? va + r.u : "—"}</td>
+          <td class="num text-fg font-semibold">${vb !== null && vb !== undefined ? vb + r.u : "—"}</td>
+          <td class="num">${deltaCell}</td>
+        </tr>`;
+      }).join("");
+    }
+
+    // =========================================================================
+    // TAB 3: ALL BUILDS MATRIX
+    // =========================================================================
+    function fpsBarCell(val) {
+      if (val === null || val === undefined) return `<span class="text-muted">—</span>`;
+      const pct = Math.min(100, (val / 30) * 100);
+      const col = val >= 26 ? "var(--success)" : val >= 20 ? "var(--chart-1)" : val >= 16 ? "var(--warning)" : "var(--destructive)";
+      return `<div class="bar-cell"><span class="font-semibold text-fg">${val}</span><div class="inline-bar-track"><div class="inline-bar-fill" style="width:${pct.toFixed(0)}%;background:${col};"></div></div></div>`;
+    }
+
+    function renderMatrix() {
+      let list = BUILDS.filter(b => matrixEra === "all" || b.era === matrixEra);
+      const { key, dir } = matrixSort;
+      list.sort((x, y) => {
+        const vx = x[key], vy = y[key];
+        if (vx === null || vx === undefined) return 1;
+        if (vy === null || vy === undefined) return -1;
+        if (typeof vx === "string") return vx.localeCompare(vy) * dir;
+        return (vx - vy) * dir;
+      });
+
+      // Update sort header indicators
+      document.querySelectorAll("#matrix-table th[data-sort]").forEach(th => {
+        const ind = th.querySelector(".sort-ind");
+        if (!ind) return;
+        ind.textContent = th.dataset.sort === key ? (dir === 1 ? "▲" : "▼") : "";
+      });
+
+      document.getElementById("matrix-tbody").innerHTML = list.map(b => {
+        let actionHtml = `<span class="text-[11px] text-muted font-mono">Staged</span>`;
+        if (b.status === "measured") {
+          const isLatest = b.id === "veinte47";
+          const targetA = isLatest ? "veinte46" : b.id;
+          const targetB = isLatest ? "veinte47" : "veinte47";
+          const targetLabel = isLatest ? "vs v46" : "vs v47";
+          actionHtml = `<button type="button" class="pill text-[11px] py-0.5 px-2.5 matrix-cmp-btn" data-a="${targetA}" data-b="${targetB}">${targetLabel}</button>`;
+        }
+        return `
+          <tr class="${b.id === selectedBuildId ? "selected-row" : ""}" data-id="${b.id}" style="cursor:pointer;">
+            <td class="whitespace-nowrap">
+              <strong class="text-fg">${b.short}</strong>
+              ${b.status === "staged" ? ' <span class="badge badge-warning ml-1">Staged</span>' : ""}
+            </td>
+            <td class="whitespace-nowrap text-muted font-mono text-[11.5px]">${b.date.slice(5)}</td>
+            <td class="num">${fpsBarCell(b.headline)}</td>
+            <td class="num text-fg">${b.light !== null ? b.light : "—"}</td>
+            <td class="num text-fg">${b.med !== null ? b.med : "—"}</td>
+            <td class="num text-fg">${b.heavy !== null ? b.heavy : "—"}</td>
+            <td class="num text-fg">${b.vheavy !== null ? b.vheavy : "—"}</td>
+            <td class="num text-fg">${b.gpu !== null ? b.gpu : "—"}</td>
+            <td class="text-xs text-muted min-w-[200px]">${b.freezes}</td>
+            <td class="num whitespace-nowrap">${actionHtml}</td>
+          </tr>
+        `;
+      }).join("");
+
+      document.querySelectorAll("#matrix-tbody tr").forEach(tr => {
+        tr.addEventListener("click", (e) => {
+          if (e.target.closest(".matrix-cmp-btn")) return;
+          selectedBuildId = tr.dataset.id;
+          renderMatrix();
+          const b = BUILDS.find(x => x.id === selectedBuildId);
+          if (b && b.status === "measured") {
+            renderEvolutionChart();
+            renderInspector();
+          }
+        });
+      });
+
+      document.querySelectorAll(".matrix-cmp-btn").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          openComparison(btn.dataset.a, btn.dataset.b);
+        });
+      });
+    }
+
+    document.querySelectorAll("#era-pills .pill").forEach(p => {
+      p.addEventListener("click", () => {
+        document.querySelectorAll("#era-pills .pill").forEach(x => x.classList.remove("active"));
+        p.classList.add("active");
+        matrixEra = p.dataset.era;
+        renderMatrix();
+      });
+    });
+
+    document.querySelectorAll("#matrix-table th[data-sort]").forEach(th => {
+      th.addEventListener("click", () => {
+        const k = th.dataset.sort;
+        if (matrixSort.key === k) matrixSort.dir *= -1;
+        else matrixSort = { key: k, dir: (k === "order" || k === "date") ? 1 : -1 };
+        renderMatrix();
+      });
+    });
+
+    // =========================================================================
+    // TAB 4: ENGINEERING CHANGELOG
+    // =========================================================================
+    function renderChangelog() {
+      const q = clSearch.trim().toLowerCase();
+      let items = CHANGELOG.filter(it => {
+        if (clCat !== "all" && it.cat !== clCat) return false;
+        if (!q) return true;
+        const hay = (it.date + " " + it.build + " " + it.title + " " + it.badge + " " + it.bullets.join(" ")).toLowerCase();
+        return hay.includes(q);
+      });
+      if (!clNewestFirst) items = [...items].reverse();
+
+      const list = document.getElementById("cl-list");
+      if (!items.length) {
+        list.innerHTML = `<div class="text-center py-10 px-4 text-muted text-sm">No changelog entries match "${clSearch.replace(/</g, "&lt;")}".</div>`;
+        return;
+      }
+
+      list.innerHTML = items.map((it, idx) => `
+        <div class="cl-item ${idx < 3 ? "open" : ""}">
+          <button class="w-full text-left px-4 py-3 flex items-start justify-between gap-3 cursor-pointer bg-transparent border-0 text-inherit hover:bg-black/5 dark:hover:bg-white/5 transition" type="button">
+            <div>
+              <div class="flex items-center gap-2 flex-wrap mb-1">
+                <span class="font-mono text-[11px] text-muted">${it.date}</span>
+                <span class="badge badge-muted">${it.build}</span>
+                <span class="badge badge-${it.badgeType}">${it.badge}</span>
+              </div>
+              <div class="text-[13px] font-bold text-fg leading-snug">${it.title}</div>
+            </div>
+            <span class="cl-chevron text-muted text-xs shrink-0 mt-1">&#9660;</span>
+          </button>
+          <div class="cl-body px-4 pb-3.5 text-xs text-muted leading-relaxed">
+            <div class="text-[11px] mt-2.5 opacity-80 font-mono">Source: ${it.source}</div>
+            <ul class="mt-2 mb-0 pl-4 list-disc flex flex-col gap-1.5">
+              ${it.bullets.map(b => `<li>${b}</li>`).join("")}
+            </ul>
+          </div>
+        </div>
+      `).join("");
+
+      list.querySelectorAll(".cl-item > button").forEach(btn => {
+        btn.addEventListener("click", () => btn.parentElement.classList.toggle("open"));
+      });
+    }
+
+    document.getElementById("cl-search").addEventListener("input", (e) => {
+      clSearch = e.target.value;
+      renderChangelog();
+    });
+
+    document.querySelectorAll("#cl-cat-pills .pill").forEach(p => {
+      p.addEventListener("click", () => {
+        document.querySelectorAll("#cl-cat-pills .pill").forEach(x => x.classList.remove("active"));
+        p.classList.add("active");
+        clCat = p.dataset.cat;
+        renderChangelog();
+      });
+    });
+
+    document.getElementById("cl-sort-btn").addEventListener("click", (e) => {
+      clNewestFirst = !clNewestFirst;
+      e.target.textContent = clNewestFirst ? "Order: Newest First" : "Order: Oldest First";
+      renderChangelog();
+    });
+
+    // =========================================================================
+    // TAB 5: v47 FRESH PGO SESSION TIMELINE & THREAD BREAKDOWN
+    // =========================================================================
+    function regimeClockLabel(r) {
+      if (r === "ram1600") return "1020 / 460.8 / 1600.0 MHz (RAM OC)";
+      if (r === "cpu1224") return "1224 / 460.8 / 1331.2 MHz (CPU OC)";
+      return "1020 / 460.8 / 1331.2 MHz (Stock)";
+    }
+
+    function renderSessionChart() {
+      const svg = document.getElementById("session-svg");
+      const tooltip = document.getElementById("session-tooltip");
+      const wrap = document.getElementById("session-chart-wrap");
+      const legend = document.getElementById("session-legend");
+      if (!svg || !wrap) return;
+
+      const W = 680, H = 260;
+      const pad = { top: 24, right: 20, bottom: 34, left: 42 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+
+      const gridCol = cssVar("--border", "#262b38");
+      const mutedCol = cssVar("--muted-foreground", "#8f97a8");
+      const cardBg = cssVar("--card", "#151821");
+      const col1 = cssVar("--chart-1", "#3b82f6");
+      const col2 = cssVar("--chart-2", "#10b981");
+      const col3 = cssVar("--chart-3", "#f59e0b");
+      const col4 = cssVar("--chart-4", "#a855f7");
+      const successCol = cssVar("--success", "#22c55e");
+      const warnCol = cssVar("--warning", "#f59e0b");
+
+      const xOf = (i) => pad.left + (i / (V47_SESSION.length - 1)) * plotW;
+
+      let yMin = 0, yMax = 32, ticks = [0, 10, 20, 30];
+      if (sessionMetric === "fps") {
+        yMin = 15; yMax = 32; ticks = [16, 20, 24, 28, 30];
+      } else if (sessionMetric === "gpu_threads") {
+        yMin = 0; yMax = 100; ticks = [0, 25, 50, 75, 100];
+      } else {
+        yMin = 0; yMax = 400; ticks = [0, 100, 200, 300, 400];
+      }
+      const yOf = (v) => pad.top + plotH - ((v - yMin) / (yMax - yMin)) * plotH;
+
+      // Legend items
+      let seriesLegend = "";
+      if (sessionMetric === "fps") {
+        seriesLegend = `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${col1}"></span>Game FPS</span>`;
+      } else if (sessionMetric === "gpu_threads") {
+        seriesLegend = `
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${col1}"></span>GPU Recorder %</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${col2}"></span>GPU Commands %</span>
+        `;
+      } else {
+        seriesLegend = `<span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${col4}"></span>Total CPU % (400% = 4 cores)</span>`;
+      }
+      legend.innerHTML = `
+        <div class="flex items-center gap-3 flex-wrap">${seriesLegend}</div>
+        <div class="flex items-center gap-3 flex-wrap">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${col3};opacity:0.35"></span>RAM 1600 MHz (W28&ndash;W35)</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm inline-block" style="background:${col4};opacity:0.35"></span>CPU 1224 MHz (W37&ndash;W47)</span>
+        </div>
+      `;
+
+      let html = `<defs>
+        <linearGradient id="sessArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${sessionMetric === "cpu" ? col4 : col1}" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="${sessionMetric === "cpu" ? col4 : col1}" stop-opacity="0.01"/>
+        </linearGradient>
+      </defs>`;
+
+      // Clock Regime Background Shading
+      const halfStep = (plotW / (V47_SESSION.length - 1)) * 0.5;
+      const ramX1 = Math.max(pad.left, xOf(27) - halfStep);
+      const ramX2 = Math.min(W - pad.right, xOf(34) + halfStep);
+      const cpuX1 = Math.max(pad.left, xOf(36) - halfStep);
+      const cpuX2 = Math.min(W - pad.right, xOf(46) + halfStep);
+
+      html += `<rect x="${ramX1.toFixed(1)}" y="${pad.top}" width="${(ramX2 - ramX1).toFixed(1)}" height="${plotH}" fill="${col3}" opacity="0.11"/>`;
+      html += `<text x="${((ramX1 + ramX2) / 2).toFixed(1)}" y="${pad.top - 7}" text-anchor="middle" fill="${col3}" font-size="9.5" font-weight="700" font-family="'JetBrains Mono', monospace">RAM 1600</text>`;
+
+      html += `<rect x="${cpuX1.toFixed(1)}" y="${pad.top}" width="${(cpuX2 - cpuX1).toFixed(1)}" height="${plotH}" fill="${col4}" opacity="0.11"/>`;
+      html += `<text x="${((cpuX1 + cpuX2) / 2).toFixed(1)}" y="${pad.top - 7}" text-anchor="middle" fill="${col4}" font-size="9.5" font-weight="700" font-family="'JetBrains Mono', monospace">CPU 1224</text>`;
+
+      // Gridlines & Y labels
+      ticks.forEach(v => {
+        const y = yOf(v);
+        const isGoal = (sessionMetric === "fps" && v === 30);
+        html += `<line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}" stroke="${isGoal ? successCol : gridCol}" stroke-width="${isGoal ? 1.25 : 1}" ${isGoal ? 'stroke-dasharray="5,4"' : 'stroke-opacity="0.55"'}/>`;
+        html += `<text x="${pad.left - 7}" y="${y + 3.5}" text-anchor="end" fill="${isGoal ? successCol : mutedCol}" font-size="10" font-family="'JetBrains Mono', monospace">${v}${sessionMetric === "fps" ? "" : "%"}</text>`;
+      });
+
+      if (sessionMetric === "fps") {
+        html += `<text x="${W - pad.right}" y="${yOf(30) - 5}" text-anchor="end" fill="${successCol}" font-size="9.5" font-weight="700" font-family="'JetBrains Mono', monospace">30.0 FPS GOAL</text>`;
+      }
+
+      // Series paths
+      if (sessionMetric === "gpu_threads") {
+        const ptsRec = V47_SESSION.map((d, i) => [xOf(i), yOf(d.rec)]);
+        const ptsCmd = V47_SESSION.map((d, i) => [xOf(i), yOf(d.cmd)]);
+        const dRec = ptsRec.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+        const dCmd = ptsCmd.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+        html += `<path d="${dRec}" fill="none" stroke="${col1}" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>`;
+        html += `<path d="${dCmd}" fill="none" stroke="${col2}" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/>`;
+      } else {
+        const key = sessionMetric === "fps" ? "fps" : "cpu";
+        const strokeCol = sessionMetric === "fps" ? col1 : col4;
+        const pts = V47_SESSION.map((d, i) => [xOf(i), yOf(d[key])]);
+        const lineD = pts.map((p, i) => (i === 0 ? "M" : "L") + p[0].toFixed(1) + "," + p[1].toFixed(1)).join(" ");
+        const areaD = `${lineD} L${pts[pts.length - 1][0].toFixed(1)},${(pad.top + plotH).toFixed(1)} L${pts[0][0].toFixed(1)},${(pad.top + plotH).toFixed(1)} Z`;
+        html += `<path d="${areaD}" fill="url(#sessArea)"/>`;
+        html += `<path d="${lineD}" fill="none" stroke="${strokeCol}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>`;
+      }
+
+      // X labels & interactive hover hitboxes
+      V47_SESSION.forEach((d, i) => {
+        const cx = xOf(i);
+        if (d.w === 1 || d.w % 5 === 0) {
+          html += `<text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="${mutedCol}" font-size="9.5" font-family="'JetBrains Mono', monospace">W${d.w}</text>`;
+        }
+        if (sessionMetric === "gpu_threads") {
+          html += `<circle cx="${cx.toFixed(1)}" cy="${yOf(d.rec).toFixed(1)}" r="2.6" fill="${cardBg}" stroke="${col1}" stroke-width="1.6"/>`;
+          html += `<circle cx="${cx.toFixed(1)}" cy="${yOf(d.cmd).toFixed(1)}" r="2.6" fill="${cardBg}" stroke="${col2}" stroke-width="1.6"/>`;
+        } else {
+          const val = sessionMetric === "fps" ? d.fps : d.cpu;
+          const sc = d.w === 22 ? warnCol : (sessionMetric === "fps" ? col1 : col4);
+          html += `<circle cx="${cx.toFixed(1)}" cy="${yOf(val).toFixed(1)}" r="${d.w === 22 ? 4 : 2.6}" fill="${d.w === 22 ? warnCol : cardBg}" stroke="${sc}" stroke-width="1.7"/>`;
+        }
+        // Full-height vertical hit strip per window for effortless hovering
+        const stripW = Math.max(8, plotW / V47_SESSION.length);
+        html += `<rect x="${(cx - stripW / 2).toFixed(1)}" y="${pad.top}" width="${stripW.toFixed(1)}" height="${plotH}" fill="transparent" data-w="${d.w}" style="cursor:crosshair;"/>`;
+      });
+
+      svg.innerHTML = html;
+
+      svg.querySelectorAll("rect[data-w]").forEach(el => {
+        const d = V47_SESSION.find(x => x.w === Number(el.dataset.w));
+        if (!d) return;
+        el.addEventListener("mouseenter", (e) => {
+          const rect = wrap.getBoundingClientRect();
+          const px = e.clientX - rect.left;
+          const py = e.clientY - rect.top;
+          tooltip.innerHTML = `
+            <div class="tt-title">W${d.w} &bull; ${d.tag}</div>
+            <div class="tt-row"><span class="tt-key">Game FPS</span><span class="tt-val">${d.fps.toFixed(1)} FPS</span></div>
+            <div class="tt-row"><span class="tt-key">Total CPU</span><span class="tt-val">${d.cpu}%</span></div>
+            <div class="tt-row"><span class="tt-key">GPU Recorder</span><span class="tt-val">${d.rec.toFixed(1)}%</span></div>
+            <div class="tt-row"><span class="tt-key">GPU Commands</span><span class="tt-val">${d.cmd.toFixed(1)}%</span></div>
+            <div class="tt-row"><span class="tt-key">Guest 825A6320</span><span class="tt-val">${d.gA.toFixed(1)}%</span></div>
+            <div class="tt-row"><span class="tt-key">Guest 8255AE10</span><span class="tt-val">${d.gB.toFixed(1)}%</span></div>
+            <div class="tt-row"><span class="tt-key">SoC Temp</span><span class="tt-val">${d.temp.toFixed(1)} &deg;C</span></div>
+            <div style="margin-top:4px;font-size:10.5px;color:var(--muted-foreground);font-family:'JetBrains Mono',monospace;">${regimeClockLabel(d.regime)}</div>
+            ${d.normNote ? `<div style="margin-top:4px;font-size:10.5px;color:var(--warning);">${d.normNote}</div>` : ""}
+          `;
+          tooltip.classList.add("show");
+          const tw = tooltip.offsetWidth || 220;
+          const th = tooltip.offsetHeight || 165;
+          const left = Math.min(Math.max(8, px - tw / 2), rect.width - tw - 8);
+          const top = py > th + 12 ? py - th - 10 : Math.min(rect.height - th - 8, py + 14);
+          tooltip.style.left = left + "px";
+          tooltip.style.top = Math.max(4, top) + "px";
+        });
+        el.addEventListener("mouseleave", () => tooltip.classList.remove("show"));
+      });
+    }
+
+    function renderSessionThreadTable() {
+      const tbody = document.getElementById("session-threads-tbody");
+      if (!tbody) return;
+
+      const stockPlay = V47_SESSION.filter(d => d.regime === "stock" && d.tag !== "Menu" && d.tag !== "Load" && d.tag !== "Light/Post");
+      const ramPlay = V47_SESSION.filter(d => d.regime === "ram1600");
+      const cpuPlay = V47_SESSION.filter(d => d.regime === "cpu1224" && d.tag !== "Menu");
+
+      const avg = (arr, k) => (arr.reduce((s, x) => s + x[k], 0) / arr.length).toFixed(1) + "%";
+
+      const rows = [
+        { name: "GPU Recorder", role: "Command buffer recording (prio 0x2C, Cores 0–2)", stock: avg(stockPlay, "rec"), ram: avg(ramPlay, "rec"), cpu: avg(cpuPlay, "rec") },
+        { name: "GPU Commands", role: "Indirect buffer / ring decoder (prio 0x2C, Cores 0–2)", stock: avg(stockPlay, "cmd"), ram: avg(ramPlay, "cmd"), cpu: avg(cpuPlay, "cmd") },
+        { name: "Guest 825A6320", role: "Main render submission thread (prio 0x2D, Cores 0–2)", stock: avg(stockPlay, "gA"), ram: avg(ramPlay, "gA"), cpu: avg(cpuPlay, "gA") },
+        { name: "Guest 8255AE10", role: "Game simulation / main loop (prio 0x2B, Cores 0–2)", stock: avg(stockPlay, "gB"), ram: avg(ramPlay, "gB"), cpu: avg(cpuPlay, "gB") },
+        { name: "Guest 82FB4AF8", role: "FMOD native audio mixer (prio 0x2D, Core 3)", stock: "22.9%", ram: "22.7%", cpu: "16.7%" },
+        { name: "XMA Decoder", role: "Audio stream decoding (prio 0x2B, Core 3)", stock: "13.3%", ram: "12.5%", cpu: "7.3%" }
+      ];
+
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td class="font-bold text-fg font-mono text-xs">${r.name}</td>
+          <td class="text-xs text-muted">${r.role}</td>
+          <td class="num font-semibold text-fg">${r.stock}</td>
+          <td class="num text-fg">${r.ram}</td>
+          <td class="num text-fg">${r.cpu}</td>
+        </tr>
+      `).join("");
+    }
+
+    document.querySelectorAll("#session-metric-pills .pill").forEach(p => {
+      p.addEventListener("click", () => {
+        document.querySelectorAll("#session-metric-pills .pill").forEach(x => x.classList.remove("active"));
+        p.classList.add("active");
+        sessionMetric = p.dataset.smetric;
+        renderSessionChart();
+      });
+    });
+
+    // =========================================================================
+    // RENDER ORCHESTRATION & BOOTSTRAP
+    // =========================================================================
+    function renderAllCharts() {
+      try {
+        renderEvolutionChart();
+        renderBandComparisonChart();
+        renderSessionChart();
+        if (selA.options.length > 0 && selB.options.length > 0) {
+          renderComparator();
+        }
+      } catch (err) {
+        console.error("Chart render error:", err);
+      }
+    }
+
+    function bootstrap() {
+      try {
+        initComparator();
+        renderInspector();
+        renderMatrix();
+        renderChangelog();
+        renderSessionThreadTable();
+        initTheme(); // Applies saved/default theme and renders all SVG charts
+
+        // Respect initial URL hash if valid
+        const initialHash = window.location.hash.replace("#", "").trim();
+        if (VALID_TABS.includes(initialHash)) {
+          setActiveTab(initialHash, false);
+        }
+      } catch (err) {
+        console.error("Bootstrap error:", err);
+      }
+    }
+
+    bootstrap();
+  </script>
+</body>
+</html>

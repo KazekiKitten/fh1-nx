@@ -1039,6 +1039,9 @@ private:
    ir_function_signature *_read_first_invocation(const glsl_type *type);
    ir_function_signature *_read_invocation_intrinsic(const glsl_type *type);
    ir_function_signature *_read_invocation(const glsl_type *type);
+   /* pgr4-nx patch 1 (packed half precision) */
+   ir_function_signature *_dk_h2op_intrinsic();
+   ir_function_signature *_dk_h2op();
 
 
    ir_function_signature *_invocation_interlock_intrinsic(
@@ -1327,6 +1330,9 @@ builtin_builder::create_intrinsics()
                 NULL);
 
    add_function("__intrinsic_ballot", _ballot_intrinsic(), NULL);
+
+   /* pgr4-nx patch 1 (packed half precision) */
+   add_function("__intrinsic_dk_h2op", _dk_h2op_intrinsic(), NULL);
 
    add_function("__intrinsic_read_invocation",
                 _read_invocation_intrinsic(glsl_type::float_type),
@@ -3394,6 +3400,9 @@ builtin_builder::create_builtins()
                 _read_first_invocation(glsl_type::uvec3_type),
                 _read_first_invocation(glsl_type::uvec4_type),
                 NULL);
+
+   /* pgr4-nx patch 1 (packed half precision) */
+   add_function("dk_h2op", _dk_h2op(), NULL);
 
    add_function("clock2x32ARB",
                 _shader_clock(shader_clock,
@@ -6340,6 +6349,33 @@ builtin_builder::_read_first_invocation(const glsl_type *type)
 
    body.emit(call(shader->symbols->get_function("__intrinsic_read_first_invocation"),
                   retval, sig->parameters));
+   body.emit(ret(retval));
+   return sig;
+}
+
+/* pgr4-nx patch 1 (packed half precision): uint dk_h2op(uint ctl, uint a, uint b, uint c). ctl must be a constant
+ * (nv50_ir_from_tgsi.cpp's TGSI_OPCODE_H2OP decodes it); a, b and c hold two halves each (x in the low 16 bits). */
+ir_function_signature *
+builtin_builder::_dk_h2op_intrinsic()
+{
+   ir_variable *ctl = in_var(glsl_type::uint_type, "ctl");
+   ir_variable *a = in_var(glsl_type::uint_type, "a");
+   ir_variable *b = in_var(glsl_type::uint_type, "b");
+   ir_variable *c = in_var(glsl_type::uint_type, "c");
+   MAKE_INTRINSIC(glsl_type::uint_type, ir_intrinsic_dk_h2op, always_available, 4, ctl, a, b, c);
+   return sig;
+}
+
+ir_function_signature *
+builtin_builder::_dk_h2op()
+{
+   ir_variable *ctl = in_var(glsl_type::uint_type, "ctl");
+   ir_variable *a = in_var(glsl_type::uint_type, "a");
+   ir_variable *b = in_var(glsl_type::uint_type, "b");
+   ir_variable *c = in_var(glsl_type::uint_type, "c");
+   MAKE_SIG(glsl_type::uint_type, always_available, 4, ctl, a, b, c);
+   ir_variable *retval = body.make_temp(glsl_type::uint_type, "retval");
+   body.emit(call(shader->symbols->get_function("__intrinsic_dk_h2op"), retval, sig->parameters));
    body.emit(ret(retval));
    return sig;
 }

@@ -5,6 +5,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <ctime>
 #include <cstdint>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include <toml++/toml.hpp>
 
 #include <fmt/format.h>
+#include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/thread.h>
 #include <rex/filesystem.h>
@@ -51,6 +53,7 @@
 #include "fh1_render_test.h"
 #include "auto_start.h"
 #include "pinyon_shift_runtime_hooks.h"
+#include "step_gate_realign.h"
 #include "cheats.h"
 #include "cheats_map.h"
 #include "dev_options.h"
@@ -62,6 +65,7 @@
 #include "dlc/rally_audio_probe.h"
 #include "dlc/rally_pace_notes.h"
 #include "stall_dump.h"
+#include "guest_native/guest_native.h"
 #include "mod/mod_host.h"
 #include "mod/overlay_device.h"
 #include "save/live_profile.h"
@@ -154,6 +158,12 @@ REXCVAR_DEFINE_DOUBLE(pinyon_shift_max_simulation_step_ms, 33.4, "Pinyon Shift",
                       "With pinyon_shift_host_simulation_delta, the longest simulation step "
                       "(ms); longer gaps between ticks are dropped")
     .range(4.0, 250.0);
+REXCVAR_DEFINE_BOOL(pinyon_shift_render_sync, true, "Pinyon Shift",
+                    "When the render thread falls behind (swap interval average over 1.15 target frames), hold each "
+                    "main frame until the render thread swaps, so the main loop and HUD worker cannot run ahead of "
+                    "the drawn frame (#78). No-op at the 30 FPS console rate (matches FH1RE)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DECLARE(std::string, fh1_limite_fps);
 REXCVAR_DEFINE_BOOL(pinyon_shift_step_backpressure, true, "Pinyon Shift",
                     "Start a simulation step only when the title's render thread has taken "
                     "all but the latest one, so every frame shown advances the game by one "
@@ -4802,18 +4812,17 @@ void ApplyUiMutationExperiment() {
 // until the job thread catches up or two seconds pass, so the title's own
 // escape needs a real stall, as on the 360.
 void PinyonShiftThrottleRenderJobs(PPCRegister& r1) {
-  using Clock = std::chrono::steady_clock;
   constexpr uint32_t kIterations = 1000;
-  constexpr auto kLimit = std::chrono::seconds(2);
-  thread_local Clock::time_point started;
+  static const uint64_t kLimitTicks = rex::chrono::Clock::QueryHostTickFrequency() * 2ull;
+  thread_local uint64_t started_ticks = 0;
   const uint32_t counter = r1.u32 + 84;
   const uint32_t left = LoadGuestU32(counter);
-  const Clock::time_point now = Clock::now();
+  const uint64_t now = rex::chrono::Clock::QueryHostTickCount();
   if (left >= kIterations) {
-    started = now;
+    started_ticks = now;
     return;  // The first pass yields as before: usually that is enough.
   }
-  if (now - started < kLimit) {
+  if (now - started_ticks < kLimitTicks) {
     if (left < 2) StoreGuestU32(counter, 2);
     std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
@@ -7188,10 +7197,11 @@ std::atomic<uint64_t> g_title_swaps{0};
 // The step gate holds a raise of the step event (the vblank thread sets it,
 // the render thread's swap or the next vblank clears it).
 std::atomic<bool> g_step_raise_held{false};
-// Steps minus swaps when they last lined up (the vblank thread and the swap,
-// under g_step_gate_mutex).
+// Steps minus swaps when they last lined up (written under g_step_gate_mutex;
+// atomic so PinyonShiftNoteRenderIdle can fast-path without locking).
 std::mutex g_step_gate_mutex;
-int64_t g_step_gate_base = 0;
+std::atomic<int64_t> g_step_gate_base{0};
+std::atomic<uint64_t> g_step_idle_realigns{0};
 // Timeline of the step gate, for the 10 s step_gate event: when the last step started, and sums of the time from a step's
 // start to its swap, between steps and between swaps (nanoseconds, steady clock). A swap finishes the OLDEST step in flight (with
 // a lead of 3 that one started two steps ago), so the start times wait in a small queue.
@@ -7226,8 +7236,59 @@ std::atomic<int64_t> g_step_to_swap_ns{0}, g_step_to_swap_n{0};
 std::atomic<int64_t> g_step_period_ns{0}, g_step_period_n{0};
 std::atomic<int64_t> g_swap_period_ns{0}, g_swap_period_n{0};
 std::atomic<int64_t> g_last_swap_ns{0};
+// Render sync (#78, FH1RE frame_time.cpp): the main loop waits for a render swap while the
+// render thread's swap interval average is over 1.15 target frames, so it cannot run ahead
+// of the drawn frame and leave the HUD worker behind. A swap or a render idle pass wakes it.
+std::mutex g_render_sync_mutex;
+std::condition_variable g_render_sync_swapped;
+uint64_t g_render_sync_swaps = 0;
+int64_t g_render_sync_last_ns = 0;
+double g_render_sync_interval_ema = 0.0;
+uint64_t g_render_sync_waiting = 0;
+uint64_t g_render_sync_idle = 0;
+std::atomic<int64_t> g_render_sync_ema_ns{0};
+std::atomic<uint64_t> g_render_sync_waits{0};
+std::atomic<uint64_t> g_render_sync_timeouts{0};
+std::atomic<int64_t> g_render_sync_wait_ns{0};
 int64_t SteadyNs() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void NoteRenderSwapForSync(int64_t now_ns) {
+  bool wake = false;
+  {
+    std::lock_guard lock(g_render_sync_mutex);
+    if (g_render_sync_last_ns && now_ns > g_render_sync_last_ns &&
+        now_ns - g_render_sync_last_ns < 500'000'000LL) {
+      const double interval = double(now_ns - g_render_sync_last_ns);
+      g_render_sync_interval_ema = g_render_sync_interval_ema
+                                       ? g_render_sync_interval_ema + (interval - g_render_sync_interval_ema) / 16.0
+                                       : interval;
+      g_render_sync_ema_ns.store(int64_t(g_render_sync_interval_ema), std::memory_order_relaxed);
+    } else {
+      // A gap this long is a load or a paused render loop: start the average again.
+      g_render_sync_interval_ema = 0.0;
+      g_render_sync_ema_ns.store(0, std::memory_order_relaxed);
+    }
+    g_render_sync_last_ns = now_ns;
+    ++g_render_sync_swaps;
+    wake = g_render_sync_waiting != 0;
+  }
+  if (wake) {
+    g_render_sync_swapped.notify_all();
+  }
+}
+void NoteRenderIdleForSync() {
+  bool wake = false;
+  {
+    std::lock_guard lock(g_render_sync_mutex);
+    if (g_render_sync_waiting != 0) {
+      g_render_sync_idle = g_render_sync_waiting;
+      wake = true;
+    }
+  }
+  if (wake) {
+    g_render_sync_swapped.notify_all();
+  }
 }
 // The mean of a sum and its count since the last report (both reset).
 double Ms(std::atomic<int64_t>& sum, std::atomic<int64_t>& n) {
@@ -7241,7 +7302,8 @@ constexpr uint32_t kStepVblankCount = FH1_ADDR(0x832E126Cu);
 
 int64_t StepLead() {
   return int64_t(g_simulation_steps.load(std::memory_order_acquire)) -
-         int64_t(g_title_swaps.load(std::memory_order_acquire)) - g_step_gate_base;
+         int64_t(g_title_swaps.load(std::memory_order_acquire)) -
+         g_step_gate_base.load(std::memory_order_acquire);
 }
 
 // Raises the title's step event as its vblank callback does: restart the
@@ -7265,8 +7327,9 @@ void RaiseStepEvent() {
 // between the swaps. Logged every second as simulation.step_pacing.
 void PinyonShiftNoteTitleSwap() {
   g_title_swaps.fetch_add(1, std::memory_order_release);
+  const int64_t now_ns = SteadyNs();
+  NoteRenderSwapForSync(now_ns);
   {
-    const int64_t now_ns = SteadyNs();
     if (int64_t start = 0; PopStepStart(start, StepLead()) && now_ns - start < 2'000'000'000) {
       g_step_to_swap_ns.fetch_add(now_ns - start, std::memory_order_relaxed);
       g_step_to_swap_n.fetch_add(1, std::memory_order_relaxed);
@@ -7342,6 +7405,104 @@ void PinyonShiftNoteTitleSwap() {
   }
 }
 
+// Called from SleepIdle (title_waits.cpp) on the title's render thread when
+// FH1's render thread checked the simulation handoff and found zero unread
+// finished steps. Uses RenderIdleRealignTracker (2 consecutive polls with
+// unchanged steps and swaps) to rule out priority-preemption TOCTOU before
+// trimming phantom skipped-step drift from StepLead().
+void PinyonShiftNoteRenderIdle() {
+  // Runs on the title's render thread only (guarded by kRenderIdleReturn).
+  NoteRenderIdleForSync();
+  static pinyon_shift::RenderIdleRealignTracker tracker;
+  if (!REXCVAR_GET(pinyon_shift_step_backpressure)) {
+    tracker.Disarm();
+    return;
+  }
+  const uint64_t cur_steps = g_simulation_steps.load(std::memory_order_acquire);
+  const uint64_t cur_swaps = g_title_swaps.load(std::memory_order_acquire);
+  const int64_t cur_base = g_step_gate_base.load(std::memory_order_acquire);
+  const int64_t fast_lead = int64_t(cur_steps) - int64_t(cur_swaps) - cur_base;
+  if (fast_lead <= 1) {
+    tracker.Disarm();
+    if (!g_step_raise_held.load(std::memory_order_acquire)) {
+      return;
+    }
+  } else if (!tracker.IsArmedFor(cur_steps, cur_swaps)) {
+    // Poll #1 for this (steps, swaps): arm and wait one 200 us idle tick so
+    // any frame published during a preemption TOCTOU is consumed first.
+    tracker.Arm(cur_steps, cur_swaps);
+    return;
+  }
+
+  bool raise = false;
+  {
+    std::lock_guard lock(g_step_gate_mutex);
+    const uint64_t steps = g_simulation_steps.load(std::memory_order_acquire);
+    const uint64_t swaps = g_title_swaps.load(std::memory_order_acquire);
+    int64_t lead = int64_t(steps) - int64_t(swaps) -
+                   g_step_gate_base.load(std::memory_order_acquire);
+    if (const int64_t delta = tracker.Observe(steps, swaps, lead); delta > 0) {
+      g_step_gate_base.fetch_add(delta, std::memory_order_acq_rel);
+      g_step_idle_realigns.fetch_add(1, std::memory_order_relaxed);
+      lead -= delta;
+    }
+    if (g_step_raise_held.load(std::memory_order_relaxed) &&
+        lead < REXCVAR_GET(pinyon_shift_step_backpressure_lead)) {
+      g_step_raise_held.store(false, std::memory_order_release);
+      raise = true;
+    }
+  }
+  // Raise outside g_step_gate_mutex to preserve lock order with the vblank callback.
+  if (raise) {
+    RaiseStepEvent();
+  }
+}
+
+// Render sync (#78, FH1RE frame_time.cpp): while the render thread's swap interval average is
+// over 1.15 target frames and swaps are still coming, each main frame waits at its frame-time
+// call until the render thread has swapped since the previous main frame (at most 50 ms). The
+// render loop's idle pass ends the wait too: it is waiting for this main frame then. The main
+// loop's timestamp is taken before the wait, so dt still adds up to real time.
+void PinyonShiftWaitForRenderSync() {
+  if (!REXCVAR_GET(pinyon_shift_render_sync)) {
+    return;
+  }
+  static uint64_t seen = 0;
+  const int64_t start_ns = SteadyNs();
+  const std::string limite = REXCVAR_GET(fh1_limite_fps);
+  // FH1RE frame_time.cpp skips render sync at the console rate (30 FPS): the main loop and render
+  // thread already share the title's 30 FPS pacing there, and waiting only adds 50 ms timeouts when
+  // the GPU misses a frame (measured 2,181 waits / 20 timeouts / 45.3 s held in 15 min at 30).
+  if (limite == "30") {
+    return;
+  }
+  double target_ms = 33.333333;
+  if (limite == "60" || limite == "unlimited") {
+    target_ms = 16.666667;
+  } else if (limite == "20") {
+    target_ms = 50.0;
+  }
+  const double target_ns = target_ms * 1e6;
+  std::unique_lock<std::mutex> lock(g_render_sync_mutex);
+  const bool behind = g_render_sync_interval_ema > 1.15 * target_ns &&
+                      start_ns < g_render_sync_last_ns + 100'000'000LL;
+  if (behind && g_render_sync_swaps == seen) {
+    static uint64_t next_id = 0;
+    const uint64_t id = ++next_id;
+    g_render_sync_waiting = id;
+    const bool progressed = g_render_sync_swapped.wait_for(
+        lock, std::chrono::milliseconds(50),
+        [seen, id] { return g_render_sync_swaps != seen || g_render_sync_idle == id; });
+    g_render_sync_waiting = 0;
+    g_render_sync_waits.fetch_add(1, std::memory_order_relaxed);
+    if (!progressed) {
+      g_render_sync_timeouts.fetch_add(1, std::memory_order_relaxed);
+    }
+    g_render_sync_wait_ns.fetch_add(SteadyNs() - start_ns, std::memory_order_relaxed);
+  }
+  seen = g_render_sync_swaps;
+}
+
 // The title steps its simulation once per raise of the step event, which its
 // vblank callback (sub_8247C678) raises every second guest vblank whatever the
 // main and render threads are doing; the render thread draws the newest
@@ -7375,7 +7536,7 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
       int64_t lead = StepLead();
       if (lead < 0) {
         // Frames swapped without a step (loading, paused): start level.
-        g_step_gate_base += lead;
+        g_step_gate_base.fetch_add(lead, std::memory_order_acq_rel);
         lead = 0;
       }
       if (lead >= REXCVAR_GET(pinyon_shift_step_backpressure_lead)) {
@@ -7389,7 +7550,7 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
         } else {
           // The render thread is not taking steps: run this one and count
           // from the usual one step ahead.
-          g_step_gate_base += lead - 1;
+          g_step_gate_base.fetch_add(lead - 1, std::memory_order_acq_rel);
           ++timeouts;
         }
       }
@@ -7407,16 +7568,26 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
   }
   if (now - report >= std::chrono::seconds(10)) {
     if (report != Clock::time_point{} && REXCVAR_GET(pinyon_shift_step_backpressure)) {
+      const uint64_t idle_realigns = g_step_idle_realigns.exchange(0, std::memory_order_relaxed);
+      const uint64_t rs_waits = g_render_sync_waits.exchange(0, std::memory_order_relaxed);
+      const uint64_t rs_timeouts = g_render_sync_timeouts.exchange(0, std::memory_order_relaxed);
+      const int64_t rs_ns = g_render_sync_wait_ns.exchange(0, std::memory_order_relaxed);
+      const int64_t rs_ema_ns = g_render_sync_ema_ns.load(std::memory_order_relaxed);
       pinyon_shift::diagnostics::RecordEvent("simulation.step_gate",
                                              {{"raises", fmt::format("{}", raises)},
                                               {"holds", fmt::format("{}", holds)},
                                               {"swap_raises", fmt::format("{}", swap_raises)},
                                               {"timeouts", fmt::format("{}", timeouts)},
+                                              {"idle_realigns", fmt::format("{}", idle_realigns)},
                                               {"held_ms", fmt::format("{:.1f}", held_ms)},
                                               {"lead", fmt::format("{}", REXCVAR_GET(pinyon_shift_step_backpressure_lead))},
                                               {"step_to_swap_ms", fmt::format("{:.1f}", Ms(g_step_to_swap_ns, g_step_to_swap_n))},
                                               {"step_period_ms", fmt::format("{:.1f}", Ms(g_step_period_ns, g_step_period_n))},
-                                              {"swap_period_ms", fmt::format("{:.1f}", Ms(g_swap_period_ns, g_swap_period_n))}});
+                                              {"swap_period_ms", fmt::format("{:.1f}", Ms(g_swap_period_ns, g_swap_period_n))},
+                                              {"render_sync_waits", fmt::format("{}", rs_waits)},
+                                              {"render_sync_timeouts", fmt::format("{}", rs_timeouts)},
+                                              {"render_sync_ms", fmt::format("{:.1f}", double(rs_ns) / 1e6)},
+                                              {"swap_ema_ms", fmt::format("{:.1f}", double(rs_ema_ns) / 1e6)}});
     }
     report = now;
     raises = holds = swap_raises = timeouts = 0;
@@ -7426,6 +7597,7 @@ void PinyonShiftGateSimulationStep(PPCRegister& r11) {
 
 void PinyonShiftObserveSimulationDelta(PPCRegister& f31) {
   g_simulation_steps.fetch_add(1, std::memory_order_release);
+  pinyon_shift::guest_native::WakeRenderIdle();
   {
     const int64_t now_ns = SteadyNs();
     PushStepStart(now_ns);

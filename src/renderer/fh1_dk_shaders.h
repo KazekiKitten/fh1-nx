@@ -84,6 +84,11 @@ std::string Variante(std::string_view glsl, std::span<const ConstanteEspecializa
 
 uint64_t Fnv1a64(std::string_view texto);
 
+// Fixes the XenosRecomp vfetch_mini bug where a preceding vfetch_full overwrote the vertex-index register (e.g.
+// r0.x -> _416 = _415.x) before vfetch_mini consumed the latched index (24 tire/morph VS in FH1). Returns true
+// if `glsl` was patched (which also produces a distinct FNV-1a DKSH cache key automatically).
+bool CorregirVfetchMiniSobrescrito(std::string& glsl);
+
 // ---- Vertex inputs as the draw's fetches deliver them
 //
 // A translated vertex shader reads each input with its container's fetch swizzle, as if Renut's input layout had
@@ -99,6 +104,13 @@ uint64_t Fnv1a64(std::string_view texto);
 // 372 words of shader_common.h's layout. 0 is the identity, so a draw that writes no table changes nothing.
 inline constexpr uint32_t kPalabraTablaEntradas = 372;
 inline constexpr uint32_t kPalabrasTablaEntradas = 8;
+// Specialization constants 940..955 fix each vertex input's 16-bit PalabraEntrada at compile time (default 65536u: read
+// from g_UboShared at run time). Keeps identical float attribute bindings between generic fallback and specialized VS.
+inline constexpr uint32_t kConstanteEntradas = 940;
+inline constexpr uint32_t kEntradaDinamica = 65536u;
+// Specialization constants 958..961 pack the 16 bound-fetch slot numbers (4 x 8 bits each, 0xFF = read at run time)
+// declared by tools/deko3d_glsl_opt.py's boundslot pass.
+inline constexpr uint32_t kConstanteRanurasAtadas = 958;
 
 inline constexpr uint16_t kRemapeoIdentidad = 0xFFF;  // fh1_nativo_xenos.h's
 
@@ -124,9 +136,9 @@ struct EntradaVs {
 uint32_t PalabraEntrada(const EntradaVs& e);
 
 // `glsl` (a vertex shader) with each input at locations 0-15 (its "layout(location = n) in vec4 NAME;") rebuilt
-// from the table, and g_UboShared lengthened to cover it. The same text for any declaration: the variant a vertex
-// shader is drawn with is decided by its constants alone. A shader without such inputs is returned unchanged;
-// `error` is set (and the text returned unchanged) if one has inputs but no g_UboShared of 93 registers.
+// from its compile-time constant (940 + n, default 65536u) or, when default, from the runtime table after g_UboShared.
+// A shader without such inputs is returned unchanged; `error` is set (and the text returned unchanged) if one has
+// inputs but no g_UboShared of 93 registers.
 std::string RemapearEntradas(std::string_view glsl, std::string* error = nullptr);
 
 // The earlier form, kept behind fh1_dk_tabla_entradas = false: each input at location n rebuilt in the text as
@@ -171,6 +183,10 @@ struct UsoShader {
     uint8_t uso = 0, indice_uso = 0;  // the element: DeclUsage and usage index
   };
   std::vector<Atado> atados;
+  // Float constant registers (0..255) referenced by g_UboVertex.v[...] / g_UboPixel.v[...].
+  // If any index is non-literal (e.g. skinning bones), const_dinamico is true and all 256 bits are set.
+  uint64_t lee_const[4] = {};
+  bool const_dinamico = false;
 };
 
 // From the GLSL's banjo-dk line and its in/out declarations (plume_deko3d.cpp, parseUsage). false if it has no

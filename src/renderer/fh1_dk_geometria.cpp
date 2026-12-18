@@ -11,6 +11,7 @@
 #include <arm_acle.h>
 #endif
 
+#include "fh1_dk_estado_sucio.h"
 #include "fh1_dk_nucleo.h"
 
 namespace fh1::deko {
@@ -21,17 +22,6 @@ namespace {
 constexpr uint32_t kPaso = 64;
 
 constexpr uint32_t Redondear(uint32_t v) { return (v + kPaso - 1) & ~(kPaso - 1); }
-
-// splitmix64 of the identity: the keys are aligned host pointers, which a plain xor would cluster.
-uint64_t Clave(uint64_t datos, uint32_t bytes, uint64_t modo) {
-  uint64_t x = datos ^ (uint64_t(bytes) * 0x9E3779B97F4A7C15ull) ^ (modo * 0xD1B54A32D192ED03ull);
-  x ^= x >> 30;
-  x *= 0xBF58476D1CE4E5B9ull;
-  x ^= x >> 27;
-  x *= 0x94D049BB133111EBull;
-  x ^= x >> 31;
-  return x;
-}
 
 // The content hashes of a range, in 64-byte lines: the whole range (every line, in order) and each phase p of n (the
 // lines i with i % n == p, then the first and the last). A line is hashed with XXH3 and folded in with a multiply-xor
@@ -44,30 +34,87 @@ uint64_t Plegar(uint64_t h, uint64_t v) {
   return h ^ (h >> 29);
 }
 
-// On arm64 a line is CRC32 and CRC32C of its words side by side: 16 instructions for 64 bytes, where XXH3 spends much
-// of a short input on its call and length dispatch (XXH3 was 11.7 % of the ring thread, about 50,000 lines a frame).
-// The two polynomials are coprime, so a change the pair misses is a multiple of their degree-64 product.
-uint64_t HuellaLinea(const uint8_t* datos, uint32_t bytes, uint32_t i) {
-  const uint32_t inicio = i * kLinea;
-  const uint32_t n = std::min(kLinea, bytes - inicio);
+// On arm64 a 64-byte line is hashed with 2-way interleaved CRC32C (even lanes) and CRC32 (odd lanes):
+// 8 instructions (chain depth 4) instead of 16 (chain depth 8), keeping a full 64-bit dual-polynomial
+// fingerprint for ~50,000 geometry lines/frame.
+inline uint64_t HuellaCrc32Linea64(const uint8_t* p) {
 #if defined(__ARM_FEATURE_CRC32)
-  const uint8_t* p = datos + inicio;
+  uint32_t a = ~0u, b = 0x6A09E667u ^ 64u;
+  uint64_t v0, v1, v2, v3, v4, v5, v6, v7;
+  std::memcpy(&v0, p + 0, 8);
+  std::memcpy(&v1, p + 8, 8);
+  std::memcpy(&v2, p + 16, 8);
+  std::memcpy(&v3, p + 24, 8);
+  std::memcpy(&v4, p + 32, 8);
+  std::memcpy(&v5, p + 40, 8);
+  std::memcpy(&v6, p + 48, 8);
+  std::memcpy(&v7, p + 56, 8);
+  a = __crc32cd(a, v0);
+  b = __crc32d(b, v1);
+  a = __crc32cd(a, v2);
+  b = __crc32d(b, v3);
+  a = __crc32cd(a, v4);
+  b = __crc32d(b, v5);
+  a = __crc32cd(a, v6);
+  b = __crc32d(b, v7);
+  return (uint64_t(a) << 32) | b;
+#else
+  return XXH3_64bits(p, 64);
+#endif
+}
+
+inline uint64_t HuellaCrc32Par(const uint8_t* p, uint32_t n) {
+#if defined(__ARM_FEATURE_CRC32)
+  if (n == 64u) [[likely]] {
+    return HuellaCrc32Linea64(p);
+  }
   uint32_t a = ~0u, b = 0x6A09E667u ^ n;
   uint32_t k = 0;
-  for (; k + 8 <= n; k += 8) {
+  for (; k + 16 <= n; k += 16) {
+    uint64_t v0, v1;
+    std::memcpy(&v0, p + k, 8);
+    std::memcpy(&v1, p + k + 8, 8);
+    a = __crc32cd(a, v0);
+    b = __crc32d(b, v1);
+  }
+  if (k + 8 <= n) {
     uint64_t v;
     std::memcpy(&v, p + k, 8);
     a = __crc32cd(a, v);
     b = __crc32d(b, v);
+    k += 8;
   }
-  for (; k < n; ++k) {
+  if (k + 4 <= n) {
+    uint32_t v;
+    std::memcpy(&v, p + k, 4);
+    a = __crc32cw(a, v);
+    b = __crc32w(b, v);
+    k += 4;
+  }
+  if (k + 2 <= n) {
+    uint16_t v;
+    std::memcpy(&v, p + k, 2);
+    a = __crc32ch(a, v);
+    b = __crc32h(b, v);
+    k += 2;
+  }
+  if (k < n) {
     a = __crc32cb(a, p[k]);
     b = __crc32b(b, p[k]);
   }
   return (uint64_t(a) << 32) | b;
 #else
-  return XXH3_64bits(datos + inicio, n);
+  return XXH3_64bits(p, n);
 #endif
+}
+
+inline uint64_t HuellaLinea(const uint8_t* datos, uint32_t bytes, uint32_t i) {
+  const uint32_t inicio = i * kLinea;
+  const uint32_t rem = bytes - inicio;
+  if (rem >= kLinea) [[likely]] {
+    return HuellaCrc32Linea64(datos + inicio);
+  }
+  return HuellaCrc32Par(datos + inicio, rem);
 }
 
 // The lines a check reads are asked for before the first is hashed: most are not in the cache (the geometry was
@@ -88,7 +135,7 @@ uint32_t Plegar32(uint64_t h) { return uint32_t(h ^ (h >> 32)); }
 uint64_t AlmacenGeometria::Huellas(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t* fases) {
   const uint32_t lineas = (bytes + kLinea - 1) / kLinea;
   if (lineas <= n) {
-    return XXH3_64bits(datos, bytes);  // too small for a sample to save anything
+    return HuellaCrc32Par(datos, bytes);  // too small for a sample to save anything; use hardware CRC32+CRC32C
   }
   uint64_t completa = 0x243F6A8885A308D3ull;
   uint64_t f[kFasesMax];
@@ -147,7 +194,9 @@ void AlmacenGeometria::Crear(Nucleo& nucleo, uint32_t mb, bool muestreo, uint32_
   cpu_ = static_cast<uint8_t*>(dkMemBlockGetCpuAddr(bloque_));
   gpu_ = dkMemBlockGetGpuAddr(bloque_);
   libres_.assign(1, {0u, uint32_t(bytes_total_)});
-  tabla_.reserve(1u << 15);
+  max_libre_ = uint32_t(bytes_total_);
+  cubeta_barrido_ = 0;
+  tabla_.reserve(1u << 16);
 }
 
 void AlmacenGeometria::Destruir() {
@@ -160,8 +209,13 @@ void AlmacenGeometria::Destruir() {
   tabla_.clear();
   rapida_.fill({});
   libres_.clear();
+  libres_tmp_.clear();
+  lote_ordenado_.clear();
+  lote_trabajo_.clear();
   pendientes_.clear();
   bytes_usados_ = 0;
+  max_libre_ = 0;
+  cubeta_barrido_ = 0;
 }
 
 bool AlmacenGeometria::Terminado(uint64_t trabajo) {
@@ -188,73 +242,75 @@ bool AlmacenGeometria::Terminado(uint64_t trabajo) {
 void AlmacenGeometria::NuevoTrabajo(uint64_t trabajo_abierto) {
   trabajo_abierto_ = trabajo_abierto;
   ++epoca_;
-  if (!activo()) {
+  if (!activo() || pendientes_.empty()) {
     return;
   }
+  lote_trabajo_.clear();
   while (!pendientes_.empty() && Terminado(pendientes_.front().trabajo)) {
-    Devolver(pendientes_.front().offset, pendientes_.front().tam);
+    lote_trabajo_.emplace_back(pendientes_.front().offset, pendientes_.front().tam);
     pendientes_.pop_front();
   }
-  // The rest may be out of order (stamped with older works): a whole pass, only when something is left.
-  for (size_t i = 0; i < pendientes_.size();) {
-    if (Terminado(pendientes_[i].trabajo)) {
-      Devolver(pendientes_[i].offset, pendientes_[i].tam);
-      pendientes_.erase(pendientes_.begin() + std::ptrdiff_t(i));
-    } else {
-      ++i;
+  // The rest may be out of order (stamped with older works): compact in one pass when something is left.
+  if (!pendientes_.empty()) {
+    size_t destino = 0;
+    for (size_t i = 0; i < pendientes_.size(); ++i) {
+      if (Terminado(pendientes_[i].trabajo)) {
+        lote_trabajo_.emplace_back(pendientes_[i].offset, pendientes_[i].tam);
+      } else {
+        if (destino != i) {
+          pendientes_[destino] = pendientes_[i];
+        }
+        ++destino;
+      }
     }
+    pendientes_.resize(destino);
+  }
+  if (lote_trabajo_.size() <= 4) {
+    for (const auto& [off, tam] : lote_trabajo_) {
+      Devolver(off, tam);
+    }
+  } else {
+    DevolverLote(lote_trabajo_);
   }
 }
 
 void AlmacenGeometria::NuevoFotograma(uint64_t fotograma) {
-  fotograma_ = fotograma;
+  fotograma_ = uint32_t(fotograma);
   ++epoca_;
-  if (activo() && fotograma_ - barrido_ >= 128) {
-    barrido_ = fotograma_;
-    Barrer();
+  if (activo()) {
+    BarrerIncremental();
   }
 }
 
-void AlmacenGeometria::AnticiparSlot(const uint8_t* datos, uint32_t bytes, uint64_t modo) const {
-  if (activo() && bytes) {
-    __builtin_prefetch(&rapida_[Clave(uint64_t(reinterpret_cast<uintptr_t>(datos)), bytes, modo) & (kRapidas - 1)]);
-  }
-}
-
-void AlmacenGeometria::AnticiparEntrada(const uint8_t* datos, uint32_t bytes, uint64_t modo) const {
-  if (!activo() || !bytes) {
-    return;
-  }
-  const uint64_t clave = Clave(uint64_t(reinterpret_cast<uintptr_t>(datos)), bytes, modo);
-  const Rapida& rapida = rapida_[clave & (kRapidas - 1)];
-  if (rapida.entrada && rapida.clave == clave) {
-    __builtin_prefetch(rapida.entrada);
-    __builtin_prefetch(reinterpret_cast<const uint8_t*>(rapida.entrada) + 64);
-  }
-}
-
-AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, uint32_t bytes, uint64_t modo,
-                                                        uint32_t bytes_host, uint8_t*& destino) {
+AlmacenGeometria::Resultado AlmacenGeometria::Consultar(uint64_t clave, const uint8_t* datos, uint32_t bytes,
+                                                        uint64_t modo, uint32_t bytes_host, uint8_t*& destino,
+                                                        bool exacto) {
   destino = nullptr;
   if (!activo() || !bytes || bytes_host > bytes_total_ / 8) {
     return {};
   }
   ++estadisticas_.consultas;
   const uint64_t direccion = uint64_t(reinterpret_cast<uintptr_t>(datos));
-  const uint64_t clave = Clave(direccion, bytes, modo);
-  // A direct-mapped cache in front of the table: the same ranges come back every frame, and one array slot is
-  // cheaper than the map's chain of nodes. The map's entries never move (node-based); Barrer, the only erase,
-  // empties this cache.
-  Rapida& rapida = rapida_[clave & (kRapidas - 1)];
+  // A 2-way set-associative cache in front of the table: the same ranges come back every frame, and one 32-byte
+  // half-cacheline check avoids both map node chases and direct-mapped conflict misses. The map's entries never move
+  // (node-based); BarrerIncremental, the only erase, clears the matching way.
+  ConjuntoRapida& set = rapida_[clave & (kConjuntosRapida - 1)];
   Entrada* encontrada = nullptr;
   bool nueva = false;
-  if (rapida.entrada && rapida.clave == clave) {
-    encontrada = rapida.entrada;
+  if (set.clave0 == clave && set.entrada0) {
+    encontrada = set.entrada0;
+  } else if (set.clave1 == clave && set.entrada1) {
+    encontrada = set.entrada1;
+    std::swap(set.clave0, set.clave1);
+    std::swap(set.entrada0, set.entrada1);
   } else {
     auto [it, insertada] = tabla_.try_emplace(clave);
     encontrada = &it->second;
     nueva = insertada;
-    rapida = {clave, encontrada};
+    set.clave1 = set.clave0;
+    set.entrada1 = set.entrada0;
+    set.clave0 = clave;
+    set.entrada0 = encontrada;
   }
   Entrada& e = *encontrada;
   if (!nueva && (e.datos != direccion || e.bytes != bytes || e.modo != modo)) {
@@ -263,6 +319,9 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
     e = Entrada{};
     nueva = true;
   }
+  // HUD/UI-target draws are verified whole every frame: the sampling/trust shortcuts could return the previous
+  // frame's geometry for up to 64 frames. Ranges that mutate keep their own full-hash/no-sampling backoff.
+  const bool exacto_rango = exacto;
   e.fotograma = fotograma_;
   if (nueva) {
     e.datos = direccion;
@@ -279,7 +338,7 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   } else if (e.volatil_hasta > fotograma_) {
     ++estadisticas_.volatiles;
     return {};
-  } else if (e.tam && fotograma_ <= e.confiar_hasta) {
+  } else if (e.tam && !exacto_rango && fotograma_ <= e.confiar_hasta) {
     // Stable: unchanged at its last checks, and inside the interval they earned (fh1_dk_geometria_intervalo_max).
     e.epoca = epoca_;
     ++estadisticas_.confiadas;
@@ -290,16 +349,20 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   e.epoca = epoca_;
   // A stored range with its phase hashes: one in fases_ of its lines (rotating, so every line is read at least once
   // every fases_ frames) plus the first and the last. The guard: the first kMuestrasGuardia sampled checks also hash
-  // everything, and one disagreement switches sampling off.
-  if (e.tam && e.fases_validas && muestreo_) {
-    const uint32_t fase = uint32_t((fotograma_ + (e.datos >> 6)) % fases_);
+  // everything; a single disagreement disables sampling only on that range, and global sampling stays on until
+  // kDesacuerdosMax disagreements accumulate.
+  if (e.tam && e.fases_validas && muestreo_ && !e.sin_muestra && !exacto_rango) {
+    // Rotate by check, not by frame: a check skipped by confiar_hasta (its interval can be a multiple of fases_)
+    // would otherwise land on the same phase every time and never look at the other lines.
+    const uint32_t fase = uint32_t(e.fase_muestra % fases_);
+    e.fase_muestra = uint8_t((e.fase_muestra + 1u) % fases_);
     uint64_t leidos = 0;
     const bool muestra_igual = HuellaFase(datos, bytes, fases_, fase, leidos) == e.fases[fase];
     estadisticas_.bytes_huella += leidos;
     ++estadisticas_.muestreos;
     if (muestra_igual && estadisticas_.muestreos > kMuestrasGuardia) {
       e.cambios = 0;
-      Estable(e);
+      Estable(e, clave);
       ++estadisticas_.aciertos;
       estadisticas_.bytes_aciertos += bytes;
       return {&e, gpu_ + e.offset, e.vmin, e.vmax};
@@ -310,16 +373,24 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
       estadisticas_.bytes_huella += bytes;
       if (completa == e.huella) {
         e.cambios = 0;
-        Estable(e);
+        Estable(e, clave);
         ++estadisticas_.aciertos;
         estadisticas_.bytes_aciertos += bytes;
         return {&e, gpu_ + e.offset, e.vmin, e.vmax};
       }
+      e.sin_muestra = true;
       ++estadisticas_.desacuerdos;
-      muestreo_ = false;
-      Registro("[dk] geometry: the SAMPLE of a %u-byte range missed a change the full hash saw: sampling is turned "
-               "OFF (after %llu sampled checks)",
-               bytes, static_cast<unsigned long long>(estadisticas_.muestreos));
+      if (estadisticas_.desacuerdos >= kDesacuerdosMax) {
+        muestreo_ = false;
+        Registro("[dk] geometry: %llu sample disagreements (last %u bytes): global sampling turned OFF (after %llu "
+                 "sampled checks)",
+                 static_cast<unsigned long long>(estadisticas_.desacuerdos), bytes,
+                 static_cast<unsigned long long>(estadisticas_.muestreos));
+      } else {
+        Registro("[dk] geometry: sample of a %u-byte range missed a change (%llu/%llu): full-hashing this range only",
+                 bytes, static_cast<unsigned long long>(estadisticas_.desacuerdos),
+                 static_cast<unsigned long long>(kDesacuerdosMax));
+      }
     }
     // The sample changed (or disagreed): the whole path below decides.
   }
@@ -329,6 +400,7 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   const bool con_fases = (bytes + kLinea - 1) / kLinea > fases_;
   if (nueva) {
     e.huella = huella;  // first sighting: the ring this time
+    e.fase_muestra = 0;
     e.fases_validas = con_fases;
     std::copy(fases, fases + fases_, e.fases);
     return {};
@@ -340,12 +412,22 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
     }
     e.cambios = 0;
     if (e.tam) {
-      Estable(e);
+      if (exacto_rango) {
+        e.intervalo = 1;
+        e.confiar_hasta = 0;
+      } else {
+        Estable(e, clave);
+      }
       ++estadisticas_.aciertos;
       estadisticas_.bytes_aciertos += bytes;
       return {&e, gpu_ + e.offset, e.vmin, e.vmax};
     }
-    // The second sighting with the same content: into the store.
+    // Require 2 consecutive unchanged re-checks (3 total sightings) before promoting into the persistent store
+    // so sliding dynamic vertex buffers do not churn store allocations or bloat tabla_.
+    if (e.vistas_iguales < 2u) {
+      ++e.vistas_iguales;
+      return {};
+    }
     if (!Reservar(bytes_host, e)) {
       return {};
     }
@@ -356,10 +438,16 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   }
   // Changed: a new block next time it is stable; changing again, to the ring for a while.
   ++estadisticas_.cambios;
+  if (e.cambios_totales < UINT16_MAX) {
+    ++e.cambios_totales;
+  }
+  e.vistas_iguales = 0;
   e.intervalo = 1;
   e.confiar_hasta = 0;
+  e.fase_muestra = 0;
   e.huella = huella;
   e.fases_validas = con_fases;
+  e.sin_muestra = true;  // mutated once: always verify whole from now on
   std::copy(fases, fases + fases_, e.fases);
   SoltarBloque(e);
   if (++e.cambios >= 2) {
@@ -368,11 +456,12 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(const uint8_t* datos, ui
   return {};
 }
 
-void AlmacenGeometria::Estable(Entrada& e) {
-  // Checked and unchanged: its interval doubles up to intervalo_max_. An interval of 1 trusts nothing: a new epoch in
-  // the same frame (a new work, a guest wait for the GPU) checks it again, as before.
-  e.intervalo = std::min(e.intervalo * 2, intervalo_max_);
-  e.confiar_hasta = e.intervalo > 1 ? fotograma_ + e.intervalo - 1 : 0;
+void AlmacenGeometria::Estable(Entrada& e, uint64_t clave) {
+  // Checked and unchanged: its interval doubles up to intervalo_max_ (or 4 for previously mutated ranges), with
+  // deterministic per-key jitter at the ceiling so thousands of ranges do not re-hash on the same frame.
+  uint32_t jitter = 0;
+  e.intervalo = fh1::nativo::SiguienteIntervaloGeometria(e.intervalo, e.cambios_totales, intervalo_max_, clave, jitter);
+  e.confiar_hasta = e.intervalo > 1u ? fotograma_ + e.intervalo - 1u + jitter : 0u;
 }
 
 void AlmacenGeometria::Admitida(const Resultado& r) {
@@ -389,20 +478,37 @@ void AlmacenGeometria::Usar(Entrada* e, uint64_t trabajo) {
 bool AlmacenGeometria::Reservar(uint32_t bytes, Entrada& e) {
   const uint32_t tam = Redondear(bytes);
   for (int pasada = 0; pasada < 2; ++pasada) {
-    for (size_t k = 0; k < libres_.size(); ++k) {
-      auto& [inicio, largo] = libres_[k];
-      if (largo < tam) {
-        continue;
+    if (max_libre_ >= tam) {
+      uint32_t mayor_visto = 0;
+      for (size_t k = 0; k < libres_.size(); ++k) {
+        auto& [inicio, largo] = libres_[k];
+        if (largo > mayor_visto) {
+          mayor_visto = largo;
+        }
+        if (largo < tam) {
+          continue;
+        }
+        const uint32_t largo_antes = largo;
+        e.offset = inicio;
+        e.tam = tam;
+        inicio += tam;
+        largo -= tam;
+        if (!largo) {
+          libres_.erase(libres_.begin() + std::ptrdiff_t(k));
+        }
+        if (largo_antes == max_libre_) {
+          uint32_t maximo = 0;
+          for (const auto& [off, len] : libres_) {
+            if (len > maximo) {
+              maximo = len;
+            }
+          }
+          max_libre_ = maximo;
+        }
+        bytes_usados_ += tam;
+        return true;
       }
-      e.offset = inicio;
-      e.tam = tam;
-      inicio += tam;
-      largo -= tam;
-      if (!largo) {
-        libres_.erase(libres_.begin() + std::ptrdiff_t(k));
-      }
-      bytes_usados_ += tam;
-      return true;
+      max_libre_ = mayor_visto;
     }
     if (pasada == 0) {
       Desalojar(tam);
@@ -414,15 +520,76 @@ bool AlmacenGeometria::Reservar(uint32_t bytes, Entrada& e) {
 
 void AlmacenGeometria::Devolver(uint32_t offset, uint32_t tam) {
   auto it = std::lower_bound(libres_.begin(), libres_.end(), std::make_pair(offset, 0u));
-  it = libres_.insert(it, {offset, tam});
-  if (it + 1 != libres_.end() && it->first + it->second == (it + 1)->first) {
-    it->second += (it + 1)->second;
-    libres_.erase(it + 1);
-  }
-  if (it != libres_.begin() && (it - 1)->first + (it - 1)->second == it->first) {
-    (it - 1)->second += it->second;
+  const bool junta_prev = it != libres_.begin() && (it - 1)->first + (it - 1)->second == offset;
+  const bool junta_sig = it != libres_.end() && offset + tam == it->first;
+  uint32_t nuevo_tam = tam;
+  if (junta_prev && junta_sig) {
+    (it - 1)->second += tam + it->second;
+    nuevo_tam = (it - 1)->second;
     libres_.erase(it);
+  } else if (junta_prev) {
+    (it - 1)->second += tam;
+    nuevo_tam = (it - 1)->second;
+  } else if (junta_sig) {
+    it->first = offset;
+    it->second += tam;
+    nuevo_tam = it->second;
+  } else {
+    libres_.insert(it, {offset, tam});
   }
+  if (nuevo_tam > max_libre_) {
+    max_libre_ = nuevo_tam;
+  }
+}
+
+void AlmacenGeometria::DevolverLote(const std::vector<std::pair<uint32_t, uint32_t>>& lote) {
+  if (lote.empty()) {
+    return;
+  }
+  // Small batches (e.g. incremental sweep or 1-8 finished blocks): insert directly into sorted libres_
+  // in O(k * (log N + shift)) without touching the rest of libres_ or running a full std::sort.
+  if (lote.size() <= 8) {
+    for (const auto& [off, tam] : lote) {
+      Devolver(off, tam);
+    }
+    return;
+  }
+  // Larger batches: sort only the k incoming blocks (O(k log k)), then linear-merge + coalesce with the
+  // already-sorted libres_ (O(N + k)) into reusable libres_tmp_ (zero heap alloc/free in steady state).
+  lote_ordenado_.assign(lote.begin(), lote.end());
+  std::sort(lote_ordenado_.begin(), lote_ordenado_.end());
+  libres_tmp_.clear();
+  libres_tmp_.reserve(libres_.size() + lote_ordenado_.size());
+  size_t i = 0;
+  size_t j = 0;
+  const size_t ni = libres_.size();
+  const size_t nj = lote_ordenado_.size();
+  uint32_t maximo = 0;
+  const auto emitir = [&](const std::pair<uint32_t, uint32_t>& seg) {
+    if (!libres_tmp_.empty() && libres_tmp_.back().first + libres_tmp_.back().second == seg.first) {
+      libres_tmp_.back().second += seg.second;
+    } else {
+      libres_tmp_.push_back(seg);
+    }
+    if (libres_tmp_.back().second > maximo) {
+      maximo = libres_tmp_.back().second;
+    }
+  };
+  while (i < ni && j < nj) {
+    if (libres_[i].first <= lote_ordenado_[j].first) {
+      emitir(libres_[i++]);
+    } else {
+      emitir(lote_ordenado_[j++]);
+    }
+  }
+  while (i < ni) {
+    emitir(libres_[i++]);
+  }
+  while (j < nj) {
+    emitir(lote_ordenado_[j++]);
+  }
+  libres_.swap(libres_tmp_);
+  max_libre_ = maximo;
 }
 
 void AlmacenGeometria::SoltarBloque(Entrada& e) {
@@ -442,10 +609,11 @@ void AlmacenGeometria::SoltarBloque(Entrada& e) {
 
 void AlmacenGeometria::Desalojar(uint32_t necesarios) {
   // The blocks not used in this frame or the last, oldest first, until an eighth of the store (or what is needed)
-  // is free again: one sort for many admissions.
-  std::vector<std::pair<uint64_t, Entrada*>> candidatas;
+  // is free again. Batch-returns freed runs in O(K log K) instead of O(N^2) per-block vector inserts.
+  std::vector<std::pair<uint32_t, Entrada*>> candidatas;
+  candidatas.reserve(tabla_.size() / 4);
   for (auto& [clave, e] : tabla_) {
-    if (e.tam && e.fotograma + 2 <= fotograma_) {
+    if (e.tam && fotograma_ >= e.fotograma && fotograma_ - e.fotograma >= 2u) {
       candidatas.emplace_back(e.fotograma, &e);
     }
   }
@@ -453,35 +621,111 @@ void AlmacenGeometria::Desalojar(uint32_t necesarios) {
             [](const auto& a, const auto& b) { return a.first < b.first; });
   const uint64_t objetivo = std::max<uint64_t>(necesarios, bytes_total_ / 8);
   uint64_t liberados = 0;
+  lote_trabajo_.clear();
   for (const auto& [fotograma, e] : candidatas) {
     if (liberados >= objetivo) {
       break;
     }
     liberados += e->tam;
     ++estadisticas_.desalojos;
-    SoltarBloque(*e);
+    bytes_usados_ -= e->tam;
+    if (Terminado(e->trabajo)) {
+      lote_trabajo_.emplace_back(e->offset, e->tam);
+    } else {
+      pendientes_.push_back({e->offset, e->tam, e->trabajo});
+    }
+    e->tam = 0;
+    e->offset = 0;
+    e->trabajo = 0;
     e->epoca = 0;  // the next lookup checks it again (and may admit it again)
   }
   // What was freed earlier and is done by now.
-  for (size_t i = 0; i < pendientes_.size();) {
-    if (Terminado(pendientes_[i].trabajo)) {
-      Devolver(pendientes_[i].offset, pendientes_[i].tam);
-      pendientes_.erase(pendientes_.begin() + std::ptrdiff_t(i));
-    } else {
-      ++i;
+  if (!pendientes_.empty()) {
+    size_t destino = 0;
+    for (size_t i = 0; i < pendientes_.size(); ++i) {
+      if (Terminado(pendientes_[i].trabajo)) {
+        lote_trabajo_.emplace_back(pendientes_[i].offset, pendientes_[i].tam);
+      } else {
+        if (destino != i) {
+          pendientes_[destino] = pendientes_[i];
+        }
+        ++destino;
+      }
     }
+    pendientes_.resize(destino);
   }
+  DevolverLote(lote_trabajo_);
 }
 
-void AlmacenGeometria::Barrer() {
-  rapida_.fill({});
-  // Entries without a block nobody asked for in a while (the first sightings of one-off ranges).
-  for (auto it = tabla_.begin(); it != tabla_.end();) {
-    if (!it->second.tam && it->second.fotograma + 256 < fotograma_) {
-      it = tabla_.erase(it);
-    } else {
-      ++it;
+void AlmacenGeometria::BarrerIncremental() {
+  const size_t n_cubetas = tabla_.bucket_count();
+  if (!n_cubetas) {
+    return;
+  }
+  const uint64_t limite_suave = std::min<uint64_t>(bytes_total_ / 8 * 7, uint64_t(96) << 20);
+  const bool desalojar_suave = bytes_usados_ > limite_suave || tabla_.size() >= 16000;
+  const bool purgar_vacias = tabla_.size() >= 12000;
+  if (!desalojar_suave && !purgar_vacias) {
+    return;
+  }
+  if (cubeta_barrido_ >= n_cubetas) {
+    cubeta_barrido_ = 0;
+  }
+  // Scan ~1/128th of the table per frame: reaps expired one-off entries once tabla_ >= 12,000, and gently
+  // evicts cold blocks (> 300 frames idle, or >= 90 frames when near memory cap) to keep tabla_ <= ~16K and
+  // bytes_usados_ <= ~96 MB without stop-the-world Desalojar() stalls.
+  const size_t cubetas_paso = std::min<size_t>(n_cubetas, std::max<size_t>(256, n_cubetas / 128));
+  const uint64_t presupuesto_suave = bytes_total_ / 64;
+  const uint32_t edad_desalojo = bytes_usados_ > bytes_total_ / 8 * 7 ? 90u : 300u;
+  uint64_t liberados_suave = 0;
+  lote_trabajo_.clear();
+  uint64_t a_borrar[64];
+  for (size_t paso = 0; paso < cubetas_paso; ++paso) {
+    const size_t b = cubeta_barrido_;
+    if (++cubeta_barrido_ >= n_cubetas) {
+      cubeta_barrido_ = 0;
     }
+    size_t n_borrar = 0;
+    for (auto it = tabla_.begin(b); it != tabla_.end(b); ++it) {
+      Entrada& e = it->second;
+      if (!e.tam) {
+        if (purgar_vacias && fotograma_ > e.fotograma && fotograma_ - e.fotograma > 180u &&
+            n_borrar < std::size(a_borrar)) {
+          a_borrar[n_borrar++] = it->first;
+        }
+      } else if (desalojar_suave && liberados_suave < presupuesto_suave && fotograma_ >= e.fotograma &&
+                 fotograma_ - e.fotograma >= edad_desalojo) {
+        liberados_suave += e.tam;
+        ++estadisticas_.desalojos;
+        bytes_usados_ -= e.tam;
+        if (Terminado(e.trabajo)) {
+          lote_trabajo_.emplace_back(e.offset, e.tam);
+        } else {
+          pendientes_.push_back({e.offset, e.tam, e.trabajo});
+        }
+        e.tam = 0;
+        e.offset = 0;
+        e.trabajo = 0;
+        e.epoca = 0;
+        e.vistas_iguales = 0;
+      }
+    }
+    for (size_t i = 0; i < n_borrar; ++i) {
+      const uint64_t clave = a_borrar[i];
+      ConjuntoRapida& set = rapida_[clave & (kConjuntosRapida - 1)];
+      if (set.clave0 == clave) {
+        set.clave0 = 0;
+        set.entrada0 = nullptr;
+      }
+      if (set.clave1 == clave) {
+        set.clave1 = 0;
+        set.entrada1 = nullptr;
+      }
+      tabla_.erase(clave);
+    }
+  }
+  if (!lote_trabajo_.empty()) {
+    DevolverLote(lote_trabajo_);
   }
 }
 

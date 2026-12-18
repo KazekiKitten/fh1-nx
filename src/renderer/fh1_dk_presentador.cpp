@@ -13,6 +13,10 @@
 #include <cstring>
 #include <vector>
 
+#include "fh1_dk_lsfg.h"
+#include "fh1_fps_overlay.h"
+#include "live/switch_keyboard.h"
+
 namespace fh1::deko {
 namespace {
 
@@ -129,12 +133,14 @@ class PresentadorDeko3d final : public Presenter {
 
   ~PresentadorDeko3d() override {
     ShutdownPaintThread();  // its thread calls PaintAndPresentImpl (presenter.h)
+    lsfg::Shutdown();
     {
       std::lock_guard<std::mutex> cerrojo(captura_candado_);
       captura_.Destruir();
     }
     cadena_.Destruir();
     proveedor_.dispositivo().EsperarInactiva();
+    DestruirFuentesLsfg();
     for (ImagenSalida& s : salidas_) {
       proveedor_.dispositivo().DestruirBloque(s.memoria);
       s.memoria = nullptr;
@@ -145,16 +151,18 @@ class PresentadorDeko3d final : public Presenter {
   bool Inicializar() {
     ConfigNucleo config;
     config.ranuras = 3;
-    config.mb_subida = 1;
+    config.mb_subida = 2;              // fits 1080p FPS overlay atlas upload (512 KB) + quads with headroom
     config.kb_comandos = 256;
     config.mb_codigo = 1;
-    config.mb_trozo_imagenes = 1;
-    config.descriptores_imagen = kGuestOutputMailboxSize;
+    config.mb_trozo_imagenes = 2;      // fits 2x 1080p atlases across dock/handheld deferred-free swap
+    config.descriptores_imagen = kGuestOutputMailboxSize + 1;  // last slot: native FPS overlay atlas
     config.descriptores_sampler = 1;
     config.kb_consultas = 4;
     nucleo_.Crear(proveedor_.dispositivo(), config);
     if (!CompilarPropio(proveedor_, nucleo_, vs_, true, kVsCopia, "presentador_vs") ||
-        !CompilarPropio(proveedor_, nucleo_, fs_, false, kFsCopia, "presentador_fs")) {
+        !CompilarPropio(proveedor_, nucleo_, fs_, false, kFsCopia, "presentador_fs") ||
+        !CompilarPropio(proveedor_, nucleo_, vs_ui_, true, kVsUi, "presentador_ui_vs") ||
+        !CompilarPropio(proveedor_, nucleo_, fs_ui_, false, kFsUi, "presentador_ui_fs")) {
       return false;
     }
     // The sampler of the guest output, once
@@ -246,6 +254,8 @@ class PresentadorDeko3d final : public Presenter {
     if (cadena_.creada() && ventana == ventana_ && ancho == cadena_.ancho() && alto == cadena_.alto()) {
       return SurfacePaintConnectResult::kSuccessUnchanged;
     }
+    lsfg::Drain();
+    DestruirFuentesLsfg();
     cadena_.Destruir();
     ventana_ = ventana;
     cadena_.Crear(proveedor_.dispositivo(), ancho, alto, 0, ventana);
@@ -253,7 +263,11 @@ class PresentadorDeko3d final : public Presenter {
     return SurfacePaintConnectResult::kSuccess;
   }
 
-  void DisconnectPaintingFromSurfaceFromUIThreadImpl() override { cadena_.Destruir(); }
+  void DisconnectPaintingFromSurfaceFromUIThreadImpl() override {
+    lsfg::Drain();
+    DestruirFuentesLsfg();
+    cadena_.Destruir();
+  }
 
   bool RefreshGuestOutputImpl(uint32_t mailbox_index, uint32_t ancho, uint32_t alto,
                               std::function<bool(GuestOutputRefreshContext& context)> refresher,
@@ -293,65 +307,116 @@ class PresentadorDeko3d final : public Presenter {
     if (!cadena_.creada()) {
       return PaintResult::kNotPresentedConnectionOutdated;
     }
-    const int imagen = cadena_.Adquirir();
+    // Port 717 (renut_keyboard_pause_present): never acquire/present while Switch swkbd applet owns display.
+    if (forza::kbd::IsKeyboardActive()) {
+      lsfg::Drain();
+      return PaintResult::kNotPresented;
+    }
     const uint32_t ancho = cadena_.ancho(), alto = cadena_.alto();
+    const bool usar_lsfg = lsfg::Planned(execute_ui_drawers);
+    int imagen = -1;
+    uint32_t lsfg_i = 0;
+    DkImage* destino_img = nullptr;
+    if (usar_lsfg) {
+      AsegurarFuentesLsfg(ancho, alto);
+      lsfg_i = lsfg_fuente_idx_ ^= 1u;
+      if (lsfg_fuente_usada_[lsfg_i]) {
+        dkFenceWait(&lsfg_consumida_valla_[lsfg_i], -1);
+        lsfg_fuente_usada_[lsfg_i] = false;
+      }
+      destino_img = &lsfg_fuente_[lsfg_i].imagen;
+    } else {
+      lsfg::Drain();
+      imagen = cadena_.Adquirir();
+      destino_img = &cadena_.Imagen(imagen);
+    }
     nucleo_.EmpezarTrabajo(++trabajo_);
     DkCmdBuf c = nucleo_.comandos();
     nucleo_.BindDescriptores();
     nucleo_.InvalidarCodigoSiHaceFalta();
     DkImageView vista;
-    dkImageViewDefaults(&vista, &cadena_.Imagen(imagen));
+    dkImageViewDefaults(&vista, destino_img);
     dkCmdBufBindRenderTarget(c, &vista, nullptr);
     Encuadre(c, ancho, alto);
-    dkCmdBufClearColorFloat(c, 0, DkColorMask_RGBA, 0, 0, 0, 1);  // the letterbox
-
     GuestOutputProperties propiedades;
     GuestOutputPaintConfig configuracion;
     uint32_t indice;
     {
       std::unique_lock<std::mutex> consumidor(ConsumeGuestOutput(indice, &propiedades, &configuracion));
     }
+    GuestOutputPaintFlow flujo{};
+    bool cubre_todo = false;
+    bool dibujar_salida = false;
+    if (indice != UINT32_MAX && salidas_[indice].memoria) {
+      flujo = GetGuestOutputPaintFlow(propiedades, ancho, alto, 16384, 16384, configuracion);
+      if (flujo.effect_count) {
+        dibujar_salida = true;
+        const auto [salida_ancho, salida_alto] = flujo.effect_output_sizes[flujo.effect_count - 1];
+        cubre_todo = flujo.output_x == 0 && flujo.output_y == 0 && salida_ancho == ancho && salida_alto == alto;
+      }
+    }
+    if (!cubre_todo) {
+      dkCmdBufClearColorFloat(c, 0, DkColorMask_RGBA, 0, 0, 0, 1);  // letterbox or no guest output yet
+    }
     // The mailbox does not give the refresher this image again until a newer one has been acquired, and an image
     // is only destroyed (a new size) after the GPU is idle: it can be used after leaving the lock.
-    if (indice != UINT32_MAX) {
+    if (dibujar_salida) {
       ImagenSalida& s = salidas_[indice];
-      const GuestOutputPaintFlow flujo =
-          GetGuestOutputPaintFlow(propiedades, ancho, alto, 16384, 16384, configuracion);
-      if (flujo.effect_count && s.memoria) {
-        uint32_t invalidar = DkInvalidateFlags_Image;
-        if (s.version_descriptor != s.version) {
-          DkImageView v;
-          dkImageViewDefaults(&v, &s.imagen);
-          DkImageDescriptor d;
-          dkImageDescriptorInitialize(&d, &v, false, false);
-          dkCmdBufPushData(c, nucleo_.DescriptoresImagen() + indice * sizeof(d), &d, sizeof(d));
-          s.version_descriptor = s.version;
-          invalidar |= DkInvalidateFlags_Descriptors;
-        }
-        // The ring thread's writes into the image end before it is sampled (the GPU overlaps submissions)
-        dkCmdBufBarrier(c, DkBarrier_Fragments, invalidar);
-        const auto [salida_ancho, salida_alto] = flujo.effect_output_sizes[flujo.effect_count - 1];
-        const float x0 = float(flujo.output_x) / float(ancho) * 2 - 1;
-        const float x1 = float(flujo.output_x + int32_t(salida_ancho)) / float(ancho) * 2 - 1;
-        const float y0 = 1 - float(flujo.output_y) / float(alto) * 2;
-        const float y1 = 1 - float(flujo.output_y + int32_t(salida_alto)) / float(alto) * 2;
-        const float u1 = float(propiedades.frontbuffer_width) / float(s.ancho);
-        const float v1 = float(propiedades.frontbuffer_height) / float(s.alto);
-        const float datos[8] = {x0, y0, x1, y1, 0, 0, u1, v1};
-        const Subida ubo = nucleo_.Reservar(sizeof(datos), DK_UNIFORM_BUF_ALIGNMENT);
-        if (ubo) {
-          std::memcpy(ubo.cpu, datos, sizeof(datos));
-          EstadoSinProfundidad(c, false);
-          dkCmdBufBindVtxAttribState(c, nullptr, 0);
-          dkCmdBufBindVtxBufferState(c, nullptr, 0);
-          const DkShader* par[] = {&vs_, &fs_};
-          dkCmdBufBindShaders(c, DkStageFlag_GraphicsMask, par, 2);
-          dkCmdBufBindUniformBuffer(c, DkStage_Vertex, 0, ubo.gpu, sizeof(datos));
-          const DkResHandle h = dkMakeTextureHandle(indice, 0);
-          dkCmdBufBindTextures(c, DkStage_Fragment, 0, &h, 1);
-          dkCmdBufDraw(c, DkPrimitive_TriangleStrip, 4, 1, 0, 0);
-        }
+      uint32_t invalidar = DkInvalidateFlags_Image;
+      if (s.version_descriptor != s.version) {
+        DkImageView v;
+        dkImageViewDefaults(&v, &s.imagen);
+        DkImageDescriptor d;
+        dkImageDescriptorInitialize(&d, &v, false, false);
+        dkCmdBufPushData(c, nucleo_.DescriptoresImagen() + indice * sizeof(d), &d, sizeof(d));
+        s.version_descriptor = s.version;
+        invalidar |= DkInvalidateFlags_Descriptors;
       }
+      // The ring thread's writes into the image end before it is sampled (the GPU overlaps submissions)
+      dkCmdBufBarrier(c, DkBarrier_Fragments, invalidar);
+      const auto [salida_ancho, salida_alto] = flujo.effect_output_sizes[flujo.effect_count - 1];
+      const float x0 = float(flujo.output_x) / float(ancho) * 2 - 1;
+      const float x1 = float(flujo.output_x + int32_t(salida_ancho)) / float(ancho) * 2 - 1;
+      const float y0 = 1 - float(flujo.output_y) / float(alto) * 2;
+      const float y1 = 1 - float(flujo.output_y + int32_t(salida_alto)) / float(alto) * 2;
+      const float u1 = float(propiedades.frontbuffer_width) / float(s.ancho);
+      const float v1 = float(propiedades.frontbuffer_height) / float(s.alto);
+      const float datos[8] = {x0, y0, x1, y1, 0, 0, u1, v1};
+      const Subida ubo = nucleo_.Reservar(sizeof(datos), DK_UNIFORM_BUF_ALIGNMENT);
+      if (ubo) {
+        std::memcpy(ubo.cpu, datos, sizeof(datos));
+        EstadoSinProfundidad(c, false);
+        dkCmdBufBindVtxAttribState(c, nullptr, 0);
+        dkCmdBufBindVtxBufferState(c, nullptr, 0);
+        const DkShader* par[] = {&vs_, &fs_};
+        dkCmdBufBindShaders(c, DkStageFlag_GraphicsMask, par, 2);
+        dkCmdBufBindUniformBuffer(c, DkStage_Vertex, 0, ubo.gpu, sizeof(datos));
+        const DkResHandle h = dkMakeTextureHandle(indice, 0);
+        dkCmdBufBindTextures(c, DkStage_Fragment, 0, &h, 1);
+        dkCmdBufDraw(c, DkPrimitive_TriangleStrip, 4, 1, 0, 0);
+      }
+    }
+    if (fh1::fps_overlay::Activo()) {
+      int32_t gx = 0, gy = 0;
+      uint32_t gw = ancho, gh = alto;
+      if (dibujar_salida) {
+        const auto [salida_ancho, salida_alto] = flujo.effect_output_sizes[flujo.effect_count - 1];
+        gx = flujo.output_x;
+        gy = flujo.output_y;
+        gw = salida_ancho;
+        gh = salida_alto;
+      }
+      DibujarOverlayFps(c, ancho, alto, gx, gy, gw, gh, !execute_ui_drawers);
+    }
+    if (usar_lsfg) {
+      dkCmdBufBarrier(c, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+      dkCmdBufSignalFence(c, &lsfg_lista_valla_[lsfg_i], true);
+      nucleo_.TerminarTrabajo();
+      if (lsfg::SubmitFrame(proveedor_.dispositivo().dispositivo(), cadena_, lsfg_fuente_[lsfg_i].imagen,
+                            lsfg_lista_valla_[lsfg_i], &lsfg_consumida_valla_[lsfg_i])) {
+        lsfg_fuente_usada_[lsfg_i] = true;
+      }
+      return PaintResult::kPresented;
     }
     nucleo_.TerminarTrabajo();
 
@@ -364,6 +429,136 @@ class PresentadorDeko3d final : public Presenter {
   }
 
  private:
+  static constexpr uint32_t kRanuraAtlasFps = kGuestOutputMailboxSize;
+
+  void DibujarOverlayFps(DkCmdBuf c, uint32_t ancho, uint32_t alto, int32_t gx, int32_t gy, uint32_t gw, uint32_t gh,
+                         bool permitir_arrastre) {
+    const fh1::fps_overlay::CuadroOverlay cuadro =
+        fh1::fps_overlay::PrepararCuadro(ancho, alto, gx, gy, gw, gh, permitir_arrastre);
+    if (cuadro.atlas_rgba && cuadro.atlas_w && cuadro.atlas_h && cuadro.atlas_version != fps_atlas_version_) {
+      if (fps_atlas_memoria_) {
+        nucleo_.LiberarImagenLuego(fps_atlas_memoria_);
+        fps_atlas_memoria_ = {};
+      }
+      fps_atlas_valido_ = false;
+      DkImageLayoutMaker m;
+      dkImageLayoutMakerDefaults(&m, nucleo_.dispositivo());
+      m.format = DkImageFormat_RGBA8_Unorm;
+      m.dimensions[0] = cuadro.atlas_w;
+      m.dimensions[1] = cuadro.atlas_h;
+      ArreglarTamanoDeTesela(m, cuadro.atlas_h);
+      DkImageLayout disposicion;
+      dkImageLayoutInitialize(&disposicion, &m);
+      fps_atlas_memoria_ = nucleo_.ReservarImagen(uint32_t(dkImageLayoutGetSize(&disposicion)),
+                                                  dkImageLayoutGetAlignment(&disposicion));
+      if (!fps_atlas_memoria_) {
+        return;
+      }
+      const uint32_t bytes = cuadro.atlas_w * cuadro.atlas_h * 4;
+      const Subida s = nucleo_.Reservar(bytes, 256);
+      if (!s) {
+        nucleo_.LiberarImagenLuego(fps_atlas_memoria_);
+        fps_atlas_memoria_ = {};
+        return;
+      }
+      dkImageInitialize(&fps_atlas_imagen_, &disposicion, fps_atlas_memoria_.bloque, fps_atlas_memoria_.offset);
+      std::memcpy(s.cpu, cuadro.atlas_rgba, bytes);
+      DkImageView vista;
+      dkImageViewDefaults(&vista, &fps_atlas_imagen_);
+      const DkCopyBuf origen = {s.gpu, 0, 0};
+      const DkImageRect rect = {0, 0, 0, cuadro.atlas_w, cuadro.atlas_h, 1};
+      dkCmdBufCopyBufferToImage(c, &origen, &vista, &rect, 0);
+      DkImageDescriptor d;
+      dkImageDescriptorInitialize(&d, &vista, false, false);
+      dkCmdBufPushData(c, nucleo_.DescriptoresImagen() + kRanuraAtlasFps * sizeof(d), &d, sizeof(d));
+      dkCmdBufBarrier(c, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+      fps_atlas_version_ = cuadro.atlas_version;
+      fps_atlas_valido_ = true;
+    }
+    if (!cuadro.dibujar || !fps_atlas_valido_ || !cuadro.vertex_count || !cuadro.index_count) {
+      return;
+    }
+    const uint32_t bytes_v = cuadro.vertex_count * sizeof(fh1::fps_overlay::Vertex);
+    const uint32_t bytes_i = cuadro.index_count * sizeof(uint16_t);
+    const float proyeccion[4] = {2.0f / float(ancho), -2.0f / float(alto), -1.0f, 1.0f};
+    const Subida ubo = nucleo_.Reservar(sizeof(proyeccion), DK_UNIFORM_BUF_ALIGNMENT);
+    const Subida v = nucleo_.Reservar(bytes_v, 16);
+    const Subida idx = nucleo_.Reservar(bytes_i, 16);
+    if (!ubo || !v || !idx) {
+      return;
+    }
+    std::memcpy(ubo.cpu, proyeccion, sizeof(proyeccion));
+    std::memcpy(v.cpu, cuadro.vertices, bytes_v);
+    std::memcpy(idx.cpu, cuadro.indices, bytes_i);
+
+    EstadoSinProfundidad(c, true);
+    const DkShader* par[] = {&vs_ui_, &fs_ui_};
+    dkCmdBufBindShaders(c, DkStageFlag_GraphicsMask, par, 2);
+    const DkVtxAttribState atributos[3] = {
+        {0, 0, offsetof(fh1::fps_overlay::Vertex, x), DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+        {0, 0, offsetof(fh1::fps_overlay::Vertex, u), DkVtxAttribSize_2x32, DkVtxAttribType_Float, 0},
+        {0, 0, offsetof(fh1::fps_overlay::Vertex, color), DkVtxAttribSize_4x8, DkVtxAttribType_Unorm, 0}};
+    const DkVtxBufferState bufer = {sizeof(fh1::fps_overlay::Vertex), 0};
+    dkCmdBufBindVtxAttribState(c, atributos, 3);
+    dkCmdBufBindVtxBufferState(c, &bufer, 1);
+    dkCmdBufBindUniformBuffer(c, DkStage_Vertex, 0, ubo.gpu, sizeof(proyeccion));
+    dkCmdBufBindVtxBuffer(c, 0, v.gpu, bytes_v);
+    dkCmdBufBindIdxBuffer(c, DkIdxFormat_Uint16, idx.gpu);
+    const DkResHandle h = dkMakeTextureHandle(kRanuraAtlasFps, 0);
+    dkCmdBufBindTextures(c, DkStage_Fragment, 0, &h, 1);
+    dkCmdBufDrawIndexed(c, DkPrimitive_Triangles, cuadro.index_count, 1, 0, 0, 0);
+  }
+
+  void DestruirFuentesLsfg() {
+    Dispositivo& d = proveedor_.dispositivo();
+    bool alguna = false;
+    for (FuenteLsfg& f : lsfg_fuente_) {
+      if (f.memoria) {
+        alguna = true;
+      }
+    }
+    if (alguna) {
+      d.EsperarInactiva();
+      for (FuenteLsfg& f : lsfg_fuente_) {
+        d.DestruirBloque(f.memoria);
+        f = {};
+      }
+    }
+    lsfg_fuente_usada_[0] = lsfg_fuente_usada_[1] = false;
+  }
+
+  void AsegurarFuentesLsfg(uint32_t ancho, uint32_t alto) {
+    if (lsfg_fuente_[0].memoria && lsfg_fuente_[0].ancho == ancho && lsfg_fuente_[0].alto == alto) {
+      return;
+    }
+    lsfg::Drain();
+    DestruirFuentesLsfg();
+    Dispositivo& d = proveedor_.dispositivo();
+    DkImageLayoutMaker m;
+    dkImageLayoutMakerDefaults(&m, d.dispositivo());
+    m.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
+    m.format = DkImageFormat_RGBA8_Unorm;
+    m.dimensions[0] = ancho;
+    m.dimensions[1] = alto;
+    DkImageLayout disposicion;
+    dkImageLayoutInitialize(&disposicion, &m);
+    const uint32_t bytes = uint32_t(dkImageLayoutGetSize(&disposicion));
+    for (uint32_t i = 0; i < 2; ++i) {
+      char nombre[48];
+      std::snprintf(nombre, sizeof(nombre), "lsfg real source %u (%ux%u)", i, ancho, alto);
+      lsfg_fuente_[i].memoria = d.CrearBloque(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, nombre);
+      dkImageInitialize(&lsfg_fuente_[i].imagen, &disposicion, lsfg_fuente_[i].memoria, 0);
+      lsfg_fuente_[i].ancho = ancho;
+      lsfg_fuente_[i].alto = alto;
+      lsfg_fuente_usada_[i] = false;
+    }
+  }
+
+  struct FuenteLsfg {
+    DkMemBlock memoria = nullptr;
+    DkImage imagen{};
+    uint32_t ancho = 0, alto = 0;
+  };
   struct ImagenSalida {
     DkMemBlock memoria = nullptr;
     DkImage imagen{};
@@ -377,7 +572,17 @@ class PresentadorDeko3d final : public Presenter {
   Presentacion cadena_;
   NWindow* ventana_ = nullptr;
   DkShader vs_{}, fs_{};
+  DkShader vs_ui_{}, fs_ui_{};
+  BloqueImagen fps_atlas_memoria_;
+  DkImage fps_atlas_imagen_{};
+  uint64_t fps_atlas_version_ = 0;
+  bool fps_atlas_valido_ = false;
   uint64_t trabajo_ = 0;
+  std::array<FuenteLsfg, 2> lsfg_fuente_{};
+  DkFence lsfg_lista_valla_[2]{};
+  DkFence lsfg_consumida_valla_[2]{};
+  bool lsfg_fuente_usada_[2]{};
+  uint32_t lsfg_fuente_idx_ = 0;
   std::array<ImagenSalida, kGuestOutputMailboxSize> salidas_{};
   uint64_t siguiente_version_ = 1;
   // CaptureGuestOutput's own recorder and read-back memory

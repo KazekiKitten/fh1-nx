@@ -47,7 +47,7 @@ bool UnaRegion(uint32_t a, uint32_t n) {
 }  // namespace
 
 extern "C" REX_FUNC(sub_82A7B3C4) {
-  static const int32_t modo = REXCVAR_GET(fh1_nativo_copia);
+  const int32_t modo = REXCVAR_GET(fh1_nativo_copia);
   const uint32_t destino = ctx.r3.u32, origen = ctx.r4.u32, bytes = ctx.r5.u32;
   const bool solapan = uint64_t(destino) < uint64_t(origen) + bytes && uint64_t(origen) < uint64_t(destino) + bytes;
   if (modo == 0 || bytes == 0 || (bytes & 127) || (destino & 15) || solapan || !UnaRegion(destino, bytes) ||
@@ -69,7 +69,7 @@ extern "C" REX_FUNC(sub_82A7B3C4) {
 // The game's other memcpy (sub_823F3138: r3 the destination, returned, r4 the source, r5 the bytes), used by FMOD and the
 // main thread. Without overlap the result is the same bytes (its dcbzl only touches lines it then fills).
 extern "C" REX_FUNC(sub_823F3138) {
-  static const int32_t modo = REXCVAR_GET(fh1_nativo_copia);
+  const int32_t modo = REXCVAR_GET(fh1_nativo_copia);
   const uint32_t destino = ctx.r3.u32, origen = ctx.r4.u32, bytes = ctx.r5.u32;
   if (modo == 0 || bytes == 0 || (uint64_t(destino) < uint64_t(origen) + bytes && uint64_t(origen) < uint64_t(destino) + bytes) ||
       !UnaRegion(destino, bytes) || !UnaRegion(origen, bytes)) {

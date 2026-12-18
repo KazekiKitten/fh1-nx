@@ -1,0 +1,246 @@
+// FH1-nx host tests for the HUD/UI texture freshness rule (src/renderer/fh1_dk_frescura.h) and the cache reuse
+// orders it governs in fh1_dk_texturas.cpp / fh1_dk_dibujos.cpp:
+//  - a HUD format-10 pass requires a whole current-frame validation of guest-backed textures;
+//  - an ordinary draw earlier in the same frame that only took a sampled/deferred check does not prove freshness;
+//  - an ordinary draw earlier in the same frame that did validate whole does prove it, and repeated HUD hits are allowed;
+//  - the next frame invalidates the proof;
+//  - a mutation outside the sampled bytes is invisible to the sample-only check, so the HUD pass must recheck whole.
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include "renderer/fh1_dk_frescura.h"
+#include "renderer/fh1_nativo_xenos.h"
+
+using fh1::nativo::BytesMuestra;
+using fh1::nativo::FrescuraSuficiente;
+using fh1::nativo::HuellaBytesRapida;
+using fh1::nativo::HuellaMuestra;
+using fh1::nativo::PruebaDeFrescura;
+
+namespace {
+
+int g_failures = 0;
+
+void Expect(bool cond, const char* msg, int line) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL line %d: %s\n", line, msg);
+    ++g_failures;
+  }
+}
+
+#define EXPECT(c) Expect((c), #c, __LINE__)
+
+// Minimal model of TexturaDk / CacheFetch / EntradaTexturasPs freshness state and the decisions around them.
+struct Textura {
+  uint64_t fotograma = UINT64_MAX;          // last frame checked (TexturaDk::fotograma)
+  uint64_t validado_entero = 0;             // TexturaDk::validado_entero_fotograma
+  uint64_t siguiente = 0;
+  bool con_contenido = true;
+  uint64_t contenido = 0;                   // bytes currently uploaded/sampled from
+};
+
+enum class Chequeo { Entero, MuestraSola, Aplazado };
+
+struct FetchCache {
+  bool valido = false;
+  uint64_t valido_hasta = 0;
+  uint64_t validado_entero = 0;
+};
+
+struct PsCache {
+  bool valido = false;
+  uint64_t valido_hasta = 0;
+  uint64_t validado_entero = 0;
+};
+
+// Mirrors PrepararTextura's early checks and the proof stamp it returns through fresco_out.
+bool PrepararTextura(Textura& t, uint64_t fotograma, bool forzar, Chequeo chequeo, int& validaciones_enteras) {
+  if (t.fotograma == fotograma && (!forzar || t.validado_entero == fotograma)) {
+    return t.validado_entero == fotograma;  // already checked this frame (whole when forcing)
+  }
+  if (!forzar && t.con_contenido && fotograma < t.siguiente) {
+    return false;  // cache hit without a check: never proof
+  }
+  t.fotograma = fotograma;
+  if (forzar) {
+    chequeo = Chequeo::Entero;  // con_muestra and the deferred budget are disabled when forzar
+  }
+  if (chequeo == Chequeo::MuestraSola) {
+    return false;  // a sampled check is never whole validation
+  }
+  if (chequeo == Chequeo::Aplazado) {
+    t.siguiente = fotograma + 1;
+    return false;
+  }
+  ++validaciones_enteras;
+  t.validado_entero = fotograma;
+  t.siguiente = forzar ? fotograma + 1 : fotograma + 8;
+  return true;
+}
+
+// Mirrors ResolverRanuraFetchLento + CacheRanuraFetch / CacheFetch.
+bool Fetch(Textura& t, FetchCache& c, uint64_t fotograma, bool forzar, Chequeo chequeo, int& validaciones_enteras) {
+  if (c.valido && fotograma <= c.valido_hasta && FrescuraSuficiente(c.validado_entero, fotograma, forzar)) {
+    return true;
+  }
+  const bool fresco = PrepararTextura(t, fotograma, forzar, chequeo, validaciones_enteras);
+  c.valido = true;
+  c.valido_hasta = fotograma;
+  c.validado_entero = PruebaDeFrescura(fresco, fotograma);
+  return true;
+}
+
+// Mirrors EntradaTexturasPs reuse + EnlazarTexturas' todas_frescas proof.
+bool Dibujar(Textura& t, FetchCache& fc, PsCache& pc, uint64_t fotograma, bool forzar, Chequeo chequeo,
+             int& validaciones_enteras) {
+  if (pc.valido && fotograma <= pc.valido_hasta && FrescuraSuficiente(pc.validado_entero, fotograma, forzar)) {
+    return true;
+  }
+  Fetch(t, fc, fotograma, forzar, chequeo, validaciones_enteras);
+  const bool todas_frescas = fc.validado_entero == fotograma;
+  pc.valido = true;
+  pc.valido_hasta = fotograma;
+  pc.validado_entero = PruebaDeFrescura(todas_frescas, fotograma);
+  return true;
+}
+
+void TestOrdenesDeReuso() {
+  // 1. HUD first: whole validation this frame, repeated HUD hits reuse with proof, next frame forces a new check.
+  {
+    Textura t;
+    FetchCache fc;
+    PsCache pc;
+    int enteras = 0;
+    Dibujar(t, fc, pc, 10, true, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);
+    EXPECT(t.validado_entero == 10);
+    EXPECT(fc.validado_entero == 10 && pc.validado_entero == 10);
+    Dibujar(t, fc, pc, 10, true, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);  // repeated HUD hit only with proof
+    Dibujar(t, fc, pc, 11, true, Chequeo::Entero, enteras);
+    EXPECT(enteras == 2);  // next frame: proof expired
+  }
+  // 2. Ordinary draw first with a sampled-only check: HUD later in the same frame must still validate whole.
+  {
+    Textura t;
+    FetchCache fc;
+    PsCache pc;
+    int enteras = 0;
+    Dibujar(t, fc, pc, 20, false, Chequeo::MuestraSola, enteras);
+    EXPECT(enteras == 0);
+    EXPECT(t.fotograma == 20 && t.validado_entero == 0);
+    EXPECT(fc.validado_entero == 0 && pc.validado_entero == 0);
+    Dibujar(t, fc, pc, 20, true, Chequeo::MuestraSola, enteras);
+    EXPECT(enteras == 1);  // HUD ignores the sampled proof and checks whole
+    EXPECT(t.validado_entero == 20);
+    EXPECT(fc.validado_entero == 20 && pc.validado_entero == 20);
+    Dibujar(t, fc, pc, 20, true, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);
+  }
+  // 3. Ordinary draw first with a deferred check: same, HUD must recheck whole.
+  {
+    Textura t;
+    FetchCache fc;
+    PsCache pc;
+    int enteras = 0;
+    Dibujar(t, fc, pc, 30, false, Chequeo::Aplazado, enteras);
+    EXPECT(enteras == 0 && fc.validado_entero == 0 && pc.validado_entero == 0);
+    Dibujar(t, fc, pc, 30, true, Chequeo::Aplazado, enteras);
+    EXPECT(enteras == 1);
+    EXPECT(fc.validado_entero == 30 && pc.validado_entero == 30);
+  }
+  // 4. Ordinary draw first that did validate whole: proof is already current, HUD reuses without a second check.
+  {
+    Textura t;
+    FetchCache fc;
+    PsCache pc;
+    int enteras = 0;
+    t.siguiente = 1;  // due this frame
+    Dibujar(t, fc, pc, 40, false, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);
+    EXPECT(t.validado_entero == 40 && fc.validado_entero == 40 && pc.validado_entero == 40);
+    Dibujar(t, fc, pc, 40, true, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);  // whole validation already happened this frame
+  }
+  // 5. Ordinary cache hit from a previous frame (no check this frame): HUD must validate whole.
+  {
+    Textura t;
+    FetchCache fc;
+    PsCache pc;
+    int enteras = 0;
+    Dibujar(t, fc, pc, 50, false, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);
+    fc.valido = true;
+    fc.valido_hasta = 60;
+    fc.validado_entero = 50;
+    pc.valido = true;
+    pc.valido_hasta = 60;
+    pc.validado_entero = 50;
+    Dibujar(t, fc, pc, 51, false, Chequeo::Entero, enteras);
+    EXPECT(enteras == 1);
+    Dibujar(t, fc, pc, 51, true, Chequeo::Entero, enteras);
+    EXPECT(enteras == 2);  // no current-frame proof before the HUD draw
+    EXPECT(t.validado_entero == 51 && fc.validado_entero == 51 && pc.validado_entero == 51);
+  }
+}
+
+void TestMutacionFueraDeLaMuestra() {
+  constexpr uint64_t kBytes = 256 * 1024;
+  std::vector<uint8_t> buf(kBytes, 0x5A);
+  const uint64_t h_entera0 = HuellaBytesRapida(buf.data(), kBytes, 0);
+  const uint64_t h_muestra0 = HuellaMuestra(buf.data(), kBytes, 0);
+
+  Textura t;
+  FetchCache fc;
+  PsCache pc;
+  int enteras = 0;
+  t.contenido = h_entera0;
+  Dibujar(t, fc, pc, 100, false, Chequeo::Entero, enteras);
+  EXPECT(enteras == 1);
+
+  // Mutate byte 512: between the 128-byte sample windows at 0 and 1024, so HuellaMuestra cannot see it while the
+  // whole hash does. BytesMuestra is the documented 12.5% budget.
+  EXPECT(BytesMuestra(kBytes) == kBytes / 8 + 128);
+  buf[512] ^= 0xFFu;
+  const uint64_t h_muestra1 = HuellaMuestra(buf.data(), kBytes, 0);
+  const uint64_t h_entera1 = HuellaBytesRapida(buf.data(), kBytes, 0);
+  EXPECT(h_muestra1 == h_muestra0);
+  EXPECT(h_entera1 != h_entera0);
+
+  // A sampled-only ordinary check this frame takes the sample match and does not notice the mutation, nor does it
+  // mark the texture whole-validated.
+  t.siguiente = 101;  // due for a check this frame
+  const bool fresco_ordinario = PrepararTextura(t, 101, false, Chequeo::MuestraSola, enteras);
+  EXPECT(!fresco_ordinario);
+  EXPECT(t.validado_entero == 100);
+  EXPECT(t.fotograma == 101);
+  fc.valido = true;
+  fc.valido_hasta = 101;
+  fc.validado_entero = PruebaDeFrescura(fresco_ordinario, 101);
+  EXPECT(fc.validado_entero == 0);
+
+  // The HUD pass in the same frame cannot reuse that sampled check: forcing whole validation sees the new full hash
+  // and uploads the changed bytes, proving freshness.
+  const bool fresco_hud = PrepararTextura(t, 101, true, Chequeo::MuestraSola, enteras);
+  EXPECT(fresco_hud);
+  EXPECT(enteras == 2);
+  EXPECT(t.validado_entero == 101);
+  t.contenido = h_entera1;
+  EXPECT(t.contenido == h_entera1);
+}
+
+}  // namespace
+
+int main() {
+  TestOrdenesDeReuso();
+  TestMutacionFueraDeLaMuestra();
+  if (g_failures) {
+    std::fprintf(stderr, "%d failure(s)\n", g_failures);
+    return 1;
+  }
+  std::printf("frescura_test: OK\n");
+  return 0;
+}

@@ -31,6 +31,9 @@ extern "C" {  // GCC's gcov.h has no C++ guard of its own
 }
 
 #include <rex/filesystem.h>
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
 
 // One pointer per instrumented object, in the section GNU ld brackets with these two symbols.
 extern "C" const struct gcov_info* const __start_gcov_info[];
@@ -46,7 +49,20 @@ std::filesystem::path g_file;
 std::mutex g_thread_mutex;
 std::condition_variable g_wake;
 bool g_stop = false;
+#if defined(__SWITCH__)
+Thread g_switch_thread{};
+bool g_switch_thread_started = false;
+void SwitchPgoLoop(void*) {
+  std::unique_lock<std::mutex> lock(g_thread_mutex);
+  while (!g_wake.wait_for(lock, kPeriod, [] { return g_stop; })) {
+    lock.unlock();
+    DumpNow();
+    lock.lock();
+  }
+}
+#else
 std::thread g_thread;
+#endif
 
 struct Stream {
   std::FILE* file = nullptr;
@@ -111,6 +127,16 @@ void Start() {
     }
   }
   if (g_file.empty()) return;
+#if defined(__SWITCH__)
+  // Port 701: use libnx Thread instead of std::thread on Switch.
+  if (R_SUCCEEDED(threadCreate(&g_switch_thread, SwitchPgoLoop, nullptr, nullptr, 128 * 1024, 0x3B, 3))) {
+    if (R_SUCCEEDED(threadStart(&g_switch_thread))) {
+      g_switch_thread_started = true;
+    } else {
+      threadClose(&g_switch_thread);
+    }
+  }
+#else
   g_thread = std::thread([] {
     std::unique_lock<std::mutex> lock(g_thread_mutex);
     while (!g_wake.wait_for(lock, kPeriod, [] { return g_stop; })) {
@@ -119,6 +145,7 @@ void Start() {
       lock.lock();
     }
   });
+#endif
 }
 
 void Stop() {
@@ -127,7 +154,15 @@ void Stop() {
     g_stop = true;
   }
   g_wake.notify_all();
+#if defined(__SWITCH__)
+  if (g_switch_thread_started) {
+    threadWaitForExit(&g_switch_thread);
+    threadClose(&g_switch_thread);
+    g_switch_thread_started = false;
+  }
+#else
   if (g_thread.joinable()) g_thread.join();
+#endif
   DumpNow();
 }
 

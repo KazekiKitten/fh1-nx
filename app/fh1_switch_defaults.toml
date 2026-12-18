@@ -40,9 +40,18 @@ fh1_capture_resolved = false
 # console it counted every load (about 6,300 a frame) uncacheable and only added a lookup to each. Off.
 gpu_d3d_shader_cache = 0
 
-# The car reflections' cubemap at a quarter of the game's rate: half the copies and clears a frame, about 4 ms of GPU and
-# about 1 FPS (2026-11-02, the same look). 1 is the game's rate.
-pinyon_shift_fh1_env_map_rate = 0.25
+# The cars' reflection cubemap at the game's full rate (vinte66, 2026-12-16: keep full rate and optimize the
+# recorder/copies instead of throttling the rate; Dec 15 logs: ~498 reflection draws in heavy frames but only
+# ~1.2 ms of GPU. Lower values (0.25) remain a manual/diagnostic tradeoff via fh1nx.toml or the settings menu.
+pinyon_shift_fh1_env_map_rate = 1.0
+
+# vinte65 (Dec 15 logs, fh1nx_002): DR on to a 0.75 floor with a 28.5 ms GPU budget (was stalled at 0.85, GPU ~29.8 ms, fps 23 heavy), geometry recheck interval 8 (was 1: 1600 sampled checks/frame of recorder time).
+fh1_dk_dr = true
+fh1_dk_dr_min = 0.75
+fh1_dk_dr_ms = 28.5
+fh1_dk_geometria_intervalo_max = 8
+fh1_cull_presion_umbral = 2000
+fh1_cull_presion_max = 2.5
 
 # Trees, bushes and wire fences cast shadows too (2026-11-02). More draws in the shadow maps, so some FPS; true leaves them out.
 fh1_sombras_sin_vegetacion = false
@@ -66,16 +75,36 @@ switch_system_core_guest_entry = 2197506808
 # On (the user, 2026-11-13): audio and FMOD's mixer on core 3, the game threads on cores 0-2. The 2026-11-03 A/B
 # (handheld, stock clocks) measured it 3-6 ms a frame slower, about 6 % FPS, than leaving core 3 to the system: check
 # again on this build's log ("system core" line, FPS by draws). 0 turns it off.
+# veinte71: core 3 is audio-only (Horizon OS + Audio Worker/XMA + FMOD mixer): mode 1 keeps every
+# other guest thread off core 3 and does not widen low-priority threads onto it.
 switch_system_core = 1
+switch_system_core_xma = true
+audio_xma_kick_without_lock = true
+switch_system_core_mixer_priority = 45
+# Core 3 runs Horizon OS (nvdrv/audren/fs) + Audio Worker (0x2B) + XMA (0x2B) + FMOD Mixer (0x2D).
+# Do NOT hard-pin CAudioThread (82BAF5C8) to Core 3: at 48 kHz FMOD + XMA + nvdrv can saturate Core 3 (0% idle),
+# starving a Core-3-pinned CAudioThread down to 0.2% CPU so sounds drag on / fail to stop / trigger late.
+# Instead give 82BAF5C8 :2E:all (mask 0xF) below so it uses Core 3 when free and spills to Cores 0-2 under load.
+switch_system_core_entries = ""
 
-# The main thread (8255AE10), the render thread (825A6320) and FMOD's mixer (82FB4AF8) one priority step above the
-# other game threads (0x3A against 0x3B), and the audio threads kept off core 1, the GPU commands thread's. From the
-# 2026-11-03 A/B and the 2026-11-04 sessions: better dips, and the mixer no longer starves behind the other two (audio
-# requests without data 5.09 % -> 0.06-0.09 %). Not FMOD's stream decoder 82E4B478: it spins at 0x3A, where Horizon
-# does not time-slice, and cost about 19 ms of CPU a frame. "" leaves every game thread at 0x3B.
-switch_guest_priority_entries = "8255AE10,825A6320,82FB4AF8"
+# The main thread (8255AE10), render (825A6320), CAudioThread (82BAF5C8) and FMOD's mixer (82FB4AF8) above background threads.
+# Keep 82FB4AF8 at 0x2D (strictly below Audio Worker/XMA 0x2B and Horizon OS services on Core 3) and 825A6320 +
+# 82BAF5C8 at 0x2E:all so guest threads on Core 3 can never FIFO-deadlock or starve HOME/hid/vi/nvdrv/fs, while
+# CAudioThread never starves under 48 kHz FMOD mixing.
+# veinte64: promote event-driven frame-critical job workers (physics 82C0C8C8, scene cull 82DBB740 at 0x30:all;
+# anim/render 82589AE8 at 0x31:all) above 0x3B background threads (strictly below Main/Decoder/Recorder/FMOD/Render/Audio).
+switch_guest_priority_entries = "8255AE10:2B:mask5:pref2,825A6320:2E,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30,82DBB740:30,82589AE8:31"
 switch_audio_avoid_core = 1
 
 # The renderer's geometry store at 128 MB (64 in the code): it ran 57-63 MB full, evicting ranges every frame; 128 held
 # through every session since 2026-11-03.
 fh1_dk_geometria_mb = 128
+
+# Compiled Tile-0 / untiled display-list replay with ARM64 CRC32C content-hash validation (zero page faults,
+# record_split_ compatible via PacketWriteRegistersHost). Hot-reloadable to 0 (off) or 1 (verify).
+gpu_d3d_list_compile = 2
+gpu_d3d_list_watch = 2
+# Replaced by D3dListCompiler's O(1) skip3_pure_skippable path (avoids 2.8-4.4 ms/f CacheMosaico full-buffer
+# hashing and decoder_capture_hook_ bypass of D3dListExecute/linear_unified_eligible).
+fh1_saltar_buffers_mosaico = false
+

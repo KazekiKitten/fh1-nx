@@ -28,19 +28,16 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # repository root
 APP = os.path.join(ROOT, 'app')
-GEN = os.path.join(APP, 'generated')
-SDK = os.environ.get('REXSDK_DIR') or os.path.join(ROOT, 'sdk')
-SOURCES = [os.path.join(APP, 'src'), os.path.join(SDK, 'src'), os.path.join(SDK, 'include'),
-           os.path.join(APP, 'config', 'renut_hooks.toml'),
-           os.path.join(APP, 'config', 'renut_gpu_funcs.toml'), os.path.join(APP, 'renut_config.toml'), os.path.join(APP, 'renut_manifest.toml'),
+GEN = os.path.join(ROOT, 'generated', 'default')
+_default_sdk = os.path.join(ROOT, '..', 'sdk-fh1nx')
+SDK = os.environ.get('REXSDK_DIR') or (_default_sdk if os.path.isdir(_default_sdk) else os.path.join(ROOT, 'sdk'))
+SOURCES = [os.path.join(APP, 'src'), os.path.join(APP, 'pinyon', 'src'),
+           os.path.join(SDK, 'src'), os.path.join(SDK, 'include'),
            os.path.join(APP, 'CMakeLists.txt')]
 
 
 # In C/C++ files only the code counts (from peggle2-nx, 2026-10-15; futari-nx found it first). Comments name addresses
-# for the reader, and a native calls the original through __imp__sub_X: neither defines a hook. Before, 128 of the 592
-# "hooked" names came only from them, and 208 calls to 28 functions stayed weak (not inlinable; 124 to sub_823E4A38
-# because of a comment in cvar_menu.cpp). The .txt files (localized.txt among them) are still read whole; the tomls and CMakeLists.txt
-# without their # comments (2026-10-19).
+# for the reader, and a native calls the original through __imp__sub_X: neither defines a hook.
 CODE_SUFFIXES = ('.cpp', '.cc', '.c', '.h', '.hpp', '.inc')
 
 
@@ -50,31 +47,44 @@ def CodeOnly(text):
     return re.sub(r'__imp__sub_[0-9A-Fa-f]{8}', ' ', text)
 
 
-def hooked():
+_HOOK_DEF_PATS = (
+    re.compile(r'\b(?:REX_FUNC|REX_HOOK_RAW|REX_HOOK_STUB|REX_HOOK)\s*\(\s*(sub_[0-9A-Fa-f]{8})\s*\)(?!\s*;)'),
+    re.compile(r'\bPINYON_GUEST_NATIVE\s*\(\s*([0-9A-Fa-f]{8})\b'),
+    re.compile(r'\bPPC_FUNC\s*\(\s*(sub_[0-9A-Fa-f]{8})\s*\)(?!\s*;)'),
+)
+
+
+def hooked(gen=None):
     names = set()
+    # Respect rexglue's reference-copy list and host_overridden_functions so --redo never strips them.
+    if gen:
+        ref_h = os.path.join(gen, 'pinyon_shift_reference.h')
+        if os.path.isfile(ref_h):
+            for m in re.findall(r'REX_REFERENCE_FUNCTION\([^,]+,\s*(sub_[0-9A-Fa-f]{8})\)',
+                                open(ref_h, encoding='utf-8', errors='ignore').read()):
+                names.add('sub_' + m[4:].upper())
+    main_toml = os.path.join(ROOT, 'config', 'rexglue', 'analysis', 'main-xex.toml')
+    if os.path.isfile(main_toml):
+        mt = re.sub(r'(?m)(^|[ \t])#[^\n]*', ' ', open(main_toml, encoding='utf-8', errors='ignore').read())
+        for block in re.findall(r'host_overridden_functions\s*=\s*\[(.*?)\]', mt, flags=re.S):
+            for m in re.findall(r'(?<![0-9A-Fa-f])(8[238][0-9A-Fa-f]{6})(?![0-9A-Fa-f])', block):
+                names.add('sub_' + m.upper())
     for root in SOURCES:
         if os.path.isfile(root):
             paths = [root]
         else:
             paths = [os.path.join(d, f) for d, _, fs in os.walk(root) for f in fs
-                     if not f.endswith(('.a', '.obj', '.o', '.png', '.jpg', '.bin', '_all.inc', '_all.inc'))]
+                     if f.endswith(CODE_SUFFIXES)]
         for path in paths:
             try:
                 text = open(path, encoding='utf-8', errors='ignore').read()
             except OSError:
                 continue
-            if path.endswith(CODE_SUFFIXES):
-                text = CodeOnly(text)
-            elif path.endswith('.toml') or os.path.basename(path) == 'CMakeLists.txt':
-                # banjo-nx (2026-10-19, CPU proposal 7): a # comment names addresses for the reader, not hooks.
-                # renut_config.toml's comment on the scalar/vector alternators kept 99 calls to 24 functions on the
-                # weak alias (not inlinable; 56 of them to sub_82CE9250).
-                text = re.sub(r'(?m)(^|[ \t])#[^\n]*', ' ', text)
-            if os.path.basename(path) == 'renut_config.toml':
-                # non_argument_as_local's keep list names functions that keep r11/r12 in ctx, not hooks
-                text = re.sub(r'non_argument_as_local_keep\s*=\s*\[.*?\]', ' ', text, flags=re.S)
-            for m in re.findall(r'(?<![0-9A-Fa-f])(82[0-9A-Fa-f]{6})(?![0-9A-Fa-f])', text):
-                names.add('sub_' + m.upper())
+            text = CodeOnly(text)
+            for pat in _HOOK_DEF_PATS:
+                for m in pat.finditer(text):
+                    g = m.group(1).upper()
+                    names.add('sub_' + g[-8:])
     return names
 
 
@@ -89,7 +99,7 @@ def main():
     if '--hooked-list' in sys.argv:
         with_hook = set(open(sys.argv[sys.argv.index('--hooked-list') + 1], encoding='utf-8').read().split())
     else:
-        with_hook = hooked()
+        with_hook = hooked(gen)
     call = re.compile(r'(?<![\w])sub_([0-9A-F]{8})\(ctx, base\);')
     direct = re.compile(r'__imp__sub_([0-9A-F]{8})\(ctx, base\);')
     changed = 0

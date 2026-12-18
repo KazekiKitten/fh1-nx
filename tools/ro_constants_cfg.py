@@ -41,7 +41,7 @@ import ro_constants as ro  # noqa: E402
 FUNC = re.compile(r'^DEFINE_REX_FUNC\((\w+)\) \{$')
 LOADS = {'lfs': 4, 'lfd': 8, 'lwz': 4, 'lhz': 2, 'lha': 2, 'lbz': 1, 'ld': 8, 'lwa': 4}
 KIND_SIZE = {'U8': 1, 'U16': 2, 'U32': 4, 'U64': 8, 'F32': 4}
-LOAD_EXPR = re.compile(r'REX_LOAD_D_(U8|U16|U32|U64|F32)\(([\w.]+)\.u32, (-?\d+)\)')
+LOAD_EXPR = re.compile(r'REX_LOAD_(?:D_)?(U8|U16|U32|U64|F32)\(([\w.]+)\.u32(?:(?:,\s*|\s*\+\s*)(-?\d+))?\)')
 DFORM = re.compile(r'^(\w+),(-?\d+)\((r\d+)\)$')
 CTX_REG = re.compile(r'\bctx\.r(\d+)\b')
 M64 = (1 << 64) - 1
@@ -198,7 +198,7 @@ def main():
                  % a.image)
     if ro.MARKER not in pch:
         sys.exit('ERROR (post-codegen patch): ro_constants_cfg: run tools/ro_constants.py first (RexRoCheck)')
-    ld.load_mid_asm_hooks(a.gen)
+    ld.load_mid_asm_hooks()
 
     def readonly(addr, size):
         if any(((addr + k) & ~3) in records for k in range(size)):
@@ -257,7 +257,7 @@ def main():
                     continue
                 reg_name = re.compile(r'^(?:ctx\.)?(?:ll_|l_)?%s$' % dm.group(3))
                 hits = [(li, lm) for li, line in chunks[k] for lm in LOAD_EXPR.finditer(line)
-                        if int(lm.group(3)) == int(dm.group(2)) and reg_name.match(lm.group(2))]
+                        if int(lm.group(3) or 0) == int(dm.group(2)) and reg_name.match(lm.group(2))]
                 if len(hits) != 1 or KIND_SIZE[hits[0][1].group(1)] != size:
                     continue
                 li, lm = hits[0]

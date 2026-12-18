@@ -21,6 +21,14 @@
     {0x8207F9CCu, 0x8209004Cu},  // data: data-ref
     {0x82137C70u, 0x8214A868u},  // data: data
     {0x82137C88u, 0x8214A880u},  // data: data
+    {0x8223BE00u, 0x8224EF60u},  // data: vtable CarLODThresholds (id=7, +0x13160)
+    {0x8223BE68u, 0x8224EFC8u},  // data: vtable CarNonFocusLODMinMax (id=9, +0x13160)
+    {0x8223BEA0u, 0x8224F000u},  // data: vtable CarLODTransDist (id=10, +0x13160)
+    {0x8223BEE4u, 0x8224F044u},  // data: vtable CarLODTransDistTraffic (id=11, +0x13160)
+    {0x8223BF5Cu, 0x8224F0BCu},  // data: vtable CrowdLODCountScales (id=28, +0x13160)
+    {0x8223C1CCu, 0x8224F32Cu},  // data: vtable MotionBlur (id=4, +0x13160)
+    {0x8223C228u, 0x8224F388u},  // data: vtable CarDrawDriver (id=5, +0x13160)
+    {0x8223C550u, 0x8224F6B0u},  // data: vtable CrowdSpriteDistScale (id=27, +0x13160)
     {0x8223C5F4u, 0x8224F754u},  // data: override
     {0x8223C6C4u, 0x8224F824u},  // data: override
     {0x8224B790u, 0x8225E9D0u},  // data: data

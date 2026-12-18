@@ -57,21 +57,41 @@ inline uint64_t HuellaCorta(const void* datos, size_t bytes, uint64_t semilla = 
 
 template <typename K, typename V, unsigned kBits = 9>
 class CacheDirecta {
+  static_assert(kBits >= 1, "CacheDirecta requires at least 2 slots");
+
  public:
   V* Buscar(const K& clave, uint64_t hash) const {
-    const Ranura& r = ranuras_[Indice(hash)];
-    return r.valor && r.clave == clave ? r.valor : nullptr;
+    const Conjunto& c = conjuntos_[Indice(hash)];
+    if (c.a.valor && c.a.clave == clave) {
+      return c.a.valor;
+    }
+    if (c.b.valor && c.b.clave == clave) {
+      return c.b.valor;
+    }
+    return nullptr;
   }
-  void Poner(const K& clave, uint64_t hash, V* valor) { ranuras_[Indice(hash)] = {clave, valor}; }
+  void Poner(const K& clave, uint64_t hash, V* valor) {
+    Conjunto& c = conjuntos_[Indice(hash)];
+    if (c.a.valor && c.a.clave == clave) {
+      c.a.valor = valor;
+      return;
+    }
+    c.b = c.a;
+    c.a = {clave, valor};
+  }
   void Olvidar(const K& clave, uint64_t hash) {
-    Ranura& r = ranuras_[Indice(hash)];
-    if (r.valor && r.clave == clave) {
-      r.valor = nullptr;
+    Conjunto& c = conjuntos_[Indice(hash)];
+    if (c.a.valor && c.a.clave == clave) {
+      c.a.valor = nullptr;
+    }
+    if (c.b.valor && c.b.clave == clave) {
+      c.b.valor = nullptr;
     }
   }
   void Vaciar() {
-    for (Ranura& r : ranuras_) {
-      r.valor = nullptr;
+    for (Conjunto& c : conjuntos_) {
+      c.a.valor = nullptr;
+      c.b.valor = nullptr;
     }
   }
   // A 64-bit key's slot hash (keys that are already good hashes can pass themselves).
@@ -82,8 +102,12 @@ class CacheDirecta {
     K clave{};
     V* valor = nullptr;
   };
-  static size_t Indice(uint64_t hash) { return size_t(hash >> (64 - kBits)); }
-  std::array<Ranura, size_t(1) << kBits> ranuras_{};
+  struct Conjunto {
+    Ranura a{};
+    Ranura b{};
+  };
+  static size_t Indice(uint64_t hash) { return size_t(hash >> (64 - (kBits - 1))); }
+  std::array<Conjunto, size_t(1) << (kBits - 1)> conjuntos_{};
 };
 
 }  // namespace fh1::nativo

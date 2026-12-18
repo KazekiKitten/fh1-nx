@@ -33,6 +33,14 @@ void PinyonShiftObserveGuestFileOpen(std::string_view guest_path);
 // The title's render thread has finished a frame (its VdSwap call): the
 // simulation step gate (#381) counts steps against these.
 void PinyonShiftNoteTitleSwap();
+// The title's render thread is idle waiting for a new simulation step (SleepIdle
+// in title_waits.cpp): proves zero unread finished steps remain, so any
+// StepLead() > 1 is stale skipped-step drift and can be realigned safely.
+void PinyonShiftNoteRenderIdle();
+// Render sync (#78): when the render thread falls behind (swap interval EMA over
+// 1.15 target frames), the main loop waits at its frame-time call for the next
+// render swap (at most 50 ms), so it cannot run ahead of the drawn frame.
+void PinyonShiftWaitForRenderSync();
 
 // Called on the guest thread when the player picks SETTINGS in the pause menu;
 // the handler must hand the work to the UI thread and return at once.

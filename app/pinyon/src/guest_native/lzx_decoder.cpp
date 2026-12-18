@@ -76,6 +76,17 @@ struct Memory {
     const uint32_t swapped = std::byteswap(value);
     std::memcpy(host(address), &swapped, 4);
   }
+  uint32_t u16le(uint32_t address) const {
+    if constexpr (Flat) {
+      uint16_t value;
+      std::memcpy(&value, base + address, 2);
+      if constexpr (std::endian::native == std::endian::big) {
+        value = std::byteswap(value);
+      }
+      return value;
+    }
+    return (u8(address + 1) << 8) | u8(address);
+  }
   // An unaligned 16-byte access may straddle the 0xE0000000 boundary only in
   // theory; byte by byte keeps the per-byte translation exact.
   void load16(uint32_t address, uint8_t* out) const {
@@ -94,46 +105,110 @@ struct Memory {
   }
 };
 
-uint32_t Slw(uint32_t value, uint32_t amount) {
+inline uint32_t Slw(uint32_t value, uint32_t amount) {
   return (amount & 0x20) ? 0 : value << (amount & 0x1F);
 }
-uint32_t Srw(uint32_t value, uint32_t amount) {
+inline uint32_t Srw(uint32_t value, uint32_t amount) {
   return (amount & 0x20) ? 0 : value >> (amount & 0x1F);
 }
-int32_t Extsb(int32_t value) { return static_cast<int8_t>(value); }
+inline int32_t Extsb(int32_t value) { return static_cast<int8_t>(value); }
+
+// Overlap-safe exact copy of 1..16 bytes (all source loads complete before destination stores).
+inline void CopySmall1To16(uint8_t* dst, const uint8_t* src, uint32_t length) {
+  if (length >= 8) {
+    uint64_t lo, hi;
+    std::memcpy(&lo, src, 8);
+    std::memcpy(&hi, src + length - 8, 8);
+    std::memcpy(dst, &lo, 8);
+    std::memcpy(dst + length - 8, &hi, 8);
+  } else if (length >= 4) {
+    uint32_t lo, hi;
+    std::memcpy(&lo, src, 4);
+    std::memcpy(&hi, src + length - 4, 4);
+    std::memcpy(dst, &lo, 4);
+    std::memcpy(dst + length - 4, &hi, 4);
+  } else {
+    const uint8_t b0 = src[0];
+    const uint8_t b1 = src[length >> 1];
+    const uint8_t b2 = src[length - 1];
+    dst[0] = b0;
+    dst[length >> 1] = b1;
+    dst[length - 1] = b2;
+  }
+}
 
 template <bool Flat>
 struct Decoder {
   const Memory<Flat>& m;
   uint32_t state;
-  uint32_t input;      // r30
+  uint32_t input;      // r30 (used when !Flat)
+  const uint8_t* in_ptr;  // direct host pointer (used when Flat)
   uint32_t bits;       // r10
   int32_t bits_left;   // r8
 
   // Consumes `length` bits and refills 16 when the count drops to zero or
   // below, as each of the original's refill sites does.
-  void Consume(uint32_t length) {
+  [[gnu::always_inline]] void Consume(uint32_t length) {
     bits_left = Extsb(bits_left - static_cast<int32_t>(length));
     bits = Slw(bits, length);
-    if (bits_left > 0) return;
-    const uint32_t word = (m.u8(input + 1) << 8) | m.u8(input);
+    if (bits_left > 0) [[likely]] return;
+    uint32_t word;
+    if constexpr (Flat) {
+      uint16_t raw;
+      std::memcpy(&raw, in_ptr, 2);
+      if constexpr (std::endian::native == std::endian::big) {
+        raw = std::byteswap(raw);
+      }
+      word = raw;
+      in_ptr += 2;
+      if ((reinterpret_cast<uintptr_t>(in_ptr) & 62u) == 0u) [[unlikely]] {
+        __builtin_prefetch(in_ptr + 64, 0, 0);
+      }
+    } else {
+      word = m.u16le(input);
+      input += 2;
+    }
     const uint32_t shift = static_cast<uint32_t>(-bits_left);
-    input += 2;
     bits_left = Extsb(bits_left + 16);
     bits |= Slw(word, shift);
   }
 
   // Walks an overflow tree from a negative table entry.
-  int32_t Walk(int32_t entry, uint32_t bit, uint32_t tree) const {
-    while (entry < 0) {
-      const uint32_t set = (bit & bits) ? 1u : 0u;
-      bit >>= 1;
-      const uint32_t index = set - (static_cast<uint32_t>(entry) << 1);
-      entry = m.s16(tree + ((index << 1) & ~1u));
+  [[gnu::always_inline]] int32_t Walk(int32_t entry, uint32_t bit, uint32_t tree) const {
+    if constexpr (Flat) {
+      const uint8_t* const tp = m.base + tree;
+      while (entry < 0) {
+        const uint32_t set = (bit & bits) ? 1u : 0u;
+        bit >>= 1;
+        const uint32_t index = set - (static_cast<uint32_t>(entry) << 1);
+        uint16_t raw;
+        std::memcpy(&raw, tp + ((index << 1) & ~1u), 2);
+        entry = static_cast<int16_t>(std::byteswap(raw));
+      }
+      return entry;
+    } else {
+      while (entry < 0) {
+        const uint32_t set = (bit & bits) ? 1u : 0u;
+        bit >>= 1;
+        const uint32_t index = set - (static_cast<uint32_t>(entry) << 1);
+        entry = m.s16(tree + ((index << 1) & ~1u));
+      }
+      return entry;
     }
-    return entry;
   }
 };
+
+inline int32_t LoadS16BE(const uint8_t* p) {
+  uint16_t v;
+  std::memcpy(&v, p, 2);
+  return static_cast<int16_t>(std::byteswap(v));
+}
+
+inline uint32_t LoadU32BE(const uint8_t* p) {
+  uint32_t v;
+  std::memcpy(&v, p, 4);
+  return std::byteswap(v);
+}
 
 template <bool Flat>
 void Decode(PPCContext& ctx, const Memory<Flat>& m, const uint8_t* select) {
@@ -142,40 +217,89 @@ void Decode(PPCContext& ctx, const Memory<Flat>& m, const uint8_t* select) {
   const uint64_t end = ctx.r4.u64 + ctx.r5.u64;
   const uint32_t input_end = m.u32(s + 11016);
   const uint32_t window = m.u32(s + 0);
-  Decoder<Flat> d{m, s, m.u32(s + 11012), m.u32(s + 11952),
-                  static_cast<int32_t>(m.u8(s + 11956))};
+  const uint32_t mask = m.u32(s + 8);
+  const uint32_t init_input = m.u32(s + 11012);
+  Decoder<Flat> d{m, s, init_input, Flat ? (m.base + init_input) : nullptr,
+                  m.u32(s + 11952), static_cast<int32_t>(m.u8(s + 11956))};
+  const uint8_t* const in_end_ptr = Flat ? (m.base + input_end) : nullptr;
+  const uint8_t* const sp = Flat ? (m.base + s) : nullptr;
   const uint32_t repeats = s + 12;
+  uint32_t r0 = m.u32(repeats);
+  uint32_t r1 = m.u32(repeats + 4);
+  uint32_t r2 = m.u32(repeats + 8);
+
+  // When select[0..15] are all 17, (select[i] > 16 - ((length-1)&15) + i) holds iff
+  // i < length for every length in 1..16 — an exact `length`-byte prefix copy.
+  bool prefix_copy = Flat;
+  if constexpr (Flat) {
+    for (uint32_t i = 0; i < 16; ++i) {
+      if (select[i] != 17u) {
+        prefix_copy = false;
+        break;
+      }
+    }
+  }
+  uint8_t* const win_ptr = Flat ? m.base + window : nullptr;
 
   while (static_cast<int32_t>(position) < static_cast<int32_t>(end)) {
-    int32_t symbol = m.s16(s + 24 + ((d.bits >> 22) << 1));
-    symbol = d.Walk(symbol, 0x00200000, s + 3644);
-    if (d.input >= input_end) {
+    int32_t symbol;
+    if constexpr (Flat) {
+      symbol = LoadS16BE(sp + 24 + ((d.bits >> 22) << 1));
+    } else {
+      symbol = m.s16(s + 24 + ((d.bits >> 22) << 1));
+    }
+    if (symbol < 0) [[unlikely]] {
+      symbol = d.Walk(symbol, 0x00200000, s + 3644);
+    }
+    const bool eof = Flat ? (d.in_ptr >= in_end_ptr) : (d.input >= input_end);
+    if (eof) [[unlikely]] {
+      m.store32(repeats, r0);
+      m.store32(repeats + 4, r1);
+      m.store32(repeats + 8, r2);
       ctx.r3.u64 = ~0ull;
       return;
     }
-    d.Consume(m.u8(s + 2584 + symbol));
+    const uint32_t sym_bits = Flat ? sp[2584 + symbol] : m.u8(s + 2584 + symbol);
+    d.Consume(sym_bits);
     const int32_t match = symbol - 256;
     if (match < 0) {
-      m.store8(window + static_cast<uint32_t>(position), static_cast<uint32_t>(match));
+      if constexpr (Flat) {
+        win_ptr[static_cast<uint32_t>(position)] = static_cast<uint8_t>(match);
+      } else {
+        m.store8(window + static_cast<uint32_t>(position), static_cast<uint32_t>(match));
+      }
       position += 1;
       continue;
     }
     int32_t length_header = match & 7;
     if (length_header == 7) {
-      int32_t length = m.s16(s + 2072 + ((d.bits >> 24) << 1));
-      length = d.Walk(length, 0x00800000, s + 9020);
-      d.Consume(m.u8(s + 3256 + length));
+      int32_t length = Flat ? LoadS16BE(sp + 2072 + ((d.bits >> 24) << 1))
+                            : m.s16(s + 2072 + ((d.bits >> 24) << 1));
+      if (length < 0) [[unlikely]] {
+        length = d.Walk(length, 0x00800000, s + 9020);
+      }
+      const uint32_t len_bits = Flat ? sp[3256 + length] : m.u8(s + 3256 + length);
+      d.Consume(len_bits);
       length_header = length + 7;
     }
     const int32_t slot = Extsb(match >> 3);
     uint32_t offset;
     if (slot <= 2) {
-      const uint32_t r0 = m.u32(repeats);
-      offset = m.u32(repeats + static_cast<uint32_t>(slot) * 4);
-      m.store32(repeats + static_cast<uint32_t>(slot) * 4, r0);
+      if (slot == 0) {
+        offset = r0;
+      } else if (slot == 1) {
+        offset = r1;
+        r1 = r0;
+        r0 = offset;
+      } else {
+        offset = r2;
+        r2 = r0;
+        r0 = offset;
+      }
     } else {
-      const uint32_t slot_base_address = s + static_cast<uint32_t>(slot + 3014) * 4;
-      const uint32_t extra = m.u8(s + 12004 + static_cast<uint32_t>(slot));
+      const uint32_t slot_base_off = static_cast<uint32_t>(slot + 3014) * 4;
+      const uint32_t extra = Flat ? sp[12004 + static_cast<uint32_t>(slot)]
+                                  : m.u8(s + 12004 + static_cast<uint32_t>(slot));
       if (extra >= 3) {
         uint32_t verbatim = 0;
         if (extra != 3) {
@@ -184,32 +308,71 @@ void Decode(PPCContext& ctx, const Memory<Flat>& m, const uint8_t* select) {
           d.bits = Slw(d.bits, extra - 3);
           if (d.bits_left <= 0) d.Consume(0);
         }
-        const int32_t aligned = static_cast<int8_t>(m.u8(s + 3508 + (d.bits >> 25)));
-        const uint32_t slot_base = m.u32(slot_base_address);
-        d.Consume(m.u8(s + 3636 + static_cast<uint32_t>(aligned)));
+        const int32_t aligned = static_cast<int8_t>(
+            Flat ? sp[3508 + (d.bits >> 25)] : m.u8(s + 3508 + (d.bits >> 25)));
+        const uint32_t slot_base =
+            Flat ? LoadU32BE(sp + slot_base_off) : m.u32(s + slot_base_off);
+        const uint32_t align_bits = Flat ? sp[3636 + static_cast<uint32_t>(aligned)]
+                                         : m.u8(s + 3636 + static_cast<uint32_t>(aligned));
+        d.Consume(align_bits);
         offset = slot_base + (verbatim << 3) + static_cast<uint32_t>(aligned);
       } else if (extra != 0) {
         const uint32_t verbatim = Srw(d.bits, 32 - extra);
         d.Consume(extra);
-        offset = m.u32(slot_base_address) + verbatim;
+        const uint32_t slot_base =
+            Flat ? LoadU32BE(sp + slot_base_off) : m.u32(s + slot_base_off);
+        offset = slot_base + verbatim;
       } else {
-        offset = m.u32(slot_base_address);
+        offset = Flat ? LoadU32BE(sp + slot_base_off) : m.u32(s + slot_base_off);
       }
-      m.store32(repeats + 8, m.u32(repeats + 4));
-      m.store32(repeats + 4, m.u32(repeats));
+      r2 = r1;
+      r1 = r0;
+      r0 = offset;
     }
-    const uint32_t mask = m.u32(s + 8);
-    m.store32(repeats, offset);
     uint32_t length = static_cast<uint32_t>(length_header + 2);
-    uint32_t source = (static_cast<uint32_t>(position) - offset) & mask;
-    const uint32_t distance = static_cast<uint32_t>(position) - source;
-    if (distance < length && distance < 16) {
-      for (; length; --length) {
-        m.store8(window + static_cast<uint32_t>(position), m.u8(window + source));
-        ++source;
-        ++position;
+    const uint32_t pos32 = static_cast<uint32_t>(position);
+    uint32_t source = (pos32 - offset) & mask;
+    const uint32_t distance = pos32 - source;
+    if (distance < length && distance < 16) [[unlikely]] {
+      if constexpr (Flat) {
+        uint8_t* dst = win_ptr + pos32;
+        const uint8_t* src = win_ptr + source;
+        for (uint32_t i = 0; i < length; ++i) dst[i] = src[i];
+        position += length;
+      } else {
+        for (; length; --length) {
+          m.store8(window + static_cast<uint32_t>(position), m.u8(window + source));
+          ++source;
+          ++position;
+        }
       }
       continue;
+    }
+    if constexpr (Flat) {
+      if (prefix_copy) [[likely]] {
+        uint8_t* dst = win_ptr + pos32;
+        const uint8_t* src = win_ptr + source;
+        if (length > 16) {
+          if (distance >= length && (source - pos32) >= length) [[likely]] {
+            std::memcpy(dst, src, length);
+            position += length;
+            continue;
+          }
+          const uint32_t chunks = ((length - 17) >> 4) + 1;
+          for (uint32_t i = 0; i < chunks; ++i) {
+            uint8_t chunk[16];
+            std::memcpy(chunk, src, 16);
+            std::memcpy(dst, chunk, 16);
+            src += 16;
+            dst += 16;
+          }
+          position += chunks * 16;
+          length -= chunks * 16;
+        }
+        CopySmall1To16(dst, src, length);
+        position += length;
+        continue;
+      }
     }
     uint8_t chunk[16];
     if (static_cast<int32_t>(length) > 16) {
@@ -235,16 +398,19 @@ void Decode(PPCContext& ctx, const Memory<Flat>& m, const uint8_t* select) {
     m.store16(window + static_cast<uint32_t>(position), destination);
     position += length;
   }
+  m.store32(repeats, r0);
+  m.store32(repeats + 4, r1);
+  m.store32(repeats + 8, r2);
   m.store8(s + 11956, static_cast<uint32_t>(d.bits_left));
   m.store32(s + 11952, d.bits);
-  m.store32(s + 11012, d.input);
-  m.store32(s + 11960, m.u32(s + 8) & static_cast<uint32_t>(position));
+  m.store32(s + 11012, Flat ? static_cast<uint32_t>(d.in_ptr - m.base) : d.input);
+  m.store32(s + 11960, mask & static_cast<uint32_t>(position));
   ctx.r3.u64 = position - end;
 }
 
-// The state object (tables up to the position-slot bases), the window up to
-// the longest overshoot past the request, and the input with its refill.
-constexpr uint32_t kStateSize = 12056 + 64 * 4;
+// The state object (tables up to the 51/52 LZX position-slot bases at +12056..+12263;
+// Xbox 360 XMemDecompress places `window` immediately after the struct at s + 12304).
+constexpr uint32_t kStateSize = 12056 + 52 * 4;
 
 bool NativeDecode(PPCContext& ctx, uint8_t* base) {
   const Memory<false> m{base};
@@ -255,12 +421,16 @@ bool NativeDecode(PPCContext& ctx, uint8_t* base) {
   const uint32_t window_end =
       window + std::max(m.u32(s + 8) + 1 + 16, ctx.r4.u32 + ctx.r5.u32 + 257 + 16);
   const uint32_t input = m.u32(s + 11012);
-  const uint32_t input_end = m.u32(s + 11016) + 2;
+  const uint32_t input_end_raw = m.u32(s + 11016);
+  const uint32_t input_end = input_end_raw + 2;
   const uint32_t offset = rex::memory::detail::PhysicalHostOffset(s);
+  const uint32_t state_end = s + kStateSize;
+  const bool window_disjoint_from_state = (window_end <= s) || (state_end <= window);
   using M = Memory<false>;
-  if (M::SameView(s, s + kStateSize) && M::SameView(s, window) &&
+  if (state_end > s && window_disjoint_from_state &&
+      M::SameView(s, state_end) && M::SameView(s, window) &&
       M::SameView(s, window_end) && M::SameView(s, input) && M::SameView(s, input_end) &&
-      window_end > window && input_end > input) {
+      window_end > window && input_end_raw <= 0xFFFFFFFDu && input_end > input) {
     Decode(ctx, Memory<true>{base + offset}, select);
   } else {
     Decode(ctx, m, select);

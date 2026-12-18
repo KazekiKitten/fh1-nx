@@ -106,6 +106,8 @@ class DestinosNativos {
   // report interval's frames over 50 ms (20 FPS), for the profiler window.
   virtual double HuecoGpuMs() const { return 0.0; }
   virtual double CuadrosSobre50() const { return 0.0; }
+  // Current dynamic resolution scale (1.0 = full 1280x720).
+  virtual float EscalaDr() const { return 1.0f; }
   // FH1-nx: logs where the GPU stopped (deko3d, fh1_dk_progreso_gpu). Safe from another thread while the recording
   // thread is blocked (the replay's watchdog); nothing to do for other back ends.
   virtual void InformeDeCuelgue() {}

@@ -43,9 +43,14 @@
 #include <cstring>
 
 #include <simde/x86/fma.h>
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 #include <rex/ppc/context.h>
+#include <rex/ppc/fma_single.h>
 #include <rex/ppc/func.h>
+#include <rex/ppc/intrinsics.h>
 #include <rex/system/xmemory.h>
 
 extern "C" REX_FUNC(__imp__sub_8300C100);
@@ -54,7 +59,13 @@ namespace fh1::reverb {
 
 constexpr uint32_t kTamEstado = 1452;  // the bytes of S the function reads or writes (S+4 .. S+1451)
 
-inline uint8_t* Hp(uint8_t* base, uint32_t a) { return base + a + rex::memory::detail::PhysicalHostOffset(a); }
+inline uint8_t* Hp(uint8_t* base, uint32_t a) {
+#if defined(__SWITCH__)
+  return base + a;
+#else
+  return base + a + rex::memory::detail::PhysicalHostOffset(a);
+#endif
+}
 inline uint32_t L32(uint8_t* base, uint32_t a) {
   uint32_t v;
   std::memcpy(&v, Hp(base, a), 4);
@@ -78,8 +89,77 @@ inline void Ef(uint8_t* base, uint32_t a, float f) {
 inline uint8_t L8(uint8_t* base, uint32_t a) { return *Hp(base, a); }
 inline void E8(uint8_t* base, uint32_t a, uint8_t v) { *Hp(base, a) = v; }
 
-// fmadds where the generated code computes it as a double fma rounded to float.
-inline float FmaD(float a, float b, float c) { return float(std::fma(double(a), double(b), double(c))); }
+// Direct host-pointer BE loads/stores for buffers already proven by Rangos_ not to cross 0xE0000000.
+inline uint32_t L32p(const uint8_t* p, uint32_t idx) {
+  uint32_t v;
+  std::memcpy(&v, p + (size_t(idx) << 2), 4);
+  return __builtin_bswap32(v);
+}
+inline void E32p(uint8_t* p, uint32_t idx, uint32_t v) {
+  v = __builtin_bswap32(v);
+  std::memcpy(p + (size_t(idx) << 2), &v, 4);
+}
+inline float Lfp(const uint8_t* p, uint32_t idx) {
+  const uint32_t v = L32p(p, idx);
+  float f;
+  std::memcpy(&f, &v, 4);
+  return f;
+}
+inline void Efp(uint8_t* p, uint32_t idx, float f) {
+  uint32_t v;
+  std::memcpy(&v, &f, 4);
+  E32p(p, idx, v);
+}
+inline uint32_t L32o(const uint8_t* p, uint32_t byte_off) {
+  uint32_t v;
+  std::memcpy(&v, p + byte_off, 4);
+  return __builtin_bswap32(v);
+}
+inline void E32o(uint8_t* p, uint32_t byte_off, uint32_t v) {
+  v = __builtin_bswap32(v);
+  std::memcpy(p + byte_off, &v, 4);
+}
+inline float Lfo(const uint8_t* p, uint32_t byte_off) {
+  const uint32_t v = L32o(p, byte_off);
+  float f;
+  std::memcpy(&f, &v, 4);
+  return f;
+}
+inline void Efo(uint8_t* p, uint32_t byte_off, float f) {
+  uint32_t v;
+  std::memcpy(&v, &f, 4);
+  E32o(p, byte_off, v);
+}
+
+// Load 4 big-endian floats in PPC VMX lane order ([lane3=w0, lane2=w1, lane1=w2, lane0=w3]) for vmsum4fp128.
+inline simde__m128 LoadVBe(const uint8_t* p) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const uint8x16_t raw = vld1q_u8(p);
+  const uint8x16_t rev64 = vrev64q_u8(raw);
+  return simde__m128_from_neon_f32(vreinterpretq_f32_u8(vextq_u8(rev64, rev64, 8)));
+#else
+  return simde_mm_set_ps(Lfp(p, 0), Lfp(p, 1), Lfp(p, 2), Lfp(p, 3));
+#endif
+}
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+// Load/store 4 big-endian floats preserving natural lane order ([lane0=w0 .. lane3=w3]).
+inline float32x4_t LoadF32x4Be(const uint8_t* p) {
+  return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(p)));
+}
+inline void StoreF32x4Be(uint8_t* p, float32x4_t v) {
+  vst1q_u8(p, vrev32q_u8(vreinterpretq_u8_f32(v)));
+}
+#endif
+
+// fmadds matching REX_FMADDS / REX_FMADDS_KNOWN in the generated code.
+inline float FmaD(float a, float b, float c) {
+#if defined(REX_FMADDS_DOUBLE_ROUNDING)
+  return float(std::fma(double(a), double(b), double(c)));
+#else
+  return std::fmaf(a, b, c);
+#endif
+}
 // A latched value's ramp at frame n of N: (old * (N - n) + n * new) / N, as the copy rounds it.
 inline float Rampa(float viejo, float nuevo, float n, float resto, float inv) {
   const float t = n * nuevo;
@@ -164,13 +244,47 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
   const uint32_t mascara_canales = ctx.r10.u32 & 0xFFFF;
   const double seco = ctx.f2.f64;
   const float inv = 1.0f / float(marcos);
+  uint8_t* const sp = Hp(base, s);
+  uint8_t* const in_p = (canales > 0 && marcos > 0) ? Hp(base, in) : nullptr;
+  uint8_t* const out_p = (canales > 0 && marcos > 0) ? Hp(base, out) : nullptr;
 
   // 1. The input's offset.
   if (canales == 6 || canales == 8) {
+    const uint32_t grupos = marcos >> 2;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if (canales == 6) {
+      const float32x4_t k0 = LoadF32x4Be(Hp(base, 0x8227EBC0u));
+      const float32x4_t k1 = LoadF32x4Be(Hp(base, 0x8227EBD0u));
+      const float32x4_t k2 = LoadF32x4Be(Hp(base, 0x8227EBB0u));
+      for (uint32_t g = 0; g < grupos; ++g) {
+        uint8_t* const gp = in_p + size_t(g) * 96u;
+        StoreF32x4Be(gp + 0u, vaddq_f32(LoadF32x4Be(gp + 0u), k0));
+        StoreF32x4Be(gp + 16u, vaddq_f32(LoadF32x4Be(gp + 16u), k1));
+        StoreF32x4Be(gp + 32u, vaddq_f32(LoadF32x4Be(gp + 32u), k2));
+        StoreF32x4Be(gp + 48u, vaddq_f32(LoadF32x4Be(gp + 48u), k0));
+        StoreF32x4Be(gp + 64u, vaddq_f32(LoadF32x4Be(gp + 64u), k1));
+        StoreF32x4Be(gp + 80u, vaddq_f32(LoadF32x4Be(gp + 80u), k2));
+      }
+    } else {
+      const float32x4_t k0 = LoadF32x4Be(Hp(base, 0x8227EBC0u));
+      const float32x4_t k1 = LoadF32x4Be(Hp(base, 0x8227EBB0u));
+      for (uint32_t g = 0; g < grupos; ++g) {
+        uint8_t* const gp = in_p + size_t(g) * 128u;
+        StoreF32x4Be(gp + 0u, vaddq_f32(LoadF32x4Be(gp + 0u), k0));
+        StoreF32x4Be(gp + 16u, vaddq_f32(LoadF32x4Be(gp + 16u), k0));
+        StoreF32x4Be(gp + 32u, vaddq_f32(LoadF32x4Be(gp + 32u), k1));
+        StoreF32x4Be(gp + 48u, vaddq_f32(LoadF32x4Be(gp + 48u), k1));
+        StoreF32x4Be(gp + 64u, vaddq_f32(LoadF32x4Be(gp + 64u), k0));
+        StoreF32x4Be(gp + 80u, vaddq_f32(LoadF32x4Be(gp + 80u), k0));
+        StoreF32x4Be(gp + 96u, vaddq_f32(LoadF32x4Be(gp + 96u), k1));
+        StoreF32x4Be(gp + 112u, vaddq_f32(LoadF32x4Be(gp + 112u), k1));
+      }
+    }
+#else
     float k[12];
     const uint32_t orden6[3] = {0x8227EBC0, 0x8227EBD0, 0x8227EBB0};
     const uint32_t orden8[2] = {0x8227EBC0, 0x8227EBB0};
-    const uint32_t grupos = marcos >> 2, palabras = canales == 6 ? 24 : 32;
+    const uint32_t palabras = canales == 6 ? 24 : 32;
     if (canales == 6) {
       for (int v = 0; v < 3; ++v)
         for (int w = 0; w < 4; ++w) k[v * 4 + w] = Lf(base, orden6[v] + 4 * w);
@@ -179,112 +293,187 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
         for (int w = 0; w < 4; ++w) k[v * 4 + w] = Lf(base, orden8[v] + 4 * w);
     }
     for (uint32_t g = 0; g < grupos; ++g) {
-      const uint32_t a = in + g * palabras * 4;
+      const uint32_t base_idx = g * palabras;
       for (uint32_t w = 0; w < palabras; ++w) {
         const float c = canales == 6 ? k[w % 12] : k[((w >> 3) & 1) * 4 + (w & 3)];
-        Ef(base, a + 4 * w, Lf(base, a + 4 * w) + c);
+        Efp(in_p, base_idx + w, Lfp(in_p, base_idx + w) + c);
       }
     }
+#endif
   } else if (canales > 0) {
     const float k = 1.0000000036274937e-15f;  // the float at 0x8227EBA8 (0x26901D7D), folded as the copy does
-    const uint32_t paso = uint32_t(canales) * 8;
+    const uint32_t paso_idx = uint32_t(canales) * 2;
     for (int32_t c = 0; c < canales; ++c) {
       if (marcos != 0) {
-        uint32_t a = in + 4 * c;
-        for (uint32_t i = 0, n = ((marcos - 1) >> 1) + 1; i < n; ++i, a += paso) Ef(base, a, Lf(base, a) + k);
+        uint32_t idx = uint32_t(c);
+        for (uint32_t i = 0, n = ((marcos - 1) >> 1) + 1; i < n; ++i, idx += paso_idx)
+          Efp(in_p, idx, Lfp(in_p, idx) + k);
       }
       if (marcos > 1) {
-        uint32_t a = in + 4 * c + uint32_t(canales) * 4;
-        for (uint32_t i = 0, n = ((marcos - 2) >> 1) + 1; i < n; ++i, a += paso) Ef(base, a, Lf(base, a) - k);
+        uint32_t idx = uint32_t(c) + uint32_t(canales);
+        for (uint32_t i = 0, n = ((marcos - 2) >> 1) + 1; i < n; ++i, idx += paso_idx)
+          Efp(in_p, idx, Lfp(in_p, idx) - k);
       }
     }
   }
 
-  // 2. The mono downmix, called as the copy calls it (frame of 512 bytes).
+  // 2. The mono downmix (bit-exact inline of sub_8300C100, fallback only if mono overlaps in).
   {
-    const PPCRegister r1 = ctx.r1, r3 = ctx.r3, r4 = ctx.r4, r6 = ctx.r6, r7 = ctx.r7;
-    const uint64_t lr = ctx.lr;
-    const uint32_t marco = r1.u32 - 512;
-    E32(base, marco, r1.u32);
-    ctx.r1.u32 = marco;
-    ctx.r3 = r3;
-    ctx.r4 = r7;
-    ctx.r5 = r6;
-    ctx.r6 = r4;
-    ctx.lr = 0x8300D7F0;
-    __imp__sub_8300C100(ctx, base);
-    ctx.r1 = r1;
-    ctx.lr = lr;
-    ctx.r12.u64 = lr;
+    const uint32_t mono_addr = L32o(sp, 4);
+    uint8_t* const mono_w = Hp(base, mono_addr);
+    const uint64_t muestras = canales > 0 ? uint64_t(marcos) * uint64_t(canales) * 4ull : 0ull;
+    const bool mono_overlap = (canales != 1) && (muestras != 0) && (marcos != 0) &&
+                              (uint64_t(mono_addr) < uint64_t(in) + muestras) &&
+                              (uint64_t(in) < uint64_t(mono_addr) + uint64_t(marcos) * 4ull);
+    if (mono_overlap) [[unlikely]] {
+      const PPCRegister r1 = ctx.r1, r3 = ctx.r3, r4 = ctx.r4, r6 = ctx.r6, r7 = ctx.r7;
+      const uint64_t lr = ctx.lr;
+      const uint32_t marco = r1.u32 - 512;
+      E32(base, marco, r1.u32);
+      ctx.r1.u32 = marco;
+      ctx.r3 = r3;
+      ctx.r4 = r7;
+      ctx.r5 = r6;
+      ctx.r6 = r4;
+      ctx.lr = 0x8300D7F0;
+      __imp__sub_8300C100(ctx, base);
+      ctx.r1 = r1;
+      ctx.lr = lr;
+      ctx.r12.u64 = lr;
+    } else if (canales == 1) {
+      if (marcos != 0) std::memmove(mono_w, in_p, size_t(marcos) * 4u);
+    } else if (canales == 6) {
+      const simde__m128 v63 = simde_mm_set1_ps(1.0f);
+      const simde__m128 v62 = simde_mm_set_ps(1.0f, 1.0f, 0.0f, 0.0f);
+      const simde__m128 v61 = simde_mm_set_ps(0.0f, 0.0f, 1.0f, 1.0f);
+      const uint32_t grupos = marcos >> 2;
+      for (uint32_t g = 0; g < grupos; ++g) {
+        const uint8_t* const gp = in_p + size_t(g) * 96u;
+        const simde__m128 v0 = LoadVBe(gp + 0u);
+        const simde__m128 v1 = LoadVBe(gp + 16u);
+        const simde__m128 v2 = LoadVBe(gp + 32u);
+        const simde__m128 v3 = LoadVBe(gp + 48u);
+        const simde__m128 v4 = LoadVBe(gp + 64u);
+        const simde__m128 v5 = LoadVBe(gp + 80u);
+        const float f0 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v0, v63)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v1, v62));
+        const float f1 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v1, v61)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v2, v63));
+        const float f2 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v3, v63)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v4, v62));
+        const float f3 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v4, v61)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v5, v63));
+        Efp(mono_w, g * 4u + 0u, f0);
+        Efp(mono_w, g * 4u + 1u, f1);
+        Efp(mono_w, g * 4u + 2u, f2);
+        Efp(mono_w, g * 4u + 3u, f3);
+      }
+    } else if (canales == 8) {
+      const simde__m128 v63 = simde_mm_set1_ps(1.0f);
+      const uint32_t grupos = marcos >> 2;
+      for (uint32_t g = 0; g < grupos; ++g) {
+        const uint8_t* const gp = in_p + size_t(g) * 128u;
+        const simde__m128 v0 = LoadVBe(gp + 0u);
+        const simde__m128 v1 = LoadVBe(gp + 16u);
+        const simde__m128 v2 = LoadVBe(gp + 32u);
+        const simde__m128 v3 = LoadVBe(gp + 48u);
+        const simde__m128 v4 = LoadVBe(gp + 64u);
+        const simde__m128 v5 = LoadVBe(gp + 80u);
+        const simde__m128 v6 = LoadVBe(gp + 96u);
+        const simde__m128 v7 = LoadVBe(gp + 112u);
+        const float f0 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v0, v63)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v1, v63));
+        const float f1 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v2, v63)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v3, v63));
+        const float f2 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v4, v63)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v5, v63));
+        const float f3 = simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v6, v63)) +
+                         simde_mm_cvtss_f32(rex::ppc::simde_mm_vmsum4fp128(v7, v63));
+        Efp(mono_w, g * 4u + 0u, f0);
+        Efp(mono_w, g * 4u + 1u, f1);
+        Efp(mono_w, g * 4u + 2u, f2);
+        Efp(mono_w, g * 4u + 3u, f3);
+      }
+    } else if (marcos != 0) {
+      for (uint32_t i = 0; i < marcos; ++i) {
+        float acc = 0.0f;
+        if (canales > 0) {
+          const uint32_t base_idx = i * uint32_t(canales);
+          for (int32_t c = 0; c < canales; ++c) {
+            acc = acc + Lfp(in_p, base_idx + uint32_t(c));
+          }
+        }
+        Efp(mono_w, i, acc);
+      }
+    }
   }
 
   // 3. The block's latches.
   {
-    const uint32_t w = L32(base, s + 1220), m = L32(base, s + 1216);
+    const uint32_t w = L32o(sp, 1220), m = L32o(sp, 1216);
     for (uint32_t i = 0; i < 9; ++i) {
-      const uint32_t d = L32(base, s + 1128 + 4 * i), p = L32(base, s + 1164 + 4 * i);
-      E32(base, s + 1224 + 4 * i, (d + w - 1) & m);
+      const uint32_t d = L32o(sp, 1128 + 4 * i), p = L32o(sp, 1164 + 4 * i);
+      E32o(sp, 1224 + 4 * i, (d + w - 1) & m);
       if (d == p) {
-        E8(base, s + 1200 + i, 0);
+        sp[1200 + i] = 0;
       } else {
-        E8(base, s + 1200 + i, 1);
-        E32(base, s + 1164 + 4 * i, d);
-        E32(base, s + 1260 + 4 * i, (p + w - 1) & m);
+        sp[1200 + i] = 1;
+        E32o(sp, 1164 + 4 * i, d);
+        E32o(sp, 1260 + 4 * i, (p + w - 1) & m);
       }
     }
   }
   for (uint32_t i = 0; i < 8; ++i) {
     const uint32_t o = 4 * i;
-    const uint32_t wp = L32(base, s + 956 + o), d = L32(base, s + 788 + o), d2 = L32(base, s + 852 + o);
-    const uint32_t m = L32(base, s + 924 + o), p = L32(base, s + 820 + o);
-    E32(base, s + 988 + o, (wp + d - 1) & m);
-    E32(base, s + 1052 + o, (wp + d2 - 1) & m);
+    const uint32_t wp = L32o(sp, 956 + o), d = L32o(sp, 788 + o), d2 = L32o(sp, 852 + o);
+    const uint32_t m = L32o(sp, 924 + o), p = L32o(sp, 820 + o);
+    E32o(sp, 988 + o, (wp + d - 1) & m);
+    E32o(sp, 1052 + o, (wp + d2 - 1) & m);
     if (d == p) {
-      E8(base, s + 916 + i, 0);
+      sp[916 + i] = 0;
     } else {
-      E8(base, s + 916 + i, 1);
-      E32(base, s + 1020 + o, (wp + p - 1) & m);
-      E32(base, s + 820 + o, d);
+      sp[916 + i] = 1;
+      E32o(sp, 1020 + o, (wp + p - 1) & m);
+      E32o(sp, 820 + o, d);
     }
-    const uint32_t g_bits = L32(base, s + 508 + o);
-    const float g = Lf(base, s + 508 + o), g_prev = Lf(base, s + 572 + o);
-    E32(base, s + 540 + o, g_bits);
+    const uint32_t g_bits = L32o(sp, 508 + o);
+    const float g = Lfo(sp, 508 + o), g_prev = Lfo(sp, 572 + o);
+    E32o(sp, 540 + o, g_bits);
     uint32_t viejo = g_bits;
     if (!(g == g_prev)) {
-      if (L8(base, s + 916 + i) == 0) {
-        E8(base, s + 916 + i, 1);
-        E32(base, s + 1020 + o,
-            (L32(base, s + 956 + o) + L32(base, s + 820 + o) - 1) & L32(base, s + 924 + o));
+      if (sp[916 + i] == 0) {
+        sp[916 + i] = 1;
+        E32o(sp, 1020 + o, (L32o(sp, 956 + o) + L32o(sp, 820 + o) - 1) & L32o(sp, 924 + o));
       }
-      viejo = L32(base, s + 572 + o);
-      E32(base, s + 572 + o, L32(base, s + 540 + o));
+      viejo = L32o(sp, 572 + o);
+      E32o(sp, 572 + o, L32o(sp, 540 + o));
     }
-    E32(base, s + 604 + o, viejo);
-    const uint32_t a_bits = L32(base, s + 76 + o);
-    const float a = Lf(base, s + 76 + o), a_prev = Lf(base, s + 212 + o);
-    E32(base, s + 116 + o, a_bits);
-    Ef(base, s + 148 + o, 1.0f - a);
+    E32o(sp, 604 + o, viejo);
+    const uint32_t a_bits = L32o(sp, 76 + o);
+    const float a = Lfo(sp, 76 + o), a_prev = Lfo(sp, 212 + o);
+    E32o(sp, 116 + o, a_bits);
+    Efo(sp, 148 + o, 1.0f - a);
     if (a == a_prev) {
-      E8(base, s + 108 + i, 0);
+      sp[108 + i] = 0;
     } else {
-      E8(base, s + 108 + i, 1);
-      E32(base, s + 180 + o, L32(base, s + 212 + o));
-      E32(base, s + 212 + o, L32(base, s + 116 + o));
+      sp[108 + i] = 1;
+      E32o(sp, 180 + o, L32o(sp, 212 + o));
+      E32o(sp, 212 + o, L32o(sp, 116 + o));
     }
   }
   // value at a -> b; previous at c; on a change the old one goes to d, flag f = 1 and c = the value.
   auto parametro = [&](uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f) {
-    const uint32_t v = L32(base, s + a), p = L32(base, s + c);
+    const uint32_t v = L32o(sp, a), p = L32o(sp, c);
     float fv, fp;
     std::memcpy(&fv, &v, 4);
     std::memcpy(&fp, &p, 4);
-    E32(base, s + b, v);
+    E32o(sp, b, v);
     if (fv == fp) {
-      E8(base, s + f, 0);
+      sp[f] = 0;
     } else {
-      E32(base, s + d, p);
-      E8(base, s + f, 1);
-      E32(base, s + c, v);
+      E32o(sp, d, p);
+      sp[f] = 1;
+      E32o(sp, c, v);
     }
   };
   parametro(660, 668, 676, 672, 664);
@@ -295,218 +484,425 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
 
   if (marcos == 0) return;
 
-  // 4. The frames, on locals.
-  const uint32_t mono = L32(base, s + 4);
-  const bool fa = L8(base, s + 20) != 0, fb = L8(base, s + 640) != 0, fc = L8(base, s + 700) != 0;
-  const bool fd = L8(base, s + 680) != 0, fe = L8(base, s + 664) != 0;
-  const float a_n = Lf(base, s + 24), a_v = Lf(base, s + 28), b_n = Lf(base, s + 644), b_v = Lf(base, s + 648);
-  const float c_n = Lf(base, s + 704), c_v = Lf(base, s + 708), d_n = Lf(base, s + 684), d_v = Lf(base, s + 688);
-  const float e_n = Lf(base, s + 668), e_v = Lf(base, s + 672);
-  float lp1 = Lf(base, s + 36), lp2 = Lf(base, s + 40);
-  const bool biquad = !(Lf(base, s + 64) == 0.0f);
-  const float q44 = Lf(base, s + 44), q48 = Lf(base, s + 48), q52 = Lf(base, s + 52), q56 = Lf(base, s + 56);
-  const float q60 = Lf(base, s + 60);
-  float q68 = Lf(base, s + 68), q72 = Lf(base, s + 72);
-  const uint32_t m = L32(base, s + 1216), pre = L32(base, s + 1084);
-  uint32_t w = L32(base, s + 1220), r0 = L32(base, s + 1224), r0v = L32(base, s + 1260);
-  const bool f1200 = L8(base, s + 1200) != 0;
-  const uint32_t ma = L32(base, s + 1428), ba = L32(base, s + 1396), mb = L32(base, s + 1432), bb = L32(base, s + 1400);
-  uint32_t a1444 = L32(base, s + 1444), a1436 = L32(base, s + 1436);
-  uint32_t a1448 = L32(base, s + 1448), a1440 = L32(base, s + 1440);
-  const float g716 = Lf(base, s + 716);
-  const uint32_t mt = L32(base, s + 1360), bt = L32(base, s + 1296);
+  // 4. The frames, on locals and direct host buffer pointers.
+  const uint8_t* const mono_p = Hp(base, L32o(sp, 4));
+  const bool fa = sp[20] != 0, fb = sp[640] != 0, fc = sp[700] != 0;
+  const bool fd = sp[680] != 0, fe = sp[664] != 0;
+  const float a_n = Lfo(sp, 24), a_v = Lfo(sp, 28), b_n = Lfo(sp, 644), b_v = Lfo(sp, 648);
+  const float c_n = Lfo(sp, 704), c_v = Lfo(sp, 708), d_n = Lfo(sp, 684), d_v = Lfo(sp, 688);
+  const float e_n = Lfo(sp, 668), e_v = Lfo(sp, 672);
+  float lp1 = Lfo(sp, 36), lp2 = Lfo(sp, 40);
+  const bool biquad = !(Lfo(sp, 64) == 0.0f);
+  const float q44 = Lfo(sp, 44), q48 = Lfo(sp, 48), q52 = Lfo(sp, 52), q56 = Lfo(sp, 56);
+  const float q60 = Lfo(sp, 60);
+  float q68 = Lfo(sp, 68), q72 = Lfo(sp, 72);
+  const uint32_t m = L32o(sp, 1216);
+  uint8_t* const pre_p = Hp(base, L32o(sp, 1084));
+  uint32_t w = L32o(sp, 1220), r0 = L32o(sp, 1224), r0v = L32o(sp, 1260);
+  const bool f1200 = sp[1200] != 0;
+  const uint32_t ma = L32o(sp, 1428), mb = L32o(sp, 1432);
+  uint8_t* const ba_p = Hp(base, L32o(sp, 1396));
+  uint8_t* const bb_p = Hp(base, L32o(sp, 1400));
+  uint32_t a1444 = L32o(sp, 1444), a1436 = L32o(sp, 1436);
+  uint32_t a1448 = L32o(sp, 1448), a1440 = L32o(sp, 1440);
+  const float g716 = Lfo(sp, 716);
+  const uint32_t mt = L32o(sp, 1360);
+  uint8_t* const bt_p = Hp(base, L32o(sp, 1296));
   uint32_t pt[8];
-  for (int k = 0; k < 8; ++k) pt[k] = L32(base, s + 1364 + 4 * k);
-  const int32_t lineas = int32_t(L32(base, s + 720));
-  uint32_t rl[8], rlv[8], rp[8], rpv[8], wp[8], cp[8], mk[8], bl[8];
+  for (int k = 0; k < 8; ++k) pt[k] = L32o(sp, 1364 + 4 * k);
+  const int32_t lineas = int32_t(L32o(sp, 720));
+  uint32_t rl[8], rlv[8], rp[8], rpv[8], wp[8], cp[8], mk[8];
+  uint8_t* bl_p[8];
   bool frl[8], f916[8], f108[8];
   float g540[8], g604[8], a116[8], a180[8], b148[8];
+  bool sin_rampas = !fa && !fb && !fc && !fd && !fe && !f1200 && (lineas == 8);
   for (uint32_t j = 0; j < 8; ++j) {
     const uint32_t o = 4 * j;
-    rl[j] = L32(base, s + 1228 + o);
-    rlv[j] = L32(base, s + 1264 + o);
-    frl[j] = L8(base, s + 1201 + j) != 0;
-    rp[j] = L32(base, s + 988 + o);
-    rpv[j] = L32(base, s + 1020 + o);
-    wp[j] = L32(base, s + 956 + o);
-    cp[j] = L32(base, s + 1052 + o);
-    mk[j] = L32(base, s + 924 + o);
-    bl[j] = L32(base, s + 724 + o);
-    f916[j] = L8(base, s + 916 + j) != 0;
-    f108[j] = L8(base, s + 108 + j) != 0;
-    g540[j] = Lf(base, s + 540 + o);
-    g604[j] = Lf(base, s + 604 + o);
-    a116[j] = Lf(base, s + 116 + o);
-    a180[j] = Lf(base, s + 180 + o);
-    b148[j] = Lf(base, s + 148 + o);
+    rl[j] = L32o(sp, 1228 + o);
+    rlv[j] = L32o(sp, 1264 + o);
+    frl[j] = sp[1201 + j] != 0;
+    rp[j] = L32o(sp, 988 + o);
+    rpv[j] = L32o(sp, 1020 + o);
+    wp[j] = L32o(sp, 956 + o);
+    cp[j] = L32o(sp, 1052 + o);
+    mk[j] = L32o(sp, 924 + o);
+    bl_p[j] = Hp(base, L32o(sp, 724 + o));
+    f916[j] = sp[916 + j] != 0;
+    f108[j] = sp[108 + j] != 0;
+    g540[j] = Lfo(sp, 540 + o);
+    g604[j] = Lfo(sp, 604 + o);
+    a116[j] = Lfo(sp, 116 + o);
+    a180[j] = Lfo(sp, 180 + o);
+    b148[j] = Lfo(sp, 148 + o);
+    if (frl[j] || f916[j] || f108[j]) sin_rampas = false;
   }
-  const uint32_t p500 = L32(base, s + 500), p504 = L32(base, s + 504);
+  uint8_t* const p500_p = Hp(base, L32o(sp, 500));
+  uint8_t* const p504_p = Hp(base, L32o(sp, 504));
   float st[8];
-  for (int k = 0; k < 8; ++k) st[k] = Lf(base, p500 + 4 * k);
-  float o504[24];
+  for (int k = 0; k < 8; ++k) st[k] = Lfp(p500_p, uint32_t(k));
   const uint32_t lado = canales > 0 ? uint32_t(canales) : 0;
   const int32_t por_canal = canales > 0 ? 8 / canales : 0;
-  const uint32_t de_out_a_in = in - out;
 
-  for (uint32_t n = 0; n < marcos; ++n) {
-    const float fn = float(n), fr = float(marcos - n);
-    const float x = Lf(base, mono + 4 * n);
-    const float a = fa ? Rampa(a_v, a_n, fn, fr, inv) : a_n;
-    const float b = fb ? Rampa(b_v, b_n, fn, fr, inv) : b_n;
-    const float c = fc ? Rampa(c_v, c_n, fn, fr, inv) : c_n;
-    const float oma = 1.0f - a;
-    const float ax = a * x;
-    lp1 = std::fma(lp1, oma, ax);
-    const float t = lp1 * a;
-    lp2 = std::fma(lp2, oma, t);
-    float y = lp2;
-    if (biquad) {
-      const float v = std::fma(q44, lp2, q68);
-      const float m3 = q56 * v, m2 = q60 * v;
-      const float f1 = std::fma(q48, lp2, m3);
-      const float n72 = std::fma(q52, lp2, m2);
-      q68 = f1 + q72;
-      q72 = n72;
-      y = v;
-    }
-    w = (w - 1) & m;
-    Ef(base, pre + 4 * w, y);
-    r0 = (r0 - 1) & m;
-    const float d = fd ? Rampa(d_v, d_n, fn, fr, inv) : d_n;
-    float e0 = Lf(base, pre + 4 * r0) * d;
-    if (f1200) {
-      r0v = (r0v - 1) & m;
-      const float viejo = Lf(base, pre + 4 * r0v) * d;
-      e0 = Rampa(viejo, e0, fn, fr, inv);
-    }
-    a1444 = (a1444 - 1) & ma;
-    a1436 = (a1436 - 1) & ma;
-    const float v9 = float(-std::fma(double(g716), double(e0), -double(Lf(base, ba + 4 * a1444))));
-    Ef(base, ba + 4 * a1436, FmaD(g716, v9, e0));
-    a1448 = (a1448 - 1) & mb;
-    a1440 = (a1440 - 1) & mb;
-    const float v4 = -std::fma(g716, v9, -Lf(base, bb + 4 * a1448));
-    Ef(base, bb + 4 * a1440, std::fma(g716, v4, v9));
-    float tap[8];
-    tap[0] = v4;
-    pt[0] = (pt[0] - 1) & mt;
-    Ef(base, bt + 4 * pt[0], v4);
-    for (int k = 1; k < 8; ++k) {
-      pt[k] = (pt[k] - 1) & mt;
-      tap[k] = Lf(base, bt + 4 * pt[k]);
-    }
-    for (int32_t j = 0; j < lineas; ++j) {
-      rl[j] = (rl[j] - 1) & m;
-      float v = Lf(base, pre + 4 * rl[j]);
-      if (frl[j]) {
-        rlv[j] = (rlv[j] - 1) & m;
-        v = Rampa(Lf(base, pre + 4 * rlv[j]), v, fn, fr, inv);
+  simde__m128 last_y0 = {}, last_y1 = {}, last_z0 = {}, last_z1 = {}, last_o0 = {}, last_o1 = {};
+
+  auto correr = [&]<bool SinRampas>() {
+    const float a_const = a_n;
+    const float oma_const = 1.0f - a_n;
+    const float b_const = b_n, nb_const = -b_n;
+    const float c_const = c_n, d_const = d_n, e_const = e_n;
+    const simde__m128 v12_const = simde_mm_setr_ps(b_const, nb_const, b_const, nb_const);
+    const simde__m128 v11_const = simde_mm_setr_ps(b_const, b_const, nb_const, nb_const);
+    const simde__m128 v9_const = simde_mm_set1_ps(b_const);
+    const simde__m128 v8_const = simde_mm_set1_ps(nb_const);
+
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const float32x4_t e_vec = vdupq_n_f32(e_const);
+    const float32x4_t c_vec = vdupq_n_f32(c_const);
+    const float32x4_t b148_v0 = vld1q_f32(b148 + 0);
+    const float32x4_t b148_v1 = vld1q_f32(b148 + 4);
+    const float32x4_t g540_v0 = vld1q_f32(g540 + 0);
+    const float32x4_t g540_v1 = vld1q_f32(g540 + 4);
+    const float32x4_t a116_v0 = vld1q_f32(a116 + 0);
+    const float32x4_t a116_v1 = vld1q_f32(a116 + 4);
+#if defined(REX_FMADDS_DOUBLE_ROUNDING)
+    const float64x2_t g540_d0 = vcvt_f64_f32(vget_low_f32(g540_v0));
+    const float64x2_t g540_d1 = vcvt_high_f64_f32(g540_v0);
+    const float64x2_t g540_d2 = vcvt_f64_f32(vget_low_f32(g540_v1));
+    const float64x2_t g540_d3 = vcvt_high_f64_f32(g540_v1);
+    const float64x2_t a116_d0 = vcvt_f64_f32(vget_low_f32(a116_v0));
+    const float64x2_t a116_d1 = vcvt_high_f64_f32(a116_v0);
+    const float64x2_t a116_d2 = vcvt_f64_f32(vget_low_f32(a116_v1));
+    const float64x2_t a116_d3 = vcvt_high_f64_f32(a116_v1);
+#endif
+    const float32x4_t nv12_const = simde__m128_to_neon_f32(v12_const);
+    const float32x4_t nv11_const = simde__m128_to_neon_f32(v11_const);
+    const float32x4_t nv9_const = vdupq_n_f32(b_const);
+    const float32x4_t nv8_const = vdupq_n_f32(nb_const);
+    const uint32x4_t u_one = vdupq_n_u32(1u);
+    const uint32x4_t m_vec = vdupq_n_u32(m);
+    const uint32x4_t mk_v0 = vld1q_u32(mk + 0);
+    const uint32x4_t mk_v1 = vld1q_u32(mk + 4);
+    uint32x4_t rl_v0 = vld1q_u32(rl + 0), rl_v1 = vld1q_u32(rl + 4);
+    uint32x4_t rp_v0 = vld1q_u32(rp + 0), rp_v1 = vld1q_u32(rp + 4);
+    uint32x4_t wp_v0 = vld1q_u32(wp + 0), wp_v1 = vld1q_u32(wp + 4);
+    float32x4_t st_v0 = vld1q_f32(st + 0), st_v1 = vld1q_f32(st + 4);
+    float32x4_t ny0_last = vdupq_n_f32(0.0f), ny1_last = vdupq_n_f32(0.0f);
+    float32x4_t nz0_last = vdupq_n_f32(0.0f), nz1_last = vdupq_n_f32(0.0f);
+    float32x4_t no0_last = vdupq_n_f32(0.0f), no1_last = vdupq_n_f32(0.0f);
+#endif
+
+    for (uint32_t n = 0; n < marcos; ++n) {
+      float fn = 0.0f, fr = 0.0f;
+      if constexpr (!SinRampas) {
+        fn = float(n);
+        fr = float(marcos - n);
       }
-      const float e = fe ? Rampa(e_v, e_n, fn, fr, inv) : e_n;
-      rp[j] = (rp[j] - 1) & mk[j];
-      float acc = e * v;
-      if (f916[j]) {
-        rpv[j] = (rpv[j] - 1) & mk[j];
-        const float m1 = Lf(base, bl[j] + 4 * rp[j]) * g540[j];
-        const float m7 = Lf(base, bl[j] + 4 * rpv[j]) * g604[j];
-        const float m9 = m1 * fn;
-        acc = FmaD(std::fma(m7, fr, m9), inv, acc);
-      } else {
-        acc = FmaD(Lf(base, bl[j] + 4 * rp[j]), g540[j], acc);
+      const float x = Lfp(mono_p, n);
+      const float a = SinRampas ? a_const : (fa ? Rampa(a_v, a_n, fn, fr, inv) : a_n);
+      const float c = SinRampas ? c_const : (fc ? Rampa(c_v, c_n, fn, fr, inv) : c_n);
+      const float oma = SinRampas ? oma_const : (1.0f - a);
+      const float ax = a * x;
+      lp1 = std::fma(lp1, oma, ax);
+      const float t = lp1 * a;
+      lp2 = std::fma(lp2, oma, t);
+      float y = lp2;
+      if (biquad) {
+        const float v = std::fma(q44, lp2, q68);
+        const float m3 = q56 * v, m2 = q60 * v;
+        const float f1 = std::fma(q48, lp2, m3);
+        const float n72 = std::fma(q52, lp2, m2);
+        q68 = f1 + q72;
+        q72 = n72;
+        y = v;
       }
-      acc = c * acc;
-      if (f108[j]) {
-        const float k = Rampa(a180[j], a116[j], fn, fr, inv);
-        const float kx = k * acc;
-        st[j] = std::fma(1.0f - k, st[j], kx);
-      } else {
-        st[j] = FmaD(a116[j], acc, b148[j] * st[j]);
+      w = (w - 1) & m;
+      Efp(pre_p, w, y);
+      r0 = (r0 - 1) & m;
+      const float d = SinRampas ? d_const : (fd ? Rampa(d_v, d_n, fn, fr, inv) : d_n);
+      float e0 = Lfp(pre_p, r0) * d;
+      if constexpr (!SinRampas) {
+        if (f1200) {
+          r0v = (r0v - 1) & m;
+          const float viejo = Lfp(pre_p, r0v) * d;
+          e0 = Rampa(viejo, e0, fn, fr, inv);
+        }
       }
-      wp[j] = (wp[j] - 1) & mk[j];
-    }
-    // The rotation pair (vmaddfp: v12 = {b,-b,b,-b}, v11 = {b,b,-b,-b}, v9 = {b} x4, v8 = {-b} x4).
-    {
-      const float nb = -b;
-      const simde__m128 v12 = simde_mm_setr_ps(b, nb, b, nb), v11 = simde_mm_setr_ps(b, b, nb, nb);
-      const simde__m128 v9 = simde_mm_set1_ps(b), v8 = simde_mm_set1_ps(nb);
-      const simde__m128 x0 = simde_mm_loadu_ps(st), x1 = simde_mm_loadu_ps(st + 4);
-      const simde__m128 y0 = simde_mm_fmadd_ps(v12, simde_mm_shuffle_ps(x0, x0, SIMDE_MM_SHUFFLE(2, 3, 0, 1)), x0);
-      const simde__m128 z0 = simde_mm_fmadd_ps(v11, simde_mm_shuffle_ps(y0, y0, SIMDE_MM_SHUFFLE(1, 0, 3, 2)), y0);
-      const simde__m128 y1 = simde_mm_fmadd_ps(v12, simde_mm_shuffle_ps(x1, x1, SIMDE_MM_SHUFFLE(2, 3, 0, 1)), x1);
-      const simde__m128 z1 = simde_mm_fmadd_ps(v11, simde_mm_shuffle_ps(y1, y1, SIMDE_MM_SHUFFLE(1, 0, 3, 2)), y1);
-      simde_mm_storeu_ps(o504 + 0, y0);
-      simde_mm_storeu_ps(o504 + 4, y1);
-      simde_mm_storeu_ps(o504 + 8, z0);
-      simde_mm_storeu_ps(o504 + 12, z1);
-      simde_mm_storeu_ps(o504 + 16, simde_mm_fmadd_ps(v9, z1, z0));
-      simde_mm_storeu_ps(o504 + 20, simde_mm_fmadd_ps(v8, z0, z1));
-    }
-    for (int j = 0; j < 7; ++j) Ef(base, bl[j] + 4 * wp[j], o504[17 + j]);
-    Ef(base, bl[7] + 4 * wp[7], o504[16]);
-    // The channels.
-    const uint32_t fila = out + 4 * n * lado;
-    uint32_t bit = 1;
-    for (uint32_t ch = 0; ch < lado; ++ch, bit = (bit << 1) | (bit >> 31)) {
-      const uint32_t destino = fila + 4 * ch, fuente = destino + de_out_a_in;
-      if ((mascara_canales & bit) == 0) {
-        E32(base, destino, L32(base, fuente));
-        continue;
+      a1444 = (a1444 - 1) & ma;
+      a1436 = (a1436 - 1) & ma;
+#if defined(REX_FMADDS_DOUBLE_ROUNDING)
+      const float v9 = float(-std::fma(double(g716), double(e0), -double(Lfp(ba_p, a1444))));
+#else
+      const float v9_raw = std::fmaf(g716, e0, -Lfp(ba_p, a1444));
+      uint32_t v9_u;
+      std::memcpy(&v9_u, &v9_raw, 4);
+      v9_u ^= 0x80000000u;
+      float v9;
+      std::memcpy(&v9, &v9_u, 4);
+#endif
+      Efp(ba_p, a1436, FmaD(g716, v9, e0));
+      a1448 = (a1448 - 1) & mb;
+      a1440 = (a1440 - 1) & mb;
+      const float v4 = -std::fma(g716, v9, -Lfp(bb_p, a1448));
+      Efp(bb_p, a1440, std::fma(g716, v4, v9));
+      float tap[8];
+      tap[0] = v4;
+      pt[0] = (pt[0] - 1) & mt;
+      Efp(bt_p, pt[0], v4);
+      for (int k = 1; k < 8; ++k) {
+        pt[k] = (pt[k] - 1) & mt;
+        tap[k] = Lfp(bt_p, pt[k]);
       }
-      float s0 = 0.0f, s1 = 0.0f, d0 = 0.0f, d1 = 0.0f, tl = 0.0f, dl = 0.0f;
-      int32_t k = 0;
-      uint32_t l = ch;
-      if (por_canal >= 2) {
-        do {
-          const uint32_t l1 = l + lado;
-          s0 = s0 + tap[l];
-          s1 = s1 + tap[l1];
+#if defined(__aarch64__) || defined(_M_ARM64)
+      if constexpr (SinRampas) {
+        rl_v0 = vandq_u32(vsubq_u32(rl_v0, u_one), m_vec);
+        rl_v1 = vandq_u32(vsubq_u32(rl_v1, u_one), m_vec);
+        rp_v0 = vandq_u32(vsubq_u32(rp_v0, u_one), mk_v0);
+        rp_v1 = vandq_u32(vsubq_u32(rp_v1, u_one), mk_v1);
+        wp_v0 = vandq_u32(vsubq_u32(wp_v0, u_one), mk_v0);
+        wp_v1 = vandq_u32(vsubq_u32(wp_v1, u_one), mk_v1);
+
+        const float32x4_t v_lo = {Lfp(pre_p, vgetq_lane_u32(rl_v0, 0)), Lfp(pre_p, vgetq_lane_u32(rl_v0, 1)),
+                                  Lfp(pre_p, vgetq_lane_u32(rl_v0, 2)), Lfp(pre_p, vgetq_lane_u32(rl_v0, 3))};
+        const float32x4_t d_lo = {Lfp(bl_p[0], vgetq_lane_u32(rp_v0, 0)), Lfp(bl_p[1], vgetq_lane_u32(rp_v0, 1)),
+                                  Lfp(bl_p[2], vgetq_lane_u32(rp_v0, 2)), Lfp(bl_p[3], vgetq_lane_u32(rp_v0, 3))};
+        const float32x4_t v_hi = {Lfp(pre_p, vgetq_lane_u32(rl_v1, 0)), Lfp(pre_p, vgetq_lane_u32(rl_v1, 1)),
+                                  Lfp(pre_p, vgetq_lane_u32(rl_v1, 2)), Lfp(pre_p, vgetq_lane_u32(rl_v1, 3))};
+        const float32x4_t d_hi = {Lfp(bl_p[4], vgetq_lane_u32(rp_v1, 0)), Lfp(bl_p[5], vgetq_lane_u32(rp_v1, 1)),
+                                  Lfp(bl_p[6], vgetq_lane_u32(rp_v1, 2)), Lfp(bl_p[7], vgetq_lane_u32(rp_v1, 3))};
+#if defined(REX_FMADDS_DOUBLE_ROUNDING)
+        float32x4_t acc0 = vmulq_f32(e_vec, v_lo);
+        const float64x2_t f0a = vfmaq_f64(vcvt_f64_f32(vget_low_f32(acc0)), vcvt_f64_f32(vget_low_f32(d_lo)), g540_d0);
+        const float64x2_t f0b = vfmaq_f64(vcvt_high_f64_f32(acc0), vcvt_high_f64_f32(d_lo), g540_d1);
+        acc0 = vmulq_f32(c_vec, vcvt_high_f32_f64(vcvt_f32_f64(f0a), f0b));
+        const float32x4_t bs0 = vmulq_f32(b148_v0, st_v0);
+        const float64x2_t s0a = vfmaq_f64(vcvt_f64_f32(vget_low_f32(bs0)), vcvt_f64_f32(vget_low_f32(acc0)), a116_d0);
+        const float64x2_t s0b = vfmaq_f64(vcvt_high_f64_f32(bs0), vcvt_high_f64_f32(acc0), a116_d1);
+        st_v0 = vcvt_high_f32_f64(vcvt_f32_f64(s0a), s0b);
+
+        float32x4_t acc1 = vmulq_f32(e_vec, v_hi);
+        const float64x2_t f1a = vfmaq_f64(vcvt_f64_f32(vget_low_f32(acc1)), vcvt_f64_f32(vget_low_f32(d_hi)), g540_d2);
+        const float64x2_t f1b = vfmaq_f64(vcvt_high_f64_f32(acc1), vcvt_high_f64_f32(d_hi), g540_d3);
+        acc1 = vmulq_f32(c_vec, vcvt_high_f32_f64(vcvt_f32_f64(f1a), f1b));
+        const float32x4_t bs1 = vmulq_f32(b148_v1, st_v1);
+        const float64x2_t s1a = vfmaq_f64(vcvt_f64_f32(vget_low_f32(bs1)), vcvt_f64_f32(vget_low_f32(acc1)), a116_d2);
+        const float64x2_t s1b = vfmaq_f64(vcvt_high_f64_f32(bs1), vcvt_high_f64_f32(acc1), a116_d3);
+        st_v1 = vcvt_high_f32_f64(vcvt_f32_f64(s1a), s1b);
+#else
+        // Single-precision REX_FMADDS (FH1_GEN_FMA_SINGLE=ON): 10 NEON instructions for all 8 lines.
+        const float32x4_t acc0 = vmulq_f32(c_vec, vfmaq_f32(vmulq_f32(e_vec, v_lo), d_lo, g540_v0));
+        st_v0 = vfmaq_f32(vmulq_f32(b148_v0, st_v0), acc0, a116_v0);
+        const float32x4_t acc1 = vmulq_f32(c_vec, vfmaq_f32(vmulq_f32(e_vec, v_hi), d_hi, g540_v1));
+        st_v1 = vfmaq_f32(vmulq_f32(b148_v1, st_v1), acc1, a116_v1);
+#endif
+
+        // Native NEON 4x4 rotation directly on register-resident st_v0/st_v1.
+        const float32x4_t y0 = vfmaq_f32(st_v0, nv12_const, vrev64q_f32(st_v0));
+        const float32x4_t z0 = vfmaq_f32(y0, nv11_const, vextq_f32(y0, y0, 2));
+        const float32x4_t y1 = vfmaq_f32(st_v1, nv12_const, vrev64q_f32(st_v1));
+        const float32x4_t z1 = vfmaq_f32(y1, nv11_const, vextq_f32(y1, y1, 2));
+        const float32x4_t o0 = vfmaq_f32(z0, nv9_const, z1);
+        const float32x4_t o1 = vfmaq_f32(z1, nv8_const, z0);
+        ny0_last = y0;
+        ny1_last = y1;
+        nz0_last = z0;
+        nz1_last = z1;
+        no0_last = o0;
+        no1_last = o1;
+        Efp(bl_p[0], vgetq_lane_u32(wp_v0, 0), vgetq_lane_f32(o0, 1));
+        Efp(bl_p[1], vgetq_lane_u32(wp_v0, 1), vgetq_lane_f32(o0, 2));
+        Efp(bl_p[2], vgetq_lane_u32(wp_v0, 2), vgetq_lane_f32(o0, 3));
+        Efp(bl_p[3], vgetq_lane_u32(wp_v0, 3), vgetq_lane_f32(o1, 0));
+        Efp(bl_p[4], vgetq_lane_u32(wp_v1, 0), vgetq_lane_f32(o1, 1));
+        Efp(bl_p[5], vgetq_lane_u32(wp_v1, 1), vgetq_lane_f32(o1, 2));
+        Efp(bl_p[6], vgetq_lane_u32(wp_v1, 2), vgetq_lane_f32(o1, 3));
+        Efp(bl_p[7], vgetq_lane_u32(wp_v1, 3), vgetq_lane_f32(o0, 0));
+      } else
+#endif
+      {
+        if constexpr (SinRampas) {
+          for (int32_t j = 0; j < 8; ++j) {
+            rl[j] = (rl[j] - 1) & m;
+            const float v = Lfp(pre_p, rl[j]);
+            rp[j] = (rp[j] - 1) & mk[j];
+            float acc = e_const * v;
+            acc = FmaD(Lfp(bl_p[j], rp[j]), g540[j], acc);
+            acc = c_const * acc;
+            st[j] = FmaD(a116[j], acc, b148[j] * st[j]);
+            wp[j] = (wp[j] - 1) & mk[j];
+          }
+        } else {
+          for (int32_t j = 0; j < lineas; ++j) {
+            rl[j] = (rl[j] - 1) & m;
+            float v = Lfp(pre_p, rl[j]);
+            if (frl[j]) {
+              rlv[j] = (rlv[j] - 1) & m;
+              v = Rampa(Lfp(pre_p, rlv[j]), v, fn, fr, inv);
+            }
+            const float e = fe ? Rampa(e_v, e_n, fn, fr, inv) : e_n;
+            rp[j] = (rp[j] - 1) & mk[j];
+            float acc = e * v;
+            if (f916[j]) {
+              rpv[j] = (rpv[j] - 1) & mk[j];
+              const float m1 = Lfp(bl_p[j], rp[j]) * g540[j];
+              const float m7 = Lfp(bl_p[j], rpv[j]) * g604[j];
+              const float m9 = m1 * fn;
+              acc = FmaD(std::fma(m7, fr, m9), inv, acc);
+            } else {
+              acc = FmaD(Lfp(bl_p[j], rp[j]), g540[j], acc);
+            }
+            acc = c * acc;
+            if (f108[j]) {
+              const float k = Rampa(a180[j], a116[j], fn, fr, inv);
+              const float kx = k * acc;
+              st[j] = std::fma(1.0f - k, st[j], kx);
+            } else {
+              st[j] = FmaD(a116[j], acc, b148[j] * st[j]);
+            }
+            wp[j] = (wp[j] - 1) & mk[j];
+          }
+        }
+        // The rotation pair (vmaddfp: v12 = {b,-b,b,-b}, v11 = {b,b,-b,-b}, v9 = {b} x4, v8 = {-b} x4).
+        alignas(16) float out8[8];
+        {
+          simde__m128 v12, v11, v9v, v8v;
+          if constexpr (SinRampas) {
+            v12 = v12_const;
+            v11 = v11_const;
+            v9v = v9_const;
+            v8v = v8_const;
+          } else if (!fb) {
+            v12 = v12_const;
+            v11 = v11_const;
+            v9v = v9_const;
+            v8v = v8_const;
+          } else {
+            const float b = Rampa(b_v, b_n, fn, fr, inv);
+            const float nb = -b;
+            v12 = simde_mm_setr_ps(b, nb, b, nb);
+            v11 = simde_mm_setr_ps(b, b, nb, nb);
+            v9v = simde_mm_set1_ps(b);
+            v8v = simde_mm_set1_ps(nb);
+          }
+          const simde__m128 x0 = simde_mm_loadu_ps(st), x1 = simde_mm_loadu_ps(st + 4);
+          const simde__m128 y0 = simde_mm_fmadd_ps(v12, simde_mm_shuffle_ps(x0, x0, SIMDE_MM_SHUFFLE(2, 3, 0, 1)), x0);
+          const simde__m128 z0 = simde_mm_fmadd_ps(v11, simde_mm_shuffle_ps(y0, y0, SIMDE_MM_SHUFFLE(1, 0, 3, 2)), y0);
+          const simde__m128 y1 = simde_mm_fmadd_ps(v12, simde_mm_shuffle_ps(x1, x1, SIMDE_MM_SHUFFLE(2, 3, 0, 1)), x1);
+          const simde__m128 z1 = simde_mm_fmadd_ps(v11, simde_mm_shuffle_ps(y1, y1, SIMDE_MM_SHUFFLE(1, 0, 3, 2)), y1);
+          const simde__m128 o0 = simde_mm_fmadd_ps(v9v, z1, z0);
+          const simde__m128 o1 = simde_mm_fmadd_ps(v8v, z0, z1);
+          last_y0 = y0;
+          last_y1 = y1;
+          last_z0 = z0;
+          last_z1 = z1;
+          last_o0 = o0;
+          last_o1 = o1;
+          simde_mm_store_ps(out8 + 0, o0);
+          simde_mm_store_ps(out8 + 4, o1);
+        }
+        for (int j = 0; j < 7; ++j) Efp(bl_p[j], wp[j], out8[1 + j]);
+        Efp(bl_p[7], wp[7], out8[0]);
+      }
+      // The channels.
+      const uint32_t fila_idx = n * lado;
+      uint32_t bit = 1;
+      for (uint32_t ch = 0; ch < lado; ++ch, bit = (bit << 1) | (bit >> 31)) {
+        const uint32_t sample_idx = fila_idx + ch;
+        if ((mascara_canales & bit) == 0) {
+          E32p(out_p, sample_idx, L32p(in_p, sample_idx));
+          continue;
+        }
+        float s0 = 0.0f, s1 = 0.0f, d0 = 0.0f, d1 = 0.0f, tl = 0.0f, dl = 0.0f;
+        int32_t k = 0;
+        uint32_t l = ch;
+        if (por_canal >= 2) {
+          do {
+            const uint32_t l1 = l + lado;
+            s0 = s0 + tap[l];
+            s1 = s1 + tap[l1];
+            cp[l] = (cp[l] - 1) & mk[l];
+            d0 = Lfp(bl_p[l], cp[l]) + d0;
+            cp[l1] = (cp[l1] - 1) & mk[l1];
+            d1 = Lfp(bl_p[l1], cp[l1]) + d1;
+            k += 2;
+            l = l1 + lado;
+          } while (k < por_canal - 1);
+        }
+        if (k < por_canal) {
+          tl = tap[l];
           cp[l] = (cp[l] - 1) & mk[l];
-          d0 = Lf(base, bl[l] + 4 * cp[l]) + d0;
-          cp[l1] = (cp[l1] - 1) & mk[l1];
-          d1 = Lf(base, bl[l1] + 4 * cp[l1]) + d1;
-          k += 2;
-          l = l1 + lado;
-        } while (k < por_canal - 1);
-      }
-      if (k < por_canal) {
-        tl = tap[l];
-        cp[l] = (cp[l] - 1) & mk[l];
-        dl = Lf(base, bl[l] + 4 * cp[l]);
-      }
-      const float s1b = tl + s1, d1b = dl + d1;
-      const float s_total = s1b + s0, d_total = d1b + d0;
-      if (seco == 0.0) {
-        Ef(base, destino, s_total + d_total);
-      } else {
-        const float mezcla = float(std::fma(double(Lf(base, fuente)), seco, double(s_total)));
-        Ef(base, destino, mezcla + d_total);
+          dl = Lfp(bl_p[l], cp[l]);
+        }
+        const float s1b = tl + s1, d1b = dl + d1;
+        const float s_total = s1b + s0, d_total = d1b + d0;
+        if (seco == 0.0) {
+          Efp(out_p, sample_idx, s_total + d_total);
+        } else {
+#if defined(REX_FMADDS_DOUBLE_ROUNDING)
+          const float mezcla = float(std::fma(double(Lfp(in_p, sample_idx)), seco, double(s_total)));
+#else
+          const float mezcla = float(rex::ppc::FmaddsSingle(double(Lfp(in_p, sample_idx)), seco, double(s_total)));
+#endif
+          Efp(out_p, sample_idx, mezcla + d_total);
+        }
       }
     }
+#if defined(__aarch64__) || defined(_M_ARM64)
+    if constexpr (SinRampas) {
+      vst1q_u32(rl + 0, rl_v0);
+      vst1q_u32(rl + 4, rl_v1);
+      vst1q_u32(rp + 0, rp_v0);
+      vst1q_u32(rp + 4, rp_v1);
+      vst1q_u32(wp + 0, wp_v0);
+      vst1q_u32(wp + 4, wp_v1);
+      vst1q_f32(st + 0, st_v0);
+      vst1q_f32(st + 4, st_v1);
+      last_y0 = simde__m128_from_neon_f32(ny0_last);
+      last_y1 = simde__m128_from_neon_f32(ny1_last);
+      last_z0 = simde__m128_from_neon_f32(nz0_last);
+      last_z1 = simde__m128_from_neon_f32(nz1_last);
+      last_o0 = simde__m128_from_neon_f32(no0_last);
+      last_o1 = simde__m128_from_neon_f32(no1_last);
+    }
+#endif
+  };
+
+  if (sin_rampas) {
+    correr.template operator()<true>();
+  } else {
+    correr.template operator()<false>();
   }
 
-  Ef(base, s + 36, lp1);
-  Ef(base, s + 40, lp2);
-  Ef(base, s + 68, q68);
-  Ef(base, s + 72, q72);
-  E32(base, s + 1220, w);
-  E32(base, s + 1224, r0);
-  E32(base, s + 1260, r0v);
-  E32(base, s + 1444, a1444);
-  E32(base, s + 1436, a1436);
-  E32(base, s + 1448, a1448);
-  E32(base, s + 1440, a1440);
-  for (int k = 0; k < 8; ++k) E32(base, s + 1364 + 4 * k, pt[k]);
+  alignas(16) float o504[24];
+  simde_mm_store_ps(o504 + 0, last_y0);
+  simde_mm_store_ps(o504 + 4, last_y1);
+  simde_mm_store_ps(o504 + 8, last_z0);
+  simde_mm_store_ps(o504 + 12, last_z1);
+  simde_mm_store_ps(o504 + 16, last_o0);
+  simde_mm_store_ps(o504 + 20, last_o1);
+
+  Efo(sp, 36, lp1);
+  Efo(sp, 40, lp2);
+  Efo(sp, 68, q68);
+  Efo(sp, 72, q72);
+  E32o(sp, 1220, w);
+  E32o(sp, 1224, r0);
+  E32o(sp, 1260, r0v);
+  E32o(sp, 1444, a1444);
+  E32o(sp, 1436, a1436);
+  E32o(sp, 1448, a1448);
+  E32o(sp, 1440, a1440);
+  for (int k = 0; k < 8; ++k) E32o(sp, 1364 + 4 * k, pt[k]);
   for (uint32_t j = 0; j < 8; ++j) {
     const uint32_t o = 4 * j;
-    E32(base, s + 1228 + o, rl[j]);
-    E32(base, s + 1264 + o, rlv[j]);
-    E32(base, s + 988 + o, rp[j]);
-    E32(base, s + 1020 + o, rpv[j]);
-    E32(base, s + 956 + o, wp[j]);
-    E32(base, s + 1052 + o, cp[j]);
+    E32o(sp, 1228 + o, rl[j]);
+    E32o(sp, 1264 + o, rlv[j]);
+    E32o(sp, 988 + o, rp[j]);
+    E32o(sp, 1020 + o, rpv[j]);
+    E32o(sp, 956 + o, wp[j]);
+    E32o(sp, 1052 + o, cp[j]);
   }
-  for (int k = 0; k < 8; ++k) Ef(base, p500 + 4 * k, st[k]);
-  for (int k = 0; k < 24; ++k) Ef(base, p504 + 4 * k, o504[k]);
+  for (int k = 0; k < 8; ++k) Efp(p500_p, uint32_t(k), st[k]);
+  for (int k = 0; k < 24; ++k) Efp(p504_p, uint32_t(k), o504[k]);
 }
 
 }  // namespace fh1::reverb

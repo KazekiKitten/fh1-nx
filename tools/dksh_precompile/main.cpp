@@ -77,6 +77,9 @@ double Segundos(std::chrono::steady_clock::time_point desde) {
 
 // One child: tasks i, i + jobs, ... into a partial cache.
 int Hijo(const std::vector<Tarea>& tareas, size_t primero, size_t paso, const fs::path& salida) {
+  constexpr unsigned kUamBanjoFlags =
+      1471u | 2048u | 8192u | 65536u | 1048576u | 4194304u | 8388608u;
+  uam::setBanjoFlags(kUamBanjoFlags);
   uam::init(true);
   CacheDksh cache;
   uint32_t fallidas = 0;
@@ -131,7 +134,8 @@ int main(int argc, char** argv) {
   }
   const fs::path ruta_paquete = argv[1], ruta_salida = argv[2];
   unsigned jobs = std::max(1u, unsigned(sysconf(_SC_NPROCESSORS_ONLN)));
-  fs::path ruta_comprobar, ruta_lista;
+  fs::path ruta_comprobar;
+  std::vector<fs::path> rutas_lista;
   size_t limite = SIZE_MAX;
   long shard = -1, shards = 0;
   std::vector<uint32_t> alfas = {8, 7, 5, 0};
@@ -139,7 +143,7 @@ int main(int argc, char** argv) {
     if (!std::strcmp(argv[i], "--jobs")) {
       jobs = std::max(1, std::atoi(argv[i + 1]));
     } else if (!std::strcmp(argv[i], "--list")) {
-      ruta_lista = argv[i + 1];
+      rutas_lista.emplace_back(argv[i + 1]);
     } else if (!std::strcmp(argv[i], "--check")) {
       ruta_comprobar = argv[i + 1];
     } else if (!std::strcmp(argv[i], "--alpha")) {
@@ -191,22 +195,20 @@ int main(int argc, char** argv) {
     const auto declaradas = fh1::deko::ConstantesDeclaradas(glsl);
     if (e.vertices()) {
       ++vs;
-      const ConstanteEspecializacion valores[] = {{908, 0}};
-      const std::string base = fh1::deko::Variante(glsl, declaradas, valores);
       std::string error;
-      std::string texto = fh1::deko::RemapearEntradas(base, &error);
+      const std::string remapeado = fh1::deko::RemapearEntradas(glsl, &error);
       if (!error.empty()) {
         std::fprintf(stderr, "package: %016llX: %s\n", (unsigned long long)e.hash, error.c_str());
         continue;
       }
-      anadir(true, std::move(texto));
-      anadir(true, base);  // fh1_dk_tabla_entradas = false: the shader as declared, for the identity layouts
+      const auto declaradas_rem = fh1::deko::ConstantesDeclaradas(remapeado);
+      const ConstanteEspecializacion valores[] = {{908, 0}};
+      anadir(true, fh1::deko::Variante(remapeado, declaradas_rem, valores));
+      anadir(true, fh1::deko::Variante(glsl, declaradas, valores));  // fh1_dk_tabla_entradas = false: identity layouts
       // fh1_dk_vs_solo_posicion: the depth-only variant (905 = 0); the same text as above when 905 is not declared.
       {
         const ConstanteEspecializacion solo[] = {{908, 0}, {905, 0}};
-        std::string error_solo;
-        std::string texto_solo = fh1::deko::RemapearEntradas(fh1::deko::Variante(glsl, declaradas, solo), &error_solo);
-        if (error_solo.empty()) anadir(true, std::move(texto_solo));
+        anadir(true, fh1::deko::Variante(remapeado, declaradas_rem, solo));
       }
       continue;
     }
@@ -219,10 +221,27 @@ int main(int argc, char** argv) {
     }
   }
   // The variants the console compiled (its cache/fh1_variants.txt): the same recipe, the same text.
-  if (!ruta_lista.empty()) {
+  // Multiple --list files are supported; parse all lists first so legacy per-layout `entradas` tokens from any list
+  // are converted to 940..955 specialization constants and crossed with all recipes for the same VS hash.
+  struct RecetaLista {
+    char etapa = 0;
+    uint64_t hash = 0;
+    std::vector<ConstanteEspecializacion> valores;
+    std::vector<fh1::deko::EntradaVs> entradas;
+  };
+  auto igual_entradas = [](const std::vector<fh1::deko::EntradaVs>& a, const std::vector<fh1::deko::EntradaVs>& b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+      if (fh1::deko::PalabraEntrada(a[i]) != fh1::deko::PalabraEntrada(b[i])) return false;
+    }
+    return true;
+  };
+  std::map<uint64_t, std::vector<std::vector<fh1::deko::EntradaVs>>> entradas_por_vs;
+  std::vector<std::pair<fs::path, std::vector<RecetaLista>>> listas_leidas;
+  for (const fs::path& ruta_lista : rutas_lista) {
     std::ifstream f(ruta_lista);
     std::string linea;
-    size_t leidas = 0, antes = tareas.size(), sin_shader = 0;
+    std::vector<RecetaLista> recetas;
     while (std::getline(f, linea)) {
       char etapa = 0;
       unsigned long long hash = 0;
@@ -230,14 +249,9 @@ int main(int argc, char** argv) {
       if (std::sscanf(linea.c_str(), "%c %llx %n", &etapa, &hash, &n) < 2) {
         continue;
       }
-      ++leidas;
-      const auto* e = paquete.Buscar(hash);
-      const std::string glsl = e ? paquete.Glsl(*e) : std::string();
-      if (glsl.empty()) {
-        ++sin_shader;
-        continue;
-      }
-      std::vector<ConstanteEspecializacion> valores;
+      RecetaLista r;
+      r.etapa = etapa;
+      r.hash = hash;
       const char* c = linea.c_str() + n;
       while (*c && *c != ' ') {
         ConstanteEspecializacion v;
@@ -245,14 +259,12 @@ int main(int argc, char** argv) {
         if (std::sscanf(c, "%u=%u%n", &v.id, &v.valor, &m) < 2) {
           break;
         }
-        valores.push_back(v);
+        r.valores.push_back(v);
         c += m;
         if (*c == ',') {
           ++c;
         }
       }
-      // A per-layout list's inputs (fh1_dk_tabla_entradas = false), if any.
-      std::vector<fh1::deko::EntradaVs> entradas;
       while (*c == ' ' || *c == ',') {
         ++c;
         unsigned remapeo = 0, empaquetado = 0, signo = 0, normalizado = 0;
@@ -264,29 +276,114 @@ int main(int argc, char** argv) {
         ev.empaquetado = fh1::deko::Empaquetado(empaquetado);
         ev.con_signo = signo;
         ev.normalizado = normalizado;
-        entradas.push_back(ev);
+        r.entradas.push_back(ev);
         c += 6;
       }
-      std::string texto = fh1::deko::Variante(glsl, fh1::deko::ConstantesDeclaradas(glsl), valores);
-      if (etapa == 'V') {
-        std::string error;
-        std::string tabla = fh1::deko::RemapearEntradas(texto, &error);
-        if (error.empty()) {
-          anadir(true, std::move(tabla));
-        }
-        error.clear();
-        if (!entradas.empty()) {
-          texto = fh1::deko::RemapearEntradasFijas(texto, entradas, &error);
-        }
-        if (!error.empty()) {
-          std::fprintf(stderr, "list: %016llX: %s\n", hash, error.c_str());
-          continue;
+      if (etapa == 'V' && !r.entradas.empty()) {
+        auto& layouts = entradas_por_vs[hash];
+        const bool existe = std::any_of(layouts.begin(), layouts.end(),
+                                        [&](const auto& l) { return igual_entradas(l, r.entradas); });
+        if (!existe) {
+          layouts.push_back(r.entradas);
         }
       }
-      anadir(etapa == 'V', std::move(texto));
+      recetas.push_back(std::move(r));
     }
-    std::printf("list %s: %zu variants, %zu new, %zu of shaders not in the package\n", ruta_lista.c_str(), leidas,
-                tareas.size() - antes, sin_shader);
+    listas_leidas.emplace_back(ruta_lista, std::move(recetas));
+  }
+  for (const auto& [ruta_lista, recetas] : listas_leidas) {
+    size_t antes = tareas.size(), sin_shader = 0;
+    for (const RecetaLista& r : recetas) {
+      const auto* e = paquete.Buscar(r.hash);
+      const std::string glsl = e ? paquete.Glsl(*e) : std::string();
+      if (glsl.empty()) {
+        ++sin_shader;
+        continue;
+      }
+      if (r.etapa == 'V') {
+        std::string error;
+        const std::string remapeado = fh1::deko::RemapearEntradas(glsl, &error);
+        if (error.empty()) {
+          const auto decl_rem = fh1::deko::ConstantesDeclaradas(remapeado);
+          anadir(true, fh1::deko::Variante(remapeado, decl_rem, r.valores));
+          const bool ya_tiene_entradas = std::any_of(r.valores.begin(), r.valores.end(), [](const auto& v) {
+            return v.id >= fh1::deko::kConstanteEntradas && v.id < fh1::deko::kConstanteEntradas + 16;
+          });
+          auto emitir_con_layout = [&](const std::vector<fh1::deko::EntradaVs>& layout) {
+            std::vector<ConstanteEspecializacion> con_ent = r.valores;
+            for (size_t k = 0; k < layout.size() && k < 16; ++k) {
+              con_ent.push_back({fh1::deko::kConstanteEntradas + uint32_t(k), fh1::deko::PalabraEntrada(layout[k])});
+            }
+            anadir(true, fh1::deko::Variante(remapeado, decl_rem, con_ent));
+            const bool tiene_932 = std::any_of(con_ent.begin(), con_ent.end(), [](const auto& v) { return v.id == 932; });
+            if (!tiene_932) {
+              con_ent.push_back({932, 5});
+              anadir(true, fh1::deko::Variante(remapeado, decl_rem, con_ent));
+            }
+            // Synthesize depth-only (905=0) + 932=5 + 940..955 specialized variant preserving booleans/937..939/etc.
+            std::vector<ConstanteEspecializacion> solo;
+            solo.reserve(con_ent.size() + 2);
+            bool puso_905 = false;
+            for (const auto& v : con_ent) {
+              if (v.id == 905) {
+                if (!puso_905) {
+                  solo.push_back({905, 0});
+                  puso_905 = true;
+                }
+              } else {
+                solo.push_back(v);
+              }
+            }
+            if (!puso_905) {
+              solo.push_back({905, 0});
+            }
+            anadir(true, fh1::deko::Variante(remapeado, decl_rem, solo));
+          };
+          if (!ya_tiene_entradas) {
+            if (!r.entradas.empty()) {
+              emitir_con_layout(r.entradas);
+            } else if (const auto it = entradas_por_vs.find(r.hash); it != entradas_por_vs.end()) {
+              for (const auto& layout : it->second) {
+                emitir_con_layout(layout);
+              }
+            }
+          }
+        }
+        error.clear();
+        if (!r.entradas.empty()) {
+          std::string texto = fh1::deko::Variante(glsl, fh1::deko::ConstantesDeclaradas(glsl), r.valores);
+          texto = fh1::deko::RemapearEntradasFijas(texto, r.entradas, &error);
+          if (error.empty()) {
+            anadir(true, std::move(texto));
+          } else {
+            std::fprintf(stderr, "list: %016llX: %s\n", (unsigned long long)r.hash, error.c_str());
+          }
+        }
+      } else {
+        const auto decl_ps = fh1::deko::ConstantesDeclaradas(glsl);
+        anadir(false, fh1::deko::Variante(glsl, decl_ps, r.valores));
+        // Port 751 / veinte63: also synthesize the 909=1 (Early-Z for opaque draws) sibling of every specialized PS recipe.
+        std::vector<ConstanteEspecializacion> con_ez;
+        con_ez.reserve(r.valores.size() + 1);
+        bool puso_909 = false;
+        for (const auto& v : r.valores) {
+          if (v.id == 909) {
+            if (!puso_909) {
+              con_ez.push_back({909, 1});
+              puso_909 = true;
+            }
+          } else {
+            con_ez.push_back(v);
+          }
+        }
+        if (!puso_909) {
+          con_ez.push_back({909, 1});
+        }
+        anadir(false, fh1::deko::Variante(glsl, decl_ps, con_ez));
+      }
+    }
+    std::printf("list %s: %zu variants, %zu new, %zu of shaders not in the package\n", ruta_lista.c_str(),
+                recetas.size(), tareas.size() - antes, sin_shader);
   }
   std::printf("%zu vertex and %zu pixel shaders: %zu variants to compile with %u jobs (%s)\n", vs, ps, tareas.size(),
               jobs, fh1::deko::IdCompilador().c_str());

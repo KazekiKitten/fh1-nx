@@ -172,6 +172,8 @@ int main(int argc, char** argv) {
   filas(fh1nx::menu::kRendimiento, rendimiento, nullptr);
   rendimiento.insert(fh1nx::menu::kSombrasArboles.cvar);
   claves.push_back(fh1nx::menu::kSombrasArboles.cvar);
+  rendimiento.insert(fh1nx::menu::kMotionBlur.cvar);
+  claves.push_back(fh1nx::menu::kMotionBlur.cvar);
   for (const auto& i : fh1nx::menu::kDesarrollo) {
     Comprobar(mayusculas(i.etiqueta), i.etiqueta);
     Comprobar(!rendimiento.count(i.cvar), "a cvar on both PERFORMANCE and DEVELOPER");

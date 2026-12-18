@@ -38,7 +38,9 @@ bool SteamInputHidesDualSense();
 
 #include "cheats.h"
 #if defined(__SWITCH__)
+#include "fh1_dlc.h"         // FH1-nx: DLC & Title Update 4 page
 #include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE and DEVELOPER rows (app/src)
+#include "live/online_ui.h"  // FH1-nx: the ONLINE settings & Forza Live social pages
 #endif
 #include "config/default_keys.h"
 #include "mod/mod_host.h"
@@ -181,9 +183,11 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
 
   std::unique_ptr<MenuScreen> Display();
 #if defined(__SWITCH__)
-  // FH1-nx: the Switch's own pages (app/src/fh1_menu_filas.h).
+  // FH1-nx: the Switch's own pages (app/src/fh1_menu_filas.h, app/src/live/online_ui.h, app/src/fh1_dlc.h).
   MenuRow FilaDeTabla(const fh1nx::menu::Fila& fila);
   std::unique_ptr<MenuScreen> Performance();
+  std::unique_ptr<MenuScreen> Online();
+  std::unique_ptr<MenuScreen> Dlc();
   std::unique_ptr<MenuScreen> Developer();
 #endif
   std::unique_ptr<MenuScreen> HdrCalibration();
@@ -579,8 +583,17 @@ std::unique_ptr<MenuScreen> SettingsPages::Performance() {
   std::vector<MenuRow> rows;
   for (const auto& fila : fh1nx::menu::kRendimiento) rows.push_back(FilaDeTabla(fila));
   rows.push_back(Toggle(fh1nx::menu::kSombrasArboles.etiqueta, fh1nx::menu::kSombrasArboles.cvar, true));
+  rows.push_back(Toggle(fh1nx::menu::kMotionBlur.etiqueta, fh1nx::menu::kMotionBlur.cvar, false));
   auto note = RestartNote(rows);
   return std::make_unique<MenuScreen>("PERFORMANCE", std::move(rows), std::move(note));
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Online() {
+  return forza::ui::CreateOnlineSettingsScreen(host_ui_, config_);
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Dlc() {
+  return fh1nx::dlc::CreateDlcSettingsScreen(host_ui_, config_);
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Developer() {
@@ -1056,9 +1069,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   // FH1-nx: the rate FMOD mixes the game's sound at (fh1_audio_mezcla_hz, read when FMOD starts: a restart). 32 kHz is
   // about two thirds of FMOD's mixing work and loses what is above 16 kHz, 24 kHz about half and 12 kHz; 48 kHz is the
   // game's own.
-  rows.push_back(Setting("AUDIO QUALITY", {{"32 KHZ", {{"fh1_audio_mezcla_hz", "32000"}}},
-                                           {"24 KHZ", {{"fh1_audio_mezcla_hz", "24000"}}},
-                                           {"48 KHZ", {{"fh1_audio_mezcla_hz", "48000"}}}}));
+  rows.push_back(Setting("AUDIO QUALITY", {{"48 KHZ", {{"fh1_audio_mezcla_hz", "48000"}}},
+                                           {"32 KHZ", {{"fh1_audio_mezcla_hz", "32000"}}},
+                                           {"24 KHZ", {{"fh1_audio_mezcla_hz", "24000"}}}}));
 #endif
   // The mixer (#486): the game's own level of each category, scaled; the
   // game reads the levels when it starts.
@@ -2152,8 +2165,11 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   resume.activate = [self = shared_from_this()] { self->host_ui_.Close(); };
   rows.push_back(std::move(resume));
 #if defined(__SWITCH__)
-  // FH1-nx: PERFORMANCE replaces GRAPHICS (the Vulkan renderer's); the CHEATS page and the TRAINER row come back.
+  // FH1-nx: PERFORMANCE replaces GRAPHICS (the Vulkan renderer's); ONLINE exposes Forza Live settings & Social;
+  // DLC exposes Title Update 4 status, Treasure Map, and installed Marketplace DLC toggles.
   rows.push_back(Page("PERFORMANCE", &SettingsPages::Performance));
+  rows.push_back(Page("ONLINE", &SettingsPages::Online));
+  rows.push_back(Page("DLC", &SettingsPages::Dlc));
   rows.push_back(Page("DISPLAY", &SettingsPages::Display));
   rows.push_back(Page("AUDIO", &SettingsPages::Audio));
   rows.push_back(Page("CONTROLS", &SettingsPages::Controls));

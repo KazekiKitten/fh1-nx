@@ -225,6 +225,9 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
         lastFullFetchByVertexIndex = !baked || byVertexIndex;
         lastFullFetchBoundByOtherIndex = !baked && !byVertexIndex;
     }
+    if (!isPixelShader && instr.dstRegister == 0 && !instr.dstRegisterAam &&
+        getDestSwizzle(instr.dstSwizzle, 0) != FetchDestinationSwizzle::Keep)
+        vertexIndexWrittenInClause = true;
 
     // A bound declaration's element read by another index: the input layout cannot deliver it,
     // and the microcode has no format or stride for vfetchMemory. vfetchBound reads the element
@@ -3066,6 +3069,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
             
             for (uint32_t i = 0; i < count; i++)
             {
+            #ifdef RENUT_RECOMP
+                // A serialized instruction (bit 1 of the 2-bit sequence entry) waits for prior fetches in the
+                // clause to complete, so any earlier vfetch writing r0.x is now visible as the index register.
+                if ((sequence & 0x2) != 0 && vertexIndexWrittenInClause)
+                    vertexIndexOverwritten = true;
+            #endif
                 union
                 {
                     VertexFetchInstruction vertexFetch;
@@ -3134,6 +3143,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 sequence >>= 2;
                 instructionCode += 3;
             }
+        #ifdef RENUT_RECOMP
+            // End of EXEC clause: any vertex fetch write to r0.x completes before the next clause.
+            if (vertexIndexWrittenInClause)
+                vertexIndexOverwritten = true;
+        #endif
 
             if (shouldReturn)
             {

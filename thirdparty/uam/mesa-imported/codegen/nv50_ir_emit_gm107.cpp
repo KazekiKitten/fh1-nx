@@ -24,6 +24,8 @@
 
 #include "codegen/nv50_ir_target_gm107.h"
 
+extern "C" unsigned nv50_ir_get_banjo_flags();  // banjo-nx (nv50_ir_peephole.cpp); dmc_devil-nx: flag 1048576 below
+
 //#define GM107_DEBUG_SCHED_DATA
 
 namespace nv50_ir {
@@ -211,6 +213,7 @@ private:
    void emitMEMBAR();
 
    void emitVOTE();
+   void emitH2(); // pgr4-nx patch 1
 
    void emitSUTarget();
    void emitSUHandle(const int s);
@@ -472,7 +475,9 @@ CodeEmitterGM107::emitNEG2(int pos, const ValueRef &a, const ValueRef &b)
 void
 CodeEmitterGM107::emitFMZ(int pos, int len)
 {
-   emitField(pos, len, insn->dnz << 1 | insn->ftz);
+   // Base port 612 (uam patch 14): FMZ (2) when dnz, else FTZ (1): both set was 3, no mode of the field (FMZ flushes
+   // denormals too). A one-bit field (FADD, F2F, FMNMX) has FTZ only.
+   emitField(pos, len, len >= 2 && insn->dnz ? 2 : (insn->dnz << 1 | insn->ftz));
 }
 
 void
@@ -2948,7 +2953,7 @@ CodeEmitterGM107::emitTEXS()
       break;
    case OP_TXG:
       assert(insn->tex.useOffsets != 4);
-      emitInsn (0xdf000000);
+      emitInsn (insn->tex.f16 ? 0xdf800000 : 0xdf000000);  // pgr4-nx patch 1: F16 (bit 55)
       emitField(0x34, 2, insn->tex.gatherComp);
       emitField(0x33, 1, insn->tex.useOffsets == 1);
       emitField(0x32, 1, insn->tex.target.isShadow());
@@ -3215,6 +3220,70 @@ CodeEmitterGM107::emitMEMBAR()
 {
    emitInsn (0xef980000);
    emitField(0x08, 2, insn->subOp >> 2);
+}
+
+// pgr4-nx patch 1 (packed half precision): OP_H2 as the register forms of HADD2 (0x5d10), HMUL2 (0x5d08), HFMA2
+// (0x5d00) and HSET2 (0x5d18). Fields from Ryujinx's decoder: A 8, B 20, C 39 (HFMA2); A swizzle 47, B 28,
+// C 35 (HFMA2); output format 49 (F16 packed / F32); sat 32. HADD2/HSET2: neg A 43, abs A 44, neg B 31, abs B 30,
+// ftz 39 (HADD2) or 50 (HSET2). HMUL2/HFMA2: one negate at 31 (of B: the product), HMUL2 abs A 44 and abs B 30,
+// HFMA2 neg C 30; FMZ mode at 39 (HMUL2) or 37 (HFMA2). HSET2: compare 35, boolean op 45 (AND), predicate 39
+// (PT), 1.0 instead of a mask 49.
+void
+CodeEmitterGM107::emitH2()
+{
+   const unsigned s = insn->subOp;
+   const unsigned fmz = insn->dnz ? 2 : (insn->ftz ? 1 : 0);
+   const unsigned neg_product = NV50_IR_SUBOP_H2_NEGA(s) ^ NV50_IR_SUBOP_H2_NEGB(s);
+
+   switch (NV50_IR_SUBOP_H2_KIND(s)) {
+   case 0: // HADD2
+      emitInsn (0x5d100000);
+      emitField(0x31, 2, NV50_IR_SUBOP_H2_OUTF(s));
+      emitField(0x2c, 1, NV50_IR_SUBOP_H2_ABSA(s));
+      emitField(0x2b, 1, NV50_IR_SUBOP_H2_NEGA(s));
+      emitField(0x27, 1, insn->ftz);
+      emitField(0x20, 1, insn->saturate);
+      emitField(0x1f, 1, NV50_IR_SUBOP_H2_NEGB(s));
+      emitField(0x1e, 1, NV50_IR_SUBOP_H2_ABSB(s));
+      break;
+   case 1: // HMUL2
+      emitInsn (0x5d080000);
+      emitField(0x31, 2, NV50_IR_SUBOP_H2_OUTF(s));
+      emitField(0x2c, 1, NV50_IR_SUBOP_H2_ABSA(s));
+      emitField(0x27, 2, fmz);
+      emitField(0x20, 1, insn->saturate);
+      emitField(0x1f, 1, neg_product);
+      emitField(0x1e, 1, NV50_IR_SUBOP_H2_ABSB(s));
+      break;
+   case 2: // HFMA2
+      emitInsn (0x5d000000);
+      emitField(0x31, 2, NV50_IR_SUBOP_H2_OUTF(s));
+      emitGPR  (0x27, insn->src(2));
+      emitField(0x25, 2, fmz);
+      emitField(0x23, 2, NV50_IR_SUBOP_H2_SWZC(s));
+      emitField(0x20, 1, insn->saturate);
+      emitField(0x1f, 1, neg_product);
+      emitField(0x1e, 1, NV50_IR_SUBOP_H2_NEGC(s));
+      break;
+   default: // HSET2
+      emitInsn (0x5d180000);
+      emitField(0x32, 1, insn->ftz);
+      emitField(0x31, 1, NV50_IR_SUBOP_H2_OUTF(s));
+      emitField(0x2d, 2, 0);   // AND
+      emitField(0x2c, 1, NV50_IR_SUBOP_H2_ABSA(s));
+      emitField(0x2b, 1, NV50_IR_SUBOP_H2_NEGA(s));
+      emitField(0x2a, 1, 0);
+      emitField(0x27, 3, 7);   // PT
+      emitField(0x23, 4, NV50_IR_SUBOP_H2_CMP(s));
+      emitField(0x1f, 1, NV50_IR_SUBOP_H2_NEGB(s));
+      emitField(0x1e, 1, NV50_IR_SUBOP_H2_ABSB(s));
+      break;
+   }
+   emitField(0x2f, 2, NV50_IR_SUBOP_H2_SWZA(s));
+   emitField(0x1c, 2, NV50_IR_SUBOP_H2_SWZB(s));
+   emitGPR  (0x14, insn->src(1));
+   emitGPR  (0x08, insn->src(0));
+   emitGPR  (0x00, insn->def(0));
 }
 
 void
@@ -3743,6 +3812,9 @@ CodeEmitterGM107::emitInstruction(Instruction *i)
       break;
    case OP_VOTE:
       emitVOTE();
+      break;
+   case OP_H2: // pgr4-nx patch 1
+      emitH2();
       break;
    case OP_SUSTB:
    case OP_SUSTP:
@@ -4410,7 +4482,11 @@ SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
          usei = findFirstUse(insn);
 
          // Allocate and emit a new barrier.
-         bar_id = bars.findFreeRange(1);
+         // dmc_devil-nx (e3cbf45e, its #38, banjo flag 1048576): a write with no reader in this block shares barrier 5
+         // (the fallback below: a Maxwell scoreboard counts every write on it), which the next block's entry waits on
+         // anyway (visit: all six), so 0-4 stay free for the waits inside the block. Waiting on a shared barrier only
+         // waits longer: the same results. Without the flag: the first free one, as before.
+         bar_id = (!usei && (nv50_ir_get_banjo_flags() & 1048576u)) ? 5 : bars.findFreeRange(1);
          if (bar_id == -1)
             bar_id = 5;
          bars.set(bar_id);
@@ -4429,7 +4505,8 @@ SchedDataCalculatorGM107::insertBarriers(BasicBlock *bb)
             continue;
 
          // Allocate and emit a new barrier.
-         bar_id = bars.findFreeRange(1);
+         // dmc_devil-nx (banjo flag 1048576): a read with no overwrite in this block, likewise on barrier 5.
+         bar_id = (!defi && (nv50_ir_get_banjo_flags() & 1048576u)) ? 5 : bars.findFreeRange(1);
          if (bar_id == -1)
             bar_id = 5;
          bars.set(bar_id);

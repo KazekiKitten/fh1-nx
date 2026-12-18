@@ -18,7 +18,7 @@ namespace fh1::deko {
 // the vertex inputs' key (clave_entradas, 0 for none). 0 when nothing differs and there is no key: the default variant.
 inline uint64_t VarianteDeValores(std::span<const ConstanteEspecializacion> declaradas,
                                   std::span<const ConstanteEspecializacion> valores, uint64_t clave_entradas) {
-  std::array<uint32_t, 2 * 64 + 2> datos;
+  std::array<uint32_t, 2 * 72 + 2> datos;
   size_t n = 0;
   if (clave_entradas) {
     std::memcpy(&datos[0], &clave_entradas, sizeof(uint64_t));

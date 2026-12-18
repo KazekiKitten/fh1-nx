@@ -181,6 +181,8 @@ def main():
     t = open(p, encoding='utf-8').read()
     if MARKER not in t:
         anchor = '// rexglue ports: dead stack-frame traffic (tools/frame_traffic.py)'
+        if anchor not in t:
+            anchor = '#define REX_LOAD_U8(x)'
         i = t.index(anchor)
         t = t[:i] + MACROS + t[i:]
         open(p, 'w', encoding='utf-8', newline='\n').write(t)

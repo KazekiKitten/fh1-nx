@@ -121,7 +121,104 @@ std::string PaqueteGlsl::Glsl(const Entrada& e) const {
   if (ZSTD_isError(n) || n != e.bytes) {
     return {};
   }
+  if (e.vertices()) {
+    CorregirVfetchMiniSobrescrito(texto);
+  }
   return texto;
+}
+
+bool CorregirVfetchMiniSobrescrito(std::string& glsl) {
+  if (glsl.find("g_DkAddressWindow._m0[") == std::string::npos) {
+    return false;
+  }
+  // Collect line spans [start, end) (excluding '\n').
+  struct Linea {
+    size_t ini;
+    size_t fin;
+  };
+  std::vector<Linea> lineas;
+  lineas.reserve(384);
+  for (size_t p = 0; p < glsl.size();) {
+    const size_t nl = glsl.find('\n', p);
+    const size_t fin = nl == std::string::npos ? glsl.size() : nl;
+    lineas.push_back({p, fin});
+    if (nl == std::string::npos) break;
+    p = nl + 1;
+  }
+  auto sv_linea = [&](size_t i) -> std::string_view {
+    return std::string_view(glsl).substr(lineas[i].ini, lineas[i].fin - lineas[i].ini);
+  };
+  struct Reemplazo {
+    size_t pos;
+    size_t len;
+    std::string nuevo;
+  };
+  std::vector<Reemplazo> reemplazos;
+  std::string base_full;
+  std::string idx_full;
+  size_t linea_full = SIZE_MAX;
+  constexpr std::string_view kMin = "min((";
+  constexpr std::string_view kFullMid = " + (uint(int(floor(";
+  constexpr std::string_view kMiniMid = " + (uint((int(floor(";
+  for (size_t i = 0; i < lineas.size(); ++i) {
+    const std::string_view l = sv_linea(i);
+    // Track vfetch_full address: min((<base> + (uint(int(floor(<idx>)) *
+    if (const size_t pm = l.find(kMin); pm != std::string_view::npos) {
+      const size_t pf = l.find(kFullMid, pm + kMin.size());
+      if (pf != std::string_view::npos) {
+        const size_t pi = pf + kFullMid.size();
+        const size_t pe = l.find(")) * ", pi);
+        if (pe != std::string_view::npos && pe > pi) {
+          base_full = std::string(l.substr(pm + kMin.size(), pf - (pm + kMin.size())));
+          idx_full = std::string(l.substr(pi, pe - pi));
+          linea_full = i;
+          continue;
+        }
+      }
+    }
+    // Look for overwritten index scalar right after a vfetch_full unpack:
+    //   vec4 <v> = ...unpackHalf2x16(...);
+    //   float <w> = <v>.x;
+    //   uint <addr> = min((<base_full> + (uint((int(floor(<w>)) * <stride>) + <off>) * 4u)), ...);
+    if (linea_full == SIZE_MAX || i <= linea_full || i - linea_full > 20 || i == 0 || i + 1 >= lineas.size()) {
+      continue;
+    }
+    const size_t pf = l.find("float _");
+    if (pf == std::string_view::npos) {
+      continue;
+    }
+    const size_t peq = l.find(" = _", pf + 6);
+    if (peq == std::string_view::npos) {
+      continue;
+    }
+    const std::string_view w = l.substr(pf + 6, peq - (pf + 6));
+    const std::string_view rhs = l.substr(peq + 3);
+    if (rhs.size() < 4 || rhs.substr(rhs.size() - 3) != ".x;") {
+      continue;
+    }
+    const std::string_view v = rhs.substr(0, rhs.size() - 3);
+    const std::string_view prev = sv_linea(i - 1);
+    const std::string decl_v = std::string("vec4 ") + std::string(v) + " = ";
+    if (prev.find(decl_v) == std::string_view::npos || prev.find("unpackHalf2x16(") == std::string_view::npos) {
+      continue;
+    }
+    const std::string_view nxt = sv_linea(i + 1);
+    const std::string patron =
+        std::string(kMin) + base_full + std::string(kMiniMid) + std::string(w) + ")) * ";
+    const size_t pm_nxt = nxt.find(patron);
+    if (pm_nxt == std::string_view::npos) {
+      continue;
+    }
+    const size_t w_pos_rel = pm_nxt + kMin.size() + base_full.size() + kMiniMid.size();
+    reemplazos.push_back({lineas[i + 1].ini + w_pos_rel, w.size(), idx_full});
+  }
+  if (reemplazos.empty()) {
+    return false;
+  }
+  for (auto it = reemplazos.rbegin(); it != reemplazos.rend(); ++it) {
+    glsl.replace(it->pos, it->len, it->nuevo);
+  }
+  return true;
 }
 
 std::vector<ConstanteEspecializacion> ConstantesDeclaradas(std::string_view glsl) {
@@ -197,17 +294,18 @@ constexpr char kDesempaquetar[] = R"(vec4 fh1_desempaquetar(uint v, uvec3 bits, 
 }
 )";
 
-// The input rebuild: c the input's code in the table, 0 (the identity) leaves the input as the attribute gave it.
-// The packed formats arrive as one 32-bit float (deko3d has no attribute for them) whose bits are the element. Each
-// input is rebuilt once, at the top of main(); the components are picked with selects, no run-time vector indexing.
+// The input rebuild: c the input's code (from compile-time constant 940 + n when != 65536u, else the runtime table),
+// 0 (the identity) leaves the input as the attribute gave it. The packed formats arrive as one 32-bit float (deko3d
+// has no attribute for them) whose bits are the element. Each input is rebuilt once, at the top of main(); when
+// specialized, uam constant-folds the entire unpack/swizzle tree down to 0 instructions for identity inputs.
 constexpr char kTablaEntradas[] = R"(float fh1_componente(vec4 v, uint d, float propio)
 {
     return d == 0u ? v.x : d == 1u ? v.y : d == 2u ? v.z : d == 3u ? v.w : d == 4u ? 0.0 : d == 5u ? 1.0 : propio;
 }
 
-vec4 fh1_entrada(vec4 v, uint n)
+vec4 fh1_entrada(vec4 v, uint n, uint fijo)
 {
-    uint c = (g_UboShared.v[93u + (n >> 3u)][(n >> 1u) & 3u] >> ((n & 1u) * 16u)) & 0xFFFFu;
+    uint c = fijo != 65536u ? fijo : ((g_UboShared.v[93u + (n >> 3u)][(n >> 1u) & 3u] >> ((n & 1u) * 16u)) & 0xFFFFu);
     if (c == 0u) return v;
     uint p = (c >> 12u) & 3u;
     if (p != 0u) {
@@ -232,7 +330,8 @@ uint32_t PalabraEntrada(const EntradaVs& e) {
 
 std::string RemapearEntradas(std::string_view glsl, std::string* error) {
   std::string r(glsl);
-  std::string lecturas;  // the rebuilds, at the top of main()
+  std::string constantes;  // specialization constants 940 + n (default 65536u = runtime table)
+  std::string lecturas;    // the rebuilds, at the top of main()
   for (uint32_t n = 0; n < 16; ++n) {
     const std::string clave = "layout(location = " + std::to_string(n) + ") in vec4 ";
     // Inputs only: an output at the same location reads "out".
@@ -242,8 +341,13 @@ std::string RemapearEntradas(std::string_view glsl, std::string* error) {
       continue;
     }
     const std::string nombre = r.substr(inicio + clave.size(), fin_nombre - inicio - clave.size());
+    const std::string num = std::to_string(n);
+    const std::string id = std::to_string(kConstanteEntradas + n);
     r.replace(inicio, fin_nombre + 1 - inicio, clave + nombre + "_fh1;\nvec4 " + nombre + ";");
-    lecturas += "    " + nombre + " = fh1_entrada(" + nombre + "_fh1, " + std::to_string(n) + "u);\n";
+    constantes += "#ifndef SPIRV_CROSS_CONSTANT_ID_" + id + "\n#define SPIRV_CROSS_CONSTANT_ID_" + id + " " +
+                  std::to_string(kEntradaDinamica) + "u\n#endif\nconst uint g_fh1Entrada" + num +
+                  " = SPIRV_CROSS_CONSTANT_ID_" + id + ";\n";
+    lecturas += "    " + nombre + " = fh1_entrada(" + nombre + "_fh1, " + num + "u, g_fh1Entrada" + num + ");\n";
   }
   if (lecturas.empty()) {
     return r;
@@ -261,7 +365,7 @@ std::string RemapearEntradas(std::string_view glsl, std::string* error) {
   r.insert(main + kMain.size(), lecturas);
   r.replace(bloque, kBloqueCompartido.size(),
             std::string("    uvec4 v[") + std::to_string(93 + kPalabrasTablaEntradas / 4) + "];\n} g_UboShared;\n\n" +
-                kDesempaquetar + "\n" + kTablaEntradas);
+                constantes + kDesempaquetar + "\n" + kTablaEntradas);
   return r;
 }
 
@@ -480,6 +584,32 @@ bool LeerUso(std::string_view glsl, UsoShader& uso) {
   static constexpr std::string_view kCero = "\n// banjo-vszero=0x";
   if (const size_t z = glsl.find(kCero); z != std::string_view::npos) {
     uso.escribe_cero = uint32_t(std::strtoul(std::string(glsl.substr(z + kCero.size(), 8)).c_str(), nullptr, 16));
+  }
+  // Float constant registers read by literal index: g_UboVertex.v[Nu] / g_UboPixel.v[Nu].
+  // Any non-literal index marks const_dinamico = true and sets all 256 bits conservatively.
+  for (const std::string_view prefijo : {std::string_view("g_UboVertex.v["), std::string_view("g_UboPixel.v[")}) {
+    for (size_t p = 0; (p = glsl.find(prefijo, p)) != std::string_view::npos;) {
+      p += prefijo.size();
+      uint32_t v = 0;
+      size_t q = p;
+      while (q < glsl.size() && glsl[q] >= '0' && glsl[q] <= '9') {
+        v = v * 10u + uint32_t(glsl[q] - '0');
+        ++q;
+      }
+      const bool es_literal = (q > p) &&
+                              ((q < glsl.size() && glsl[q] == ']') ||
+                               (q + 1 < glsl.size() && glsl[q] == 'u' && glsl[q + 1] == ']'));
+      if (es_literal && v < 256u) {
+        uso.lee_const[v >> 6] |= 1ull << (v & 63u);
+      } else {
+        uso.const_dinamico = true;
+        uso.lee_const[0] = uso.lee_const[1] = uso.lee_const[2] = uso.lee_const[3] = ~0ull;
+        break;
+      }
+    }
+    if (uso.const_dinamico) {
+      break;
+    }
   }
   return true;
 }

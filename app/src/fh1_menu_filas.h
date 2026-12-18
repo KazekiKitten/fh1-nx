@@ -27,7 +27,7 @@ struct Interruptor {
 
 // Only settings the v0.2.0 tree has (2026-11-13; dynamic resolution is back since 2026-11-19): the rows of later work (frame pacing, FSR 1,
 // the "smooth" and "20" limits, the register cap A/B) come back with that work.
-inline constexpr std::array<Fila, 7> kRendimiento = {{
+inline constexpr std::array<Fila, 11> kRendimiento = {{
     {"FRAME RATE LIMIT",
      {{{"30", {{{"fh1_limite_fps", "\"30\""}}}},
        {"60", {{{"fh1_limite_fps", "\"60\""}}}},
@@ -54,6 +54,22 @@ inline constexpr std::array<Fila, 7> kRendimiento = {{
        {"75%", {{{"fh1_dk_dr", "true"}, {"fh1_dk_dr_min", "0.75"}}}},
        {"85%", {{{"fh1_dk_dr", "true"}, {"fh1_dk_dr_min", "0.85"}}}},
        {"90%", {{{"fh1_dk_dr", "true"}, {"fh1_dk_dr_min", "0.9"}}}}}}},
+    // Port 728 (renut-ultimate): output upscaler when dynamic resolution is below 1.0x (live).
+    {"UPSCALING",
+     {{{"SHARPEN", {{{"fh1_upscale", "\"sharpen\""}}}},
+       {"BILINEAR", {{{"fh1_upscale", "\"bilinear\""}}}},
+       {"FSR 1 LITE", {{{"fh1_upscale", "\"fsr_lite\""}}}},
+       {"FSR 1 FULL", {{{"fh1_upscale", "\"fsr_full\""}}}},
+       {"NEAREST", {{{"fh1_upscale", "\"nearest\""}}}}}}},
+    // Ports 731-733 / 750 (renut-ultimate): LSFG 2x frame generation (live; requires sdmc:/config/lsfg/Cache/Deko3D).
+    {"FRAME GENERATION",
+     {{{"OFF", {{{"fh1_lsfg", "\"off\""}}}},
+       {"30 X2", {{{"fh1_lsfg", "\"30x2\""}}}},
+       {"25 X2", {{{"fh1_lsfg", "\"25x2\""}}}},
+       {"20 X2", {{{"fh1_lsfg", "\"20x2\""}}}}}}},
+    {"LSFG QUALITY",
+     {{{"PERFORMANCE", {{{"fh1_lsfg_quality", "\"performance\""}}}},
+       {"QUALITY", {{{"fh1_lsfg_quality", "\"quality\""}}}}}}},
     // How often the cube map the cars reflect is redrawn (pinyon_shift_fh1_env_map_rate: 1 is the game's own rate; the
     // Switch default is 1/4, which looks the same for ~2 ms a frame). Live.
     {"REFLECTION RATE",
@@ -80,10 +96,18 @@ inline constexpr std::array<Fila, 7> kRendimiento = {{
        {"FULL",
         {{{"fh1_publico_cantidad", "-1"}, {"fh1_publico_sprites_distancia", "-1"}, {"fh1_trafico_lod_distancia", "-1"},
           {"fh1_hierba_distancia", "-1"}}}}}}},
+    // Native Forza Horizon-styled FPS overlay (fh1_fps_overlay.cpp): single draw in the presenter, zero overhead when off,
+    // touch-draggable in handheld mode. Live.
+    {"SHOW FPS",
+     {{{"OFF", {{{"fh1_fps_overlay", "\"off\""}}}},
+       {"ON", {{{"fh1_fps_overlay", "\"on\""}}}},
+       {"DETAILED", {{{"fh1_fps_overlay", "\"detailed\""}}}}}}},
 }};
 
 // After the PERFORMANCE table: ON draws trees, bushes and wire fences into the shadow maps (the cvar's false).
 inline constexpr Interruptor kSombrasArboles = {"TREE SHADOWS", "fh1_sombras_sin_vegetacion"};
+// Live toggle for the post-process motion blur pass (saves ~1.65 ms GPU at native 720p when off).
+inline constexpr Interruptor kMotionBlur = {"MOTION BLUR", "fh1_motion_blur"};
 
 // DEVELOPER: one on/off row per test switch (the page's text points to fh1nx.toml's comments for what each does).
 inline constexpr std::array<Interruptor, 2> kDesarrollo = {{

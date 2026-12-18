@@ -45,8 +45,11 @@ class MenuFh1 {
   void Instalar();
   // UI thread: closes the open menu, or opens the settings menu (the host UI and the config on first use).
   void Alternar();
+  // UI thread: opens a Forza Live Social screen directly in HostUi (Friends/Chat/Clubs/Invites).
+  void AbrirSocial(int page);
 
  private:
+  bool AsegurarHostUi();
   rex::ReXApp& app_;
   Partes partes_;
   std::filesystem::path config_path_;

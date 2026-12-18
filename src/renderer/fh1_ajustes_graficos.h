@@ -52,6 +52,28 @@ bool AntialiasingFxaa();
 // fh1_antialiasing = smaa (SMAA 1x on the output, fh1_dk_smaa.cpp; lock-free).
 bool AntialiasingSmaa();
 
+// Port 728 (renut-ultimate): output upscaling mode when dynamic resolution is below 1.0x.
+enum class ModoEscalado : int {
+  kBilinear = 0,
+  kSharpen = 1,
+  kFsrLite = 2,
+  kFsrFull = 3,
+  kNearest = 4,
+};
+ModoEscalado Escalado();
+float FsrNitidez();  // linear factor exp2(-stops) from fh1_fsr_sharpness
+float FsrPlano();    // flat early-exit threshold from fh1_fsr_flat
+
+// Ports 731-733 / 750 (renut-ultimate): LSFG frame generation settings (lock-free).
+enum class ModoLsfg : int {
+  kOff = 0,
+  k30x2 = 1,
+  k25x2 = 2,
+  k20x2 = 3,
+};
+ModoLsfg LsfgModo();
+bool LsfgCalidad();  // false = performance (default), true = quality
+
 // fh1_resplandor_cielo: 0 original, 1 natural, 2 suave (lock-free: it can be checked on every draw).
 int ResplandorCielo();
 

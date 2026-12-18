@@ -61,11 +61,14 @@ struct ShaderRecompiler : StringBuffer
     uint32_t loopDepth = 0;
     // Mini vertex fetches reuse the fetch constant, stride and index of the last full fetch.
     VertexFetchInstruction lastFullVertexFetch{};
-    // Set once an ALU or texture instruction has written r0.x, which holds the vertex index when
-    // the shader starts. A vertex element fetched by any other index (instanced meshes compute it
-    // from the vertex index) reads memory rather than the per-vertex input layout. Vertex fetch
-    // results do not count: the fetches of a clause all index by the value they start with.
+    // Set once an ALU, texture, or serialized/completed vertex fetch instruction has written r0.x,
+    // which holds the vertex index when the shader starts. A vertex element fetched by any other
+    // index (instanced meshes, or skinned depth shaders like PROC_ANIM_OBJ_SKINNED_DEPTH_VS that
+    // load BLENDINDICES0 into r0 and then sync before fetching Bone 0 via r0.x) reads memory rather
+    // than the per-vertex input layout. Unserialized vertex fetches within the same clause still
+    // index by the pre-clause r0.x until a serialize bit or the end of the EXEC clause commits it.
     bool vertexIndexOverwritten = false;
+    bool vertexIndexWrittenInClause = false;
     // Whether the last full vertex fetch (whose index mini fetches reuse) indexed by the vertex index.
     bool lastFullFetchByVertexIndex = true;
     // Whether the last full vertex fetch has its constant, stride and format in the microcode

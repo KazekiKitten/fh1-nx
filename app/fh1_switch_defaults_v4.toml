@@ -1,0 +1,60 @@
+# FH1-nx: fixed Switch defaults for the Title Update 4 build (compiled in, applied before fh1nx.toml).
+# Same tuning as app/fh1_switch_defaults.toml with Title Update 4 guest thread entry points and XEX patching enabled.
+
+gpu_plugin = "fh1"
+gpu_backend = "null"
+
+# Apply sibling/update: .xexp patches at startup (default.xexp, SpeechFacade_default.xexp, XMediaFacade_default.xexp).
+xex_apply_patches = true
+
+log_level = "info"
+log_to_file = true
+
+asset_pack_build = false
+
+input_xbox_layout = false
+pad_chord_game_menu = "LB+RB+BACK"
+pad_chord_debug_overlay = ""
+
+fh1_dk_perfil_gpu_s = 0
+fh1_dk_conservar_resueltas = true
+fh1_capture_every = 0
+fh1_capture_trace = false
+fh1_capture_resolved = false
+gpu_d3d_shader_cache = 0
+
+pinyon_shift_fh1_env_map_rate = 1.0
+
+# vinte65 (Dec 15 logs, fh1nx_002): DR on to a 0.75 floor with a 28.5 ms GPU budget (was stalled at 0.85, GPU ~29.8 ms, fps 23 heavy), geometry recheck interval 8 (was 1: 1600 sampled checks/frame of recorder time).
+fh1_dk_dr = true
+fh1_dk_dr_min = 0.75
+fh1_dk_dr_ms = 28.5
+fh1_dk_geometria_intervalo_max = 8
+fh1_cull_presion_umbral = 2000
+fh1_cull_presion_max = 2.5
+fh1_sombras_sin_vegetacion = false
+
+gpu_record_thread = true
+
+# Four-core mode (Title Update 4 guest thread entries from Pinyon Shift thread census):
+#   FMOD mixer wrapper: 0x83075D18 (2198297880; base 0x82FB4AF8)
+#   CAudioThread:       0x82C6DD70 (base 0x82BAF5C8)
+#   Asset Streamer:     0x82F0CF00 (base 0x82E4B478)
+#   Streamer IO:        0x82F0CE28 (base 0x82E4B3A0)
+switch_system_core_guest_entry = 2198297880
+switch_system_core = 3
+switch_system_core_xma = true
+audio_xma_kick_without_lock = true
+switch_system_core_mixer_priority = 45
+switch_system_core_entries = ""
+
+# Main thread (825CEC88; base 8255AE10), render thread (8261E318; base 825A6320), CAudioThread (82C6DD70; base 82BAF5C8),
+# physics workers (82CCC368; base 82C0C8C8), scene cull workers (82E7D408; base 82DBB740), anim/render worker (826000A0; base 82589AE8), FMOD mixer (83075D18).
+switch_guest_priority_entries = "825CEC88:2B:mask5:pref2,8261E318:2E:all,82C6DD70:2E:all,83075D18,82CCC368:30:all,82E7D408:30:all,826000A0:31:all"
+switch_audio_avoid_core = 1
+
+fh1_dk_geometria_mb = 128
+
+gpu_d3d_list_compile = 2
+gpu_d3d_list_watch = 2
+fh1_saltar_buffers_mosaico = false

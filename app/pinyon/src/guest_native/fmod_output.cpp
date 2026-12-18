@@ -77,6 +77,11 @@ REXCVAR_DEFINE_UINT32(pinyon_shift_xaudio2_idle_ms, 1000, "Pinyon Shift",
                       "running after the game last called the XAudio2 API (NN-4.4)")
     .range(0, 60000)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
+REXCVAR_DEFINE_BOOL(pinyon_shift_native_audio_stale_guard, true, "Pinyon Shift",
+                    "Native audio output: never replay stale ring contents when FMOD's mixer is "
+                    "late; conceal short underruns by repeating the last good block with a quick "
+                    "decay, then fade to silence while advancing the playback cursor")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 
 REXCVAR_DECLARE(bool, pinyon_shift_guest_native);
 
@@ -228,6 +233,17 @@ struct State {
   std::atomic<uint64_t> observations{0};
   std::atomic<uint64_t> moved_while_native{0};
 };
+
+// FMOD production counter, updated by the sub_82FBBB40 hook below: frames
+// FMOD has mixed into its output ring (the system counter at +20888 advances
+// by exactly the frames mixed per call), and how many calls were observed.
+std::atomic<uint64_t> g_prod_frames{0};
+std::atomic<uint64_t> g_prod_calls{0};
+// FH1-nx: how many times the FMOD mixer wait was given a timeout to nudge
+// production when the ring ran behind the host playback cursor.
+std::atomic<uint64_t> g_mix_kicks{0};
+std::atomic<uint64_t> g_mix_kicks_immediate{0};
+std::atomic<uint64_t> g_mix_delay_skips{0};
 
 State& S() {
   static State* state = new State;  // never destroyed: guest threads outlive statics
@@ -738,15 +754,114 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
       if (mode_ != Mode::kGuest) {
         // FH1-nx: the frames this block plays: the same every block, or by its place in the group of three at 32 kHz.
         const uint32_t advance = (block_phase_ + 1) * block_frames_ / block_group_ - block_phase_ * block_frames_ / block_group_;
-        ReadBlock(s.host_counter.load(std::memory_order_relaxed), frame, true);
-        s.host_counter.fetch_add(advance, std::memory_order_acq_rel);
-        if (++block_phase_ == block_group_) block_phase_ = 0;
-        ++native_blocks_;
-        built = true;
+        const uint64_t counter = s.host_counter.load(std::memory_order_relaxed);
+        ReadBlock(counter, frame, true);
+        bool stale = false;
+        if (REXCVAR_GET(pinyon_shift_native_audio_stale_guard) && ring_ && ring_frames_ <= kMaxSlots &&
+            channels_ > 0) {
+          const uint64_t hash = HashFrame(frame);
+          const uint64_t prod = g_prod_frames.load(std::memory_order_acquire);
+          const bool prod_active = g_prod_calls.load(std::memory_order_acquire) != 0;
+          SlotSeen& slot = seen_[counter % ring_frames_];
+          if (prod_active && slot.valid && slot.hash == hash) {
+            // Same ring slot contents as one lap ago: either FMOD has not
+            // written this position yet (it is behind the host cursor) or the
+            // audio is exactly periodic. The production counter tells them
+            // apart: one full ring of frames must have been mixed since the
+            // last visit for the slot to be fresh.
+            const uint64_t produced = prod >= slot.prod ? prod - slot.prod : 0;
+            if (produced < ring_frames_) stale = true;
+          }
+          if (!stale) {
+            slot.valid = true;
+            slot.hash = hash;
+            slot.prod = prod;
+          }
+        }
+        if (stale) {
+          const int64_t now = NowNs();
+          if (!in_stall_) {
+            in_stall_ = true;
+            ++stalls_;
+            stall_start_ns_ = now;
+          }
+          ++stale_blocks_;
+          ++consecutive_stale_;
+          // FH1-nx: conceal a short underrun by holding the last good block
+          // (with a quick per-block decay and a tiny edge ramp so it does not
+          // click), rather than cutting straight to silence. After kMaxConceal
+          // blocks the stall fades fully to silence; isolated 5.3 ms underruns
+          // stay audible instead of becoming dropouts.
+          if (have_last_good_ && consecutive_stale_ <= kMaxConcealBlocks) {
+            const float gain = 1.0f - float(consecutive_stale_ - 1) / float(kMaxConcealBlocks);
+            const uint32_t words = channels_ * kBlock;
+            constexpr uint32_t kRamp = 16;
+            for (uint32_t i = 0; i < words; ++i) {
+              const uint32_t in_block = i % kBlock;
+              float g = gain;
+              if (in_block < kRamp) g *= float(in_block) / float(kRamp);
+              if (in_block + kRamp >= kBlock) g *= float(kBlock - 1 - in_block) / float(kRamp);
+              const float sample = Float(last_good_[i]) * g;
+              frame[i] = std::byteswap(std::bit_cast<uint32_t>(sample));
+            }
+            std::fill(frame + words, frame + kFrameWords, 0u);
+            fade_ = 0.0f;
+          } else if (fade_ > 0.0f) {
+            // 5.3 ms fade to silence so the cut does not click.
+            for (uint32_t ch = 0; ch < channels_; ++ch) {
+              for (uint32_t i = 0; i < kBlock; ++i) {
+                const uint32_t idx = ch * kBlock + i;
+                const float gain = fade_ * (1.0f - float(i + 1) / float(kBlock));
+                frame[idx] = std::byteswap(std::bit_cast<uint32_t>(Float(frame[idx]) * gain));
+              }
+            }
+            fade_ = 0.0f;
+          } else {
+            std::fill(frame, frame + kFrameWords, 0u);
+          }
+          // FH1-nx: advance the playback cursor even while concealing an
+          // underrun. FMOD asks GetState how far its looping buffer has been
+          // played to decide how much to mix ahead; holding the cursor (as
+          // the first version of this guard did) makes FMOD see a full ring
+          // and stop mixing altogether, a deadlock broken only by the 1.5 s
+          // timeout. Advancing lets FMOD keep producing new frames; the next
+          // block whose slot has fresh contents fades back in.
+          s.host_counter.fetch_add(advance, std::memory_order_acq_rel);
+          if (++block_phase_ == block_group_) block_phase_ = 0;
+          ++native_blocks_;
+          built = true;
+        } else {
+          // Keep the raw good block for concealment of the next underrun.
+          std::memcpy(last_good_.data(), frame, sizeof(uint32_t) * kFrameWords);
+          have_last_good_ = true;
+          consecutive_stale_ = 0;
+          if (in_stall_) {
+            const int64_t now = NowNs();
+            const uint64_t stall_ms = uint64_t(now - stall_start_ns_) / 1000000;
+            if (stall_ms > max_stall_ms_) max_stall_ms_ = stall_ms;
+            in_stall_ = false;
+            // 5.3 ms fade in from the silence.
+            for (uint32_t ch = 0; ch < channels_; ++ch) {
+              for (uint32_t i = 0; i < kBlock; ++i) {
+                const uint32_t idx = ch * kBlock + i;
+                const float gain = float(i + 1) / float(kBlock);
+                frame[idx] = std::byteswap(std::bit_cast<uint32_t>(Float(frame[idx]) * gain));
+              }
+            }
+            fade_ = 1.0f;
+          }
+          s.host_counter.fetch_add(advance, std::memory_order_acq_rel);
+          if (++block_phase_ == block_group_) block_phase_ = 0;
+          ++native_blocks_;
+          built = true;
+        }
       }
     }
     if (event.mode) LogMode(event);
-    if (built) MaybeLog();
+    if (built) {
+      MaybeLog();
+      MaybeLogStale();
+    }
     return built;
   }
 
@@ -805,6 +920,16 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
     return std::bit_cast<float>(std::byteswap(big_endian));
   }
 
+  uint64_t HashFrame(const uint32_t* frame) const {
+    uint64_t hash = 1469598103934665603ull;
+    const uint32_t words = channels_ * kBlock;
+    for (uint32_t i = 0; i < words; ++i) {
+      hash ^= frame[i];
+      hash *= 1099511628211ull;
+    }
+    return hash;
+  }
+
   // Picks up a new FMOD output (or its loss) from the hooks.
   void Refresh() {
     State& s = S();
@@ -831,6 +956,11 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
     }
     channels_ = fmod.channels;
     ring_ = usable_ ? reinterpret_cast<const uint32_t*>(Host(base, fmod.ring)) : nullptr;
+    seen_.fill({});
+    in_stall_ = false;
+    fade_ = 1.0f;
+    have_last_good_ = false;
+    consecutive_stale_ = 0;
     if (usable_ && !hooks_checked_) {
       hooks_checked_ = true;
       for (const Replacement* hook :
@@ -877,6 +1007,11 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
     s.host_counter.store(counter, std::memory_order_release);
     native_start_ = counter;
     block_phase_ = 0;  // FH1-nx: a group of host blocks starts at the takeover
+    seen_.fill({});
+    in_stall_ = false;
+    fade_ = 1.0f;
+    have_last_good_ = false;
+    consecutive_stale_ = 0;
     s.native_active.store(true, std::memory_order_release);
     ++switches_;
     return true;
@@ -1018,6 +1153,30 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
          {"fallbacks", std::to_string(fallbacks_)}});
   }
 
+  void MaybeLogStale() {
+    const int64_t now = NowNs();
+    if (now - last_stale_log_ns_ < 1000000000) return;
+    if (stale_blocks_ == logged_stale_blocks_ && stale_timeouts_ == logged_stale_timeouts_) return;
+    last_stale_log_ns_ = now;
+    logged_stale_blocks_ = stale_blocks_;
+    logged_stale_timeouts_ = stale_timeouts_;
+    State& s = S();
+    diagnostics::RecordEvent(
+        "audio.native_output_stale",
+        {{"stale_blocks", std::to_string(stale_blocks_)},
+         {"stalls", std::to_string(stalls_)},
+         {"max_stall_ms", std::to_string(max_stall_ms_)},
+         {"timeouts", std::to_string(stale_timeouts_)},
+         {"in_stall", in_stall_ ? "1" : "0"},
+         {"host_counter", std::to_string(s.host_counter.load(std::memory_order_relaxed))},
+         {"prod_frames", std::to_string(g_prod_frames.load(std::memory_order_acquire))},
+         {"prod_calls", std::to_string(g_prod_calls.load(std::memory_order_acquire))},
+         {"mix_kicks", std::to_string(g_mix_kicks.load(std::memory_order_relaxed))},
+         {"mix_kicks_immediate", std::to_string(g_mix_kicks_immediate.load(std::memory_order_relaxed))},
+         {"mix_delay_skips", std::to_string(g_mix_delay_skips.load(std::memory_order_relaxed))},
+         {"ring_frames", std::to_string(ring_frames_)}});
+  }
+
   // Once a second while shadow mode is on.
   void MaybeLog() {
     if (!REXCVAR_GET(pinyon_shift_native_audio_shadow)) return;
@@ -1080,6 +1239,30 @@ class FmodFrameSource final : public rex::audio::HostFrameSource {
   uint32_t mode_events_ = 0;
   int64_t last_log_ns_ = 0;
 
+  // FH1-nx: stale ring guard (Audio Worker only).
+  static constexpr size_t kMaxSlots = 4096;
+  static constexpr uint32_t kMaxConcealBlocks = 6;  // ~32 ms at 48 kHz
+  static constexpr int64_t kStaleTimeoutNs = 1500000000;
+  struct SlotSeen {
+    uint64_t hash = 0;
+    uint64_t prod = 0;
+    bool valid = false;
+  };
+  std::array<SlotSeen, kMaxSlots> seen_{};
+  std::array<uint32_t, kFrameWords> last_good_{};
+  bool have_last_good_ = false;
+  uint32_t consecutive_stale_ = 0;
+  bool in_stall_ = false;
+  float fade_ = 1.0f;
+  int64_t stall_start_ns_ = 0;
+  uint64_t stale_blocks_ = 0;
+  uint64_t stalls_ = 0;
+  uint64_t max_stall_ms_ = 0;
+  uint64_t stale_timeouts_ = 0;
+  uint64_t logged_stale_blocks_ = 0;
+  uint64_t logged_stale_timeouts_ = 0;
+  int64_t last_stale_log_ns_ = 0;
+
   std::mutex shadow_mutex_;
   bool shadow_pending_ = false;               // under shadow_mutex_
   std::array<bool, kLags> lag_valid_{};       // under shadow_mutex_
@@ -1095,6 +1278,140 @@ const bool frame_source_registered = [] {
 }();
 
 }  // namespace
+
+// FH1-nx: production probe. FMOD's mix callback (sub_82FF8180) calls
+// sub_82FBBB40(obj, buffer, length), which mixes the DSP graph into the output
+// ring and advances the system's cumulative mixed-frames counter at +20888 by
+// exactly the frames mixed. Reading the delta after the original runs gives
+// the Audio Worker an exact "FMOD produced N new frames" signal without
+// touching any audio data path.
+// FH1-nx: true when native output is playing and FMOD's producer is behind the
+// host playback cursor by more than half a ring. The mixer thread waits on an
+// event signaled by the game's audio thread; under CPU load that signal arrives
+// slower than the 187.5 Hz host pump (measured 181/s, ~3.4 % deficit), so the
+// host laps the ring and replays stale blocks. When this returns true the
+// sub_82F97E98 hook below turns the mixer's infinite wait into a 1 ms timed
+// wait, so the mixer thread tops the ring up on its own; when the ring is
+// comfortably ahead the wait stays infinite and the mixer sleeps as before.
+bool NativeAudioNeedsMix() {
+  if (!REXCVAR_GET(pinyon_shift_native_audio_output)) return false;
+  State& s = S();
+  if (!s.native_active.load(std::memory_order_acquire)) return false;
+  if (g_prod_calls.load(std::memory_order_acquire) == 0) return false;
+  const uint64_t ring = s.ring_frames.load(std::memory_order_relaxed);
+  const uint64_t host = s.host_counter.load(std::memory_order_relaxed);
+  const uint64_t prod = g_prod_frames.load(std::memory_order_acquire);
+  const uint64_t margin = std::max<uint64_t>(ring / 4, 1);  // quarter ring (~512 frames, ~10.7 ms at 48 kHz)
+  return prod < host + margin;
+}
+
+// True when FMOD's producer is already far enough behind that the next host
+// block is stale (one full ring of frames not produced). Used by the mixer
+// wait hook to skip even the 1 ms timed wait and catch up at mix speed.
+bool NativeAudioFarBehind() {
+  if (!REXCVAR_GET(pinyon_shift_native_audio_output)) return false;
+  State& s = S();
+  if (!s.native_active.load(std::memory_order_acquire)) return false;
+  if (g_prod_calls.load(std::memory_order_acquire) == 0) return false;
+  const uint64_t ring = std::max<uint64_t>(s.ring_frames.load(std::memory_order_relaxed), 1);
+  const uint64_t host = s.host_counter.load(std::memory_order_relaxed);
+  const uint64_t prod = g_prod_frames.load(std::memory_order_acquire);
+  return prod + ring <= host;
+}
+
+#if !defined(PINYON_SHIFT_TITLE_UPDATE_V4)
+// FH1-nx: hook FMOD's WaitForSingleObject wrapper (sub_82F97E98). It is called
+// from two places only: the mixer thread loop (return address 0x82FB4B2C,
+// waiting on the mixer event at [this+280]) and the mixer stop path (return
+// address 0x82FB4C30, waiting on the thread exit event at [this+284]). Only the
+// mixer loop wait gets a finite timeout when production needs a nudge.
+extern "C" REX_FUNC(__imp__sub_82F97E98);
+extern "C" REX_FUNC(__imp__sub_82465EB8);
+extern "C" REX_FUNC(sub_82F97E98) {
+  if (static_cast<uint32_t>(ctx.lr) == 0x82FB4B2Cu && NativeAudioNeedsMix()) {
+    if (ctx.r3.s32 == -1) {
+      ctx.r3.u64 = 37;
+      return;
+    }
+    g_mix_kicks.fetch_add(1, std::memory_order_relaxed);
+    if (NativeAudioFarBehind()) {
+      // Anti-spin guard (audit of vinte72): a timeout-0 wait mixes at full speed, which is only a
+      // catch-up if each mix actually produces frames. If production has not advanced since the last
+      // immediate kick (ring full despite the counters, or the graph needs the audio thread first),
+      // fall back to the 1 ms timed wait instead of spinning the mixer thread on core 3.
+      thread_local uint64_t prod_at_last_kick = 0;
+      thread_local uint32_t stalled_kicks = 0;
+      const uint64_t prod = g_prod_frames.load(std::memory_order_acquire);
+      if (prod > prod_at_last_kick) {
+        stalled_kicks = 0;
+      } else {
+        ++stalled_kicks;
+      }
+      prod_at_last_kick = prod;
+      if (stalled_kicks <= 2) {
+        g_mix_kicks_immediate.fetch_add(1, std::memory_order_relaxed);
+        ctx.r4.s64 = 0;  // already stale: no wait, mix at full speed until caught up
+      } else {
+        ctx.r4.s64 = 1;
+      }
+    } else {
+      ctx.r4.s64 = 1;  // 1 ms timed wait: returns on signal or after 1 ms
+    }
+    __imp__sub_82465EB8(ctx, base);
+    ctx.r3.u64 = 0;
+    return;
+  }
+  __imp__sub_82F97E98(ctx, base);
+}
+
+// FH1-nx: hook FMOD's post-mix pacing delay (sub_82F97908, the mix sleep when [this+292] != 0).
+// Measured on the console (19:32 run): with the wait kick alone, production still ran at ~169 mixes/s
+// against the host's 187.5/s, because the cycle is wait + mix (~1.5 ms) + this delay (~4 ms). When
+// production is behind the host cursor by the kick margin, skip the delay so the mixer catches up at
+// mix speed; the anti-stall guard (same shape as the wait hook's) stops skipping if mixes stop
+// advancing production. Return address 0x82FB4B74 is the mixer loop's post-mix delay call only.
+extern "C" REX_FUNC(__imp__sub_82F97908);
+extern "C" REX_FUNC(sub_82F97908) {
+  if (static_cast<uint32_t>(ctx.lr) == 0x82FB4B74u && NativeAudioNeedsMix()) {
+    thread_local uint64_t prod_at_last_skip = 0;
+    thread_local uint32_t stalled_skips = 0;
+    const uint64_t prod = g_prod_frames.load(std::memory_order_acquire);
+    if (prod > prod_at_last_skip) {
+      stalled_skips = 0;
+    } else {
+      ++stalled_skips;
+    }
+    prod_at_last_skip = prod;
+    if (stalled_skips <= 2) {
+      g_mix_delay_skips.fetch_add(1, std::memory_order_relaxed);
+      ctx.r3.u64 = 0;  // the delay returns 0; the mixer loop ignores r3 either way
+      return;
+    }
+  }
+  __imp__sub_82F97908(ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__sub_82FBBB40);
+extern "C" REX_FUNC(sub_82FBBB40) {
+  const uint32_t obj = ctx.r3.u32;
+  uint32_t system = 0;
+  uint64_t before = 0;
+  if (obj) {
+    system = Load32(base, obj + 48);
+    if (system) before = Load64(base, system + 20888);
+  }
+  __imp__sub_82FBBB40(ctx, base);
+  if (system) {
+    const uint64_t after = Load64(base, system + 20888);
+    if (after != before) {
+      const uint64_t delta = after > before ? after - before : after + (0ull - before);
+      g_prod_frames.fetch_add(delta, std::memory_order_release);
+    }
+    g_prod_calls.fetch_add(1, std::memory_order_release);
+  }
+}
+#endif
+
 }  // namespace pinyon_shift::guest_native
 
 PINYON_GUEST_NATIVE(830B0A38, 83171D10, ::pinyon_shift::guest_native::get_state_replacement)

@@ -1993,16 +1993,19 @@ def pass_aw4(text):
 # replaces a read of a shared-constant word by a constant of the draw, the draw's own value, with 0 (the default) leaving
 # the read as it was, so a draw that gives no constant runs the shader as before. FH1-nx's RenderDk::Dibujar gives them.
 
-FETCH_WORDS = ['g_UboShared.v[%du].w' % (66 + k) for k in range(4)]
+FETCH_WORDS = ['g_UboShared.v[%du].w' % (66 + k) for k in range(16)]
+
+
+def _fetchspec_id(k):
+    return (920 + k) if k < 12 else (933 + (k - 12))
 
 
 def pass_fetchspec(text):
-    """banjo-nx (banjo_gpu_fetch_spec, 2026-10-31; vivapinata-nx 2026-11-03): the type words of the first four bound fetches
-    (SharedConstants.bound_fetch[k][3], rows 66-69: the format in bits 0-5, signed in bit 8, integer in bit 9) as
-    specialization constants 920-923, each the word + 1 (0: read at run time). render/pipeline.cpp gives them to a
-    tessellated draw's pipeline from its key (render/draw.cpp FetchSpecWords, the draw's own words): the generic fetch's
-    switch over fifteen formats becomes one format's decode."""
-    if FETCH_WORDS[0] not in text or 'g_DkAddressWindow' not in text:
+    """banjo-nx (banjo_gpu_fetch_spec, 2026-10-31; vivapinata-nx 2026-11-03; FH1-nx 2026-11-24): the type words of all
+    sixteen bound fetches (SharedConstants.bound_fetch[k][3], rows 66-81: format in bits 0-5, signed in bit 8, integer
+    in bit 9) as specialization constants 920-931 (k=0..11) and 933-936 (k=12..15), each word + 1 (0: read at run time).
+    Shrinks skinned/bound-fetch vertex shaders from ~117 KB / 107 GPRs down to ~11.8 KB / 39 GPRs."""
+    if 'g_DkAddressWindow' not in text or not any(w in text for w in FETCH_WORDS):
         return text
     span = main_span(text)
     if not span:
@@ -2011,13 +2014,15 @@ def pass_fetchspec(text):
     body = text[a:b]
     decl = ''
     for k, word in enumerate(FETCH_WORDS):
-        if word not in body:
+        c = _fetchspec_id(k)
+        if f'SPIRV_CROSS_CONSTANT_ID_{c}' in text or word not in body:
             continue
         body = body.replace(word, 'DK_FETCH_TYPE%d' % k)
-        c = 920 + k
         decl += (f'#ifndef SPIRV_CROSS_CONSTANT_ID_{c}\n#define SPIRV_CROSS_CONSTANT_ID_{c} 0u\n#endif\n'
                  f'const uint g_banjoFetchType{k} = SPIRV_CROSS_CONSTANT_ID_{c};\n'
                  f'#define DK_FETCH_TYPE{k} ((g_banjoFetchType{k} != 0u) ? (g_banjoFetchType{k} - 1u) : {word})\n')
+    if not decl:
+        return text
     return insert_before_main(text[:a] + body + text[b:], decl)
 
 
@@ -2115,6 +2120,520 @@ def pass_constwords(text):
     new = new.replace('uintBitsToFloat(g_UboShared.v[83u].w)', FLT_MAX_LITERAL)
     return new
 
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: txqfold — fold post-constwords scale1 dk_sel ladders and roundEven(vecN(uvecN(TXQ)) / 1.0) (2026-11-24)
+
+_TXQFOLD_ZERO_RE = re.compile(r'^\s*uint (_\d+) = \(0u >> 26u\) & 7u;$', re.M)
+_TXQFOLD_DKSEL_RE = re.compile(
+    r'dk_sel\(\((_\d+) == 1u\), 0\.666666686534881591796875, \(dk_sel\(\(\1 == 2u\), 1\.5, \(dk_sel\(\(\1 == 3u\), 2\.0, '
+    r'\(dk_sel\(\(\1 == 4u\), 3\.0, \(dk_sel\(\(\1 == 5u\), 4\.0, \(dk_sel\(\(\1 == 6u\), 6\.0, '
+    r'\(dk_sel\(\(\1 == 7u\), 1\.33333337306976318359375, 1\.0\)\)\)\)\)\)\)\)\)\)\)\)\)')
+_TXQFOLD_ONEVEC_RE = re.compile(r'^\s*vec[234] (_\d+) = vec[234]\(1\.0\);$', re.M)
+_TXQFOLD_ROUND_HEAD = re.compile(r'(vec([234]))\(uvec\2\(roundEven\(\1\(uvec\2\(')
+
+
+def pass_txqfold(text):
+    """After constwords + sel + txq, 1,356 pixel shaders still carry `uint _N = (0u >> 26u) & 7u;`, its seven-way
+    `dk_sel` scale ladder (always 1.0), and `vecN(uvecN(roundEven(vecN(uvecN(TXQ)) / 1.0)))`. For integer texture sizes
+    that expression is bit-identical to `vecN(uvecN(TXQ))`; folding it removes redundant roundEven/conversions that uam
+    does not always eliminate (e.g. PS 278E4E2A49C439D5 -256 B)."""
+    def body(b):
+        zero_vars = set(_TXQFOLD_ZERO_RE.findall(b))
+        if not zero_vars:
+            return b
+        b = _TXQFOLD_DKSEL_RE.sub(lambda m: '1.0' if m.group(1) in zero_vars else m.group(0), b)
+        one_vecs = set(_TXQFOLD_ONEVEC_RE.findall(b))
+        out = []
+        pos = 0
+        while True:
+            m = _TXQFOLD_ROUND_HEAD.search(b, pos)
+            if not m:
+                out.append(b[pos:])
+                break
+            dim = m.group(2)
+            inner_start = m.end()
+            close_i = matching(b, inner_start - 1, '(', ')')
+            if close_i < 0:
+                out.append(b[pos:m.end()])
+                pos = m.end()
+                continue
+            inner = b[inner_start:close_i]
+            rest = b[close_i + 1:]
+            dm = re.match(r'\) / (vec' + dim + r'\(1\.0\)|_\d+)\)\)\)', rest)
+            if dm and (dm.group(1).startswith('vec') or dm.group(1) in one_vecs):
+                out.append(b[pos:m.start()])
+                out.append(f'vec{dim}(uvec{dim}({inner}))')
+                pos = close_i + 1 + dm.end()
+            else:
+                out.append(b[pos:m.end()])
+                pos = m.end()
+        return ''.join(out)
+    return map_main(text, body)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: deadbranch — fold `if ((0u & <const>u) != 0u)` branches left by constwords (2026-11-24)
+
+_DEADBRANCH_RE = re.compile(r'([ \t]*)if \(\(0u & \d+u\) != 0u\)\n\1\{')
+
+
+def pass_deadbranch(text):
+    """After constwords replaces unwritten shared texture-flag words with `0u`, `if ((0u & C) != 0u) { A } else { B }`
+    is unconditionally `{ B }` (and without `else`, nothing). Keeps declarations and banjo-dk metadata untouched."""
+    def body(b):
+        out = []
+        pos = 0
+        while True:
+            m = _DEADBRANCH_RE.search(b, pos)
+            if not m:
+                out.append(b[pos:])
+                break
+            open1 = m.end() - 1
+            close1 = matching(b, open1, '{', '}')
+            if close1 < 0:
+                out.append(b[pos:m.end()])
+                pos = m.end()
+                continue
+            ind = m.group(1)
+            em = re.match(r'\n' + re.escape(ind) + r'else\n' + re.escape(ind) + r'\{', b[close1 + 1:])
+            out.append(b[pos:m.start()])
+            if em:
+                open2 = close1 + 1 + em.end() - 1
+                close2 = matching(b, open2, '{', '}')
+                if close2 < 0:
+                    out.append(b[m.start():m.end()])
+                    pos = m.end()
+                    continue
+                out.append(ind + b[open2:close2 + 1])
+                pos = close2 + 1
+            else:
+                pos = close1 + 1
+        return ''.join(out)
+    return map_main(text, body)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: tapsplit — split 8+ parallel sum-of-squares box-filter taps into 4-tap waves for Maxwell occupancy (2026-11-24)
+
+_TAP_LINE_RE = re.compile(
+    r'^([ \t]*)vec4 (_\d+) = texture\((dk_tex_b\d+), ([^+]+) \+ \((vec2\([^)]+\)) / (.+)\)\);$')
+_ALIAS_LINE_RE = re.compile(r'^[ \t]*vec3 (_\d+) = (_\d+)\.(xyz|xzy);$')
+
+
+def _verify_xzy_sum_of_squares(expr, alias_to_tap):
+    """Verify `expr` is a nested binary sum of `(alias * alias)` with optional `.xzy` swizzles such that every tap in
+    `alias_to_tap` appears exactly once with net identity swizzle `(0, 1, 2)`. Returns True iff proven exact."""
+    def swap_yz(perm):
+        return (perm[0], perm[2], perm[1])
+
+    seen = {}
+
+    def walk(s, perm):
+        s = s.strip()
+        while s.startswith('(') and matching(s, 0, '(', ')') == len(s) - 1:
+            s = s[1:-1].strip()
+        if s.endswith('.xzy') and s.startswith('('):
+            inner_end = matching(s, 0, '(', ')')
+            if inner_end == len(s) - 5:
+                return walk(s[1:inner_end], swap_yz(perm))
+        # Leaf: `_a * _a`
+        ml = re.fullmatch(r'(_\d+) \* \1', s)
+        if ml:
+            alias = ml.group(1)
+            if alias not in alias_to_tap:
+                return False
+            tap, sw = alias_to_tap[alias]
+            eff = swap_yz(perm) if sw == 'xzy' else perm
+            if eff != (0, 1, 2) or tap in seen:
+                return False
+            seen[tap] = True
+            return True
+        # Binary `+` at depth 0
+        depth = 0
+        split = -1
+        for i, c in enumerate(s):
+            if c == '(':
+                depth += 1
+            elif c == ')':
+                depth -= 1
+            elif c == '+' and depth == 0:
+                split = i
+                break
+        if split < 0:
+            return False
+        return walk(s[:split], perm) and walk(s[split + 1:], perm)
+
+    return walk(expr, (0, 1, 2)) and len(seen) == len(alias_to_tap)
+
+
+def pass_tapsplit(text):
+    """Multi-tap parallel box-filter downsample shaders (e.g. PS 3290EE18EEC71B83: 16 parallel vec4 texture() calls
+    kept live until a single sum-of-squares + linear alpha average, hitting 64 GPRs = 50% Maxwell occupancy) are
+    rewritten into 4-tap waves accumulated immediately into running sums (64 -> 28 GPRs = 2x Maxwell occupancy).
+    Applies only when every tap's swizzle parity and single-use accumulation are proven exact."""
+    def body(b):
+        lines = b.split('\n')
+        i = 0
+        while i < len(lines):
+            m = _TAP_LINE_RE.match(lines[i])
+            if not m:
+                i += 1
+                continue
+            ind, sampler, uv, txq = m.group(1), m.group(3), m.group(4).strip(), m.group(6).strip()
+            taps = []
+            j = i
+            while j < len(lines):
+                mj = _TAP_LINE_RE.match(lines[j])
+                if not mj or mj.group(1) != ind or mj.group(3) != sampler or mj.group(4).strip() != uv or mj.group(6).strip() != txq:
+                    break
+                taps.append((mj.group(2), mj.group(5)))
+                j += 1
+            n = len(taps)
+            if n < 8 or n % 4 != 0 or j + n + 2 > len(lines):
+                i = max(i + 1, j)
+                continue
+            # Check n alias lines immediately following
+            alias_to_tap = {}
+            tap_set = {t for t, _ in taps}
+            ok = True
+            for k in range(n):
+                ma = _ALIAS_LINE_RE.match(lines[j + k])
+                if not ma or ma.group(2) not in tap_set:
+                    ok = False
+                    break
+                alias_to_tap[ma.group(1)] = (ma.group(2), ma.group(3))
+            if not ok or len(alias_to_tap) != n or len({t for t, _ in alias_to_tap.values()}) != n:
+                i = j
+                continue
+            rgb_line = lines[j + n]
+            a_line = lines[j + n + 1]
+            m_rgb = re.match(r'^' + re.escape(ind) + r'vec3 (_\d+) = (.+) \* vec3\(([^)]+)\);$', rgb_line)
+            m_a = re.match(r'^' + re.escape(ind) + r'float (_\d+) = \((.+)\) \* ([^;]+);$', a_line)
+            if not m_rgb or not m_a:
+                i = j
+                continue
+            if not _verify_xzy_sum_of_squares(m_rgb.group(2), alias_to_tap):
+                i = j
+                continue
+            # Verify alpha line is pure `+` sum of every tap.w exactly once
+            a_terms = re.findall(r'(_\d+)\.w', m_a.group(2))
+            a_stripped = re.sub(r'(_\d+)\.w|[()+ \t]', '', m_a.group(2))
+            if a_stripped or len(a_terms) != n or set(a_terms) != tap_set:
+                i = j
+                continue
+            # Verify none of the tap or alias variables are referenced outside lines[i : j+n+2]
+            rest_text = '\n'.join(lines[:i] + lines[j + n + 2:])
+            all_names = tap_set | set(alias_to_tap.keys())
+            if any(re.search(r'(?<![\w.])' + re.escape(v) + r'\b', rest_text) for v in all_names):
+                i = j
+                continue
+            # Emit 4-tap waves
+            rep = [
+                f'{ind}vec2 _dk_tap_inv = vec2(1.0) / ({txq});',
+                f'{ind}vec2 _dk_tap_uv = {uv};',
+                f'{ind}vec3 _dk_tap_rgb = vec3(0.0);',
+                f'{ind}float _dk_tap_w = 0.0;',
+            ]
+            for w in range(0, n, 4):
+                rep.append(f'{ind}{{')
+                for k in range(4):
+                    rep.append(f'{ind}    vec4 _t{k} = texture({sampler}, _dk_tap_uv + ({taps[w + k][1]} * _dk_tap_inv));')
+                rep.append(f'{ind}    _dk_tap_rgb += (_t0.xyz * _t0.xyz) + (_t1.xyz * _t1.xyz) + (_t2.xyz * _t2.xyz) + (_t3.xyz * _t3.xyz);')
+                rep.append(f'{ind}    _dk_tap_w += (_t0.w + _t1.w) + (_t2.w + _t3.w);')
+                rep.append(f'{ind}}}')
+            rep.append(f'{ind}vec3 {m_rgb.group(1)} = _dk_tap_rgb * vec3({m_rgb.group(3)});')
+            rep.append(f'{ind}float {m_a.group(1)} = _dk_tap_w * {m_a.group(3)};')
+            lines[i:j + n + 2] = rep
+            i += len(rep)
+        return '\n'.join(lines)
+    return map_main(text, body)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: blockfetch — exact 4x4 block-filter downsample taps (PS 3290EE18EEC71B83) from bilinear texture() to texelFetch
+
+_BLOCKFETCH_TAP_RE = re.compile(
+    r'texture\((dk_tex_b\d+), _dk_tap_uv \+ \(vec2\(([-0-9.]+)(?:, ([-0-9.]+))?\) \* _dk_tap_inv\)\)')
+
+
+def pass_blockfetch(text):
+    """A sum-of-squares box filter whose 16 taps sit at the exact centres of a 4x4 texel block of the same texture
+    (`_dk_tap_uv + offset * (1 / size)` with offsets {-1.5, -0.5, 0.5, 1.5}^2) is rewritten to 16 texelFetch calls:
+    at exact texel centres bilinear filtering returns the texel itself, so texelFetch is bit-identical for UNORM
+    formats and fetches one texel instead of four. Only applies when binding 1 is proven to be the same texture word
+    as binding 0 (used for textureSize) and every tap offset is present exactly once."""
+    if '_dk_tap_inv' not in text or '_dk_tap_uv' not in text:
+        return text
+    mh = re.search(r'^// banjo-dk [^\n]*texb=0:([^:\s]+):[^,\s]+,1:([^:\s]+):', text, re.M)
+    if not mh or mh.group(1) != mh.group(2):
+        return text
+    # Tap sampler binding must be binding 0.
+    if not re.search(r'layout\(binding = 0\) uniform sampler2D dk_tex_b0;', text):
+        return text
+    body = text[main_span(text)[0]:main_span(text)[1]] if main_span(text) else ''
+    if '_dk_tap_inv' not in body or '_dk_tap_uv' not in body:
+        return text
+    taps = _BLOCKFETCH_TAP_RE.findall(body)
+    if len(taps) != 16:
+        return text
+    expected = {(a, b) for a in (-1.5, -0.5, 0.5, 1.5) for b in (-1.5, -0.5, 0.5, 1.5)}
+    seen = set()
+    for sampler, sx, sy in taps:
+        if sampler != 'dk_tex_b0':
+            return text
+        x = float(sx)
+        y = float(sy) if sy else x
+        seen.add((x, y))
+    if seen != expected:
+        return text
+    inv_re = re.compile(r'^([ \t]*)vec2 _dk_tap_inv = vec2\(1\.0\) / \(vec2\(uvec2\((.*)\)\)\);$', re.M)
+    mi = inv_re.search(body)
+    if not mi:
+        return text
+    ind = mi.group(1)
+    # The size query expression is preserved (the txq pass's constant branches included).
+    size_expr = mi.group(2)
+    uv_re = re.compile(r'^([ \t]*)vec2 _dk_tap_uv = ([^;]+);$', re.M)
+    mu = uv_re.search(body)
+    if not mu:
+        return text
+    new_body = body[:mi.start()] + (
+        f'{ind}vec2 _dk_tap_size = vec2(uvec2({size_expr}));\n'
+        f'{ind}vec2 _dk_tap_uv = {mu.group(2)};\n'
+        f'{ind}ivec2 _dk_tap_i = ivec2(floor(_dk_tap_uv * _dk_tap_size - vec2(1.5)));\n'
+        f'{ind}ivec2 _dk_tap_max = ivec2(_dk_tap_size) - ivec2(1);'
+    ) + body[mu.end():]
+
+    def repl(m):
+        sx, sy = m.group(2), m.group(3)
+        fx = float(sx)
+        fy = float(sy) if sy is not None else fx
+        kx = int(round(fx + 1.5))
+        ky = int(round(fy + 1.5))
+        return (f'texelFetch({m.group(1)}, clamp(_dk_tap_i + ivec2({kx}, {ky}), ivec2(0), '
+                f'_dk_tap_max), 0)')
+
+    new_body = _BLOCKFETCH_TAP_RE.sub(repl, new_body)
+    a, b = main_span(text)
+    return text[:a] + new_body + text[b:]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: localarr — scalarize 2-element local arrays whose writes use literal indices (2026-11-24)
+
+_LOCALARR_DECL_RE = re.compile(
+    r'^([ \t]*)(float|int|uint|[biu]?vec[234]) (_\d+)\[2\] = \2\[\]\((.+)\);$', re.M)
+
+
+def pass_localarr(text):
+    """408 pixel shaders declare a 2-element local array (`vec3 _184[2] = vec3[](vec3(0.0), vec3(0.0));`) written only
+    at literal indices (`0u`/`1u`) and read with a dynamic index (`_184[uint(_848.w)]`). uam places dynamically indexed
+    local arrays in local memory (1,024 B/warp scratch spill). Replacing them with two locals (`_184_0`, `_184_1`) and
+    a select `((uint(i) == 0u) ? _184_0 : _184_1)` eliminates the scratch spill completely."""
+    def body(b):
+        for m in reversed(list(_LOCALARR_DECL_RE.finditer(b))):
+            ind, ty, var, args_s = m.groups()
+            args = _split_args(args_s)
+            if len(args) != 2 or f'{var}_0' in b or f'{var}_1' in b:
+                continue
+            v0, v1 = args[0].strip(), args[1].strip()
+            # Verify every use of `var` in main() is `var[...]` (never passed/copied whole) and every write is literal 0/1.
+            var_re = re.compile(r'(?<![\w.])' + re.escape(var) + r'\b')
+            ok = True
+            uses = []  # (start, close_bracket_inclusive, idx_text, is_write)
+            for um in var_re.finditer(b):
+                if m.start() <= um.start() < m.end():
+                    continue
+                if um.end() >= len(b) or b[um.end()] != '[':
+                    ok = False
+                    break
+                cb = matching(b, um.end(), '[', ']')
+                if cb < 0:
+                    ok = False
+                    break
+                idx = b[um.end() + 1:cb].strip()
+                if var_re.search(idx):
+                    ok = False
+                    break
+                before = b[max(0, um.start() - 4):um.start()]
+                after = b[cb + 1:cb + 16]
+                is_write = bool(
+                    re.search(r'(?:\+\+|--)\s*$', before) or
+                    re.match(r'(?:\.[xyzw]+)?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?!=))', after))
+                if is_write and idx not in ('0', '0u', '1', '1u'):
+                    ok = False
+                    break
+                uses.append((um.start(), cb + 1, idx, is_write))
+            if not ok or not uses:
+                continue
+            # Apply replacements back-to-front (uses + declaration).
+            edits = [(m.start(), m.end(), f'{ind}{ty} {var}_0 = {v0};\n{ind}{ty} {var}_1 = {v1};')]
+            for s, e, idx, _ in uses:
+                if idx in ('0', '0u'):
+                    rep = f'{var}_0'
+                elif idx in ('1', '1u'):
+                    rep = f'{var}_1'
+                else:
+                    rep = f'((uint({idx}) == 0u) ? {var}_0 : {var}_1)'
+                edits.append((s, e, rep))
+            edits.sort(key=lambda x: x[0], reverse=True)
+            for s, e, rep in edits:
+                b = b[:s] + rep + b[e:]
+        return b
+    return map_main(text, body)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: fltclamp — simplify half-bounded clamp(..., -FLT_MAX, FLT_MAX) to min/max (2026-11-24)
+
+_FLTCLAMP_DEF_RE = re.compile(
+    r'^[ \t]*float (_\d+) = 3\.4028234663852886e\+38;\n[ \t]*float (_\d+) = -\1;$', re.M)
+
+
+def pass_fltclamp(text):
+    """Renut guards Xenos rsq/log2 against +/-Inf with `clamp(x, -FLT_MAX, FLT_MAX)`, keeping both +FLT_MAX and
+    -FLT_MAX live and emitting two FMNMX ops per call. `inversesqrt(abs(...))` is provably >= 0 (`min(..., +FLT_MAX)`),
+    and `log2(clamp(..., 0.0, 1.0))` is provably <= 0 (`max(..., -FLT_MAX)`). Drops live register pressure (e.g. PS
+    AF97284F588B1A91 33 -> 32 GPRs = 100% Maxwell occupancy) with bit-identical results."""
+    def body(b):
+        m = _FLTCLAMP_DEF_RE.search(b)
+        if not m:
+            return b
+        pmax, nmax = m.group(1), m.group(2)
+        # Ensure neither variable is reassigned or mutated anywhere in main().
+        for v in (pmax, nmax):
+            if (len(re.findall(r'(?<![\w.])' + re.escape(v) + r'\s*=(?!=)', b)) != 1 or
+                    re.search(r'(?<![\w.])' + re.escape(v) + r'\s*(?:(?:[-+*/%&|^]|<<|>>)=|\+\+|--)', b)):
+                return b
+        tail = f', {nmax}, {pmax})'
+
+        def rewrite_min(s):
+            out, pos = [], 0
+            for mm in re.finditer(r'clamp\((inversesqrt\(abs\()', s):
+                if mm.start() < pos:
+                    continue
+                op = mm.start(1) + len('inversesqrt')  # at '(' of inversesqrt(
+                cl = matching(s, op, '(', ')')
+                if cl >= 0 and s.startswith(tail, cl + 1):
+                    abs_cl = matching(s, op + 1 + len('abs'), '(', ')')
+                    if abs_cl == cl - 1:
+                        out.append(s[pos:mm.start()])
+                        out.append(f'min({s[mm.start(1):cl + 1]}, {pmax})')
+                        pos = cl + 1 + len(tail)
+            out.append(s[pos:])
+            return ''.join(out)
+
+        def rewrite_max(s):
+            out, pos = [], 0
+            for mm in re.finditer(r'clamp\((log2\(clamp\()', s):
+                if mm.start() < pos:
+                    continue
+                op = mm.start(1) + len('log2')  # at '(' of log2(
+                cl = matching(s, op, '(', ')')
+                if cl >= 0 and s.startswith(tail, cl + 1):
+                    clamp_cl = matching(s, op + 1 + len('clamp'), '(', ')')
+                    inner = s[mm.start(1):cl + 1]
+                    if clamp_cl == cl - 1 and inner.endswith(', 0.0, 1.0))'):
+                        out.append(s[pos:mm.start()])
+                        out.append(f'max({inner}, {nmax})')
+                        pos = cl + 1 + len(tail)
+            out.append(s[pos:])
+            return ''.join(out)
+
+        return rewrite_max(rewrite_min(b))
+    return map_main(text, body)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: boundslot — specialize vfetchBound slot indices (958-961) and pair with fetchendian (937-939) (2026-11-24)
+
+BOUNDSLOT_DECL = (
+    '#ifndef SPIRV_CROSS_CONSTANT_ID_958\n#define SPIRV_CROSS_CONSTANT_ID_958 4294967295u\n#endif\n'
+    'const uint g_fh1BoundSlot0 = SPIRV_CROSS_CONSTANT_ID_958;\n'
+    '#ifndef SPIRV_CROSS_CONSTANT_ID_959\n#define SPIRV_CROSS_CONSTANT_ID_959 4294967295u\n#endif\n'
+    'const uint g_fh1BoundSlot1 = SPIRV_CROSS_CONSTANT_ID_959;\n'
+    '#ifndef SPIRV_CROSS_CONSTANT_ID_960\n#define SPIRV_CROSS_CONSTANT_ID_960 4294967295u\n#endif\n'
+    'const uint g_fh1BoundSlot2 = SPIRV_CROSS_CONSTANT_ID_960;\n'
+    '#ifndef SPIRV_CROSS_CONSTANT_ID_961\n#define SPIRV_CROSS_CONSTANT_ID_961 4294967295u\n#endif\n'
+    'const uint g_fh1BoundSlot3 = SPIRV_CROSS_CONSTANT_ID_961;\n'
+    'uint dk_bound_slot(uint k, uint rt)\n'
+    '{\n'
+    '    uint w = (k < 4u) ? g_fh1BoundSlot0 : (k < 8u) ? g_fh1BoundSlot1 : (k < 12u) ? g_fh1BoundSlot2 : g_fh1BoundSlot3;\n'
+    '    uint s = (w >> ((k & 3u) * 8u)) & 255u;\n'
+    '    return s != 255u ? s : rt;\n'
+    '}\n'
+    'uint dk_bound_endian(uint k, uint rt)\n'
+    '{\n'
+    '    uint w = (k < 4u) ? g_fh1BoundSlot0 : (k < 8u) ? g_fh1BoundSlot1 : (k < 12u) ? g_fh1BoundSlot2 : g_fh1BoundSlot3;\n'
+    '    uint s = (w >> ((k & 3u) * 8u)) & 255u;\n'
+    '    if (s != 255u && s >= 64u && s < 96u) {\n'
+    '        uint i = s - 64u;\n'
+    '        if (((g_sasrtEndianSet >> i) & 1u) != 0u) {\n'
+    '            uint word = (i < 16u) ? g_sasrtEndianLo : g_sasrtEndianHi;\n'
+    '            return (word >> (2u * (i & 15u))) & 3u;\n'
+    '        }\n'
+    '    }\n'
+    '    return rt;\n'
+    '}\n'
+)
+
+
+def pass_boundslot(text):
+    """vfetchBound shaders read the bound fetch slot number from `g_UboShared.v[66+k].x`, turning the slot lookup into
+    a dynamic `dk_pick_uvec4` and hiding the endian bits from `pass_fetchendian`. Specialization constants 958-961
+    (4 x 8-bit slots per word, default 0xFFFFFFFF = runtime) fold both `dk_pick_uvec4` and the 4-way byte-swap selects
+    when paired with 937-939, with zero bytes of overhead when left at defaults (VS E793A982 9,472 -> 6,912 B)."""
+    if ('SPIRV_CROSS_CONSTANT_ID_958' in text or 'g_DkAddressWindow' not in text or
+            'dk_pick_uvec4(g_UboShared.v[' not in text):
+        return text
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    lines = text[a:b].split('\n')
+    a_to_k = {}
+    b_to_ka = {}
+    bc_to_k = {}
+    changed = False
+    for i, ln in enumerate(lines):
+        m = re.match(r'^([ \t]*uint (_\d+) = 576u \+ \()g_UboShared\.v\[(\d+)u\]\.x( \* 4u\);)$', ln)
+        if m and 66 <= int(m.group(3)) <= 81:
+            k = int(m.group(3)) - 66
+            a_to_k[m.group(2)] = k
+            lines[i] = f'{m.group(1)}dk_bound_slot({k}u, g_UboShared.v[{m.group(3)}u].x){m.group(4)}'
+            changed = True
+            continue
+        m = re.match(r'^[ \t]*uint (_\d+) = (_\d+) >> 4u;$', ln)
+        if m and m.group(2) in a_to_k:
+            b_to_ka[m.group(1)] = (a_to_k[m.group(2)], m.group(2))
+            continue
+        m = re.match(r'^[ \t]*uint (_\d+) = \((_\d+) >> 2u\) & 3u;$', ln)
+        if m and m.group(2) in a_to_k:
+            for bvar, (k, avar) in b_to_ka.items():
+                if avar == m.group(2):
+                    bc_to_k[(bvar, m.group(1))] = k
+            continue
+        m = re.match(r'^([ \t]*uint _\d+ = )(dk_pick_uvec4\(g_UboShared\.v\[(_\d+)\], uint\((_\d+)\)\) & 3u);$', ln)
+        if m and (m.group(3), m.group(4)) in bc_to_k:
+            k = bc_to_k[(m.group(3), m.group(4))]
+            lines[i] = f'{m.group(1)}dk_bound_endian({k}u, {m.group(2)});'
+            changed = True
+    if not changed:
+        return text
+    out = text[:a] + '\n'.join(lines) + text[b:]
+    decl = ('' if 'SPIRV_CROSS_CONSTANT_ID_937' in out else FETCHENDIAN_DECL) + BOUNDSLOT_DECL
+    return insert_before_main(out, decl)
+
+
+def pass_invariant(text):
+    """Mark gl_Position invariant so depth pre-pass and color-pass vertex shaders produce bit-identical Z on Maxwell,
+    enabling hardware Early-Z rejection with zero visual change."""
+    if 'invariant gl_Position' in text or not re.search(r'\bgl_Position\b', text):
+        return text
+    return insert_globals(text, 'invariant gl_Position;')
+
+
 PASSES = [
     ('scale1', pass_scale1),
     ('fragscale', pass_fragscale),
@@ -2147,15 +2666,23 @@ PASSES = [
     ('vsepi', pass_vsepi),
     ('fetchendian', pass_fetchendian),
     ('constwords', pass_constwords),
+    ('txqfold', pass_txqfold),
+    ('deadbranch', pass_deadbranch),
+    ('tapsplit', pass_tapsplit),
+    ('blockfetch', pass_blockfetch),
+    ('localarr', pass_localarr),
+    ('fltclamp', pass_fltclamp),
+    ('boundslot', pass_boundslot),
+    ('invariant', pass_invariant),
 ]
-# The p4 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
+# The p4/p5/p6/p7 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
 # package for a build that does not specialise per draw (p2) stays what it was.
-OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords'}
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'localarr', 'fltclamp', 'boundslot', 'invariant'}
 DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
 # The passes for one stage only.
-STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert'}
+STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):

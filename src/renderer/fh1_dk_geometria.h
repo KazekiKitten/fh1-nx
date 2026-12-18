@@ -38,6 +38,7 @@
 #include <deko3d.h>
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <unordered_map>
@@ -99,101 +100,211 @@ class AlmacenGeometria {
   void NuevoFotograma(uint64_t fotograma);
   // A guest wait for the GPU: what was checked must be checked again.
   void Olvidar() { ++epoca_; }
+  uint64_t epoca() const { return epoca_; }
 
   // Looks the range up (`bytes` guest bytes at `datos`, its host form is `bytes_host` bytes). When it is admitted
   // now, escribir(uint8_t* destino, uint32_t& vmin, uint32_t& vmax) writes its host form into the store (in order,
   // once: the memory is CPU-uncached) and gives vmin/vmax for indices.
+  static inline uint64_t ClaveDe(const uint8_t* datos, uint32_t bytes, uint64_t modo) {
+    return Clave(uint64_t(reinterpret_cast<uintptr_t>(datos)), bytes, modo);
+  }
+
   // fh1_dk_geometria_anticipar: what Consultar(datos, bytes, modo) reads first, asked for ahead so the misses overlap the
   // draw's other work (they were most of its time on the console, 2026-11-03). Results do not change. Slot: the cache
   // slot's line (call it early); Entrada: that slot's entry, when the slot already holds this range (call it later).
-  void AnticiparSlot(const uint8_t* datos, uint32_t bytes, uint64_t modo) const;
-  void AnticiparEntrada(const uint8_t* datos, uint32_t bytes, uint64_t modo) const;
+  void AnticiparSlotClave(uint64_t clave) const {
+    if (cpu_) {
+      __builtin_prefetch(&rapida_[clave & (kConjuntosRapida - 1)]);
+    }
+  }
+  void AnticiparEntradaClave(uint64_t clave) const {
+    if (!cpu_) {
+      return;
+    }
+    const ConjuntoRapida& set = rapida_[clave & (kConjuntosRapida - 1)];
+    const Entrada* e = (set.clave0 == clave) ? set.entrada0 : (set.clave1 == clave ? set.entrada1 : nullptr);
+    if (e) {
+      // All hot Buscar() + Usar() fields sit in bytes [0..63] of the 64-byte-aligned Entrada.
+      __builtin_prefetch(e);
+    }
+  }
+  void AnticiparSlot(const uint8_t* datos, uint32_t bytes, uint64_t modo) const {
+    if (cpu_ && bytes) {
+      AnticiparSlotClave(ClaveDe(datos, bytes, modo));
+    }
+  }
+  void AnticiparEntrada(const uint8_t* datos, uint32_t bytes, uint64_t modo) const {
+    if (cpu_ && bytes) {
+      AnticiparEntradaClave(ClaveDe(datos, bytes, modo));
+    }
+  }
 
   template <class Escribir>
-  Resultado Buscar(const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host, Escribir&& escribir) {
+  Resultado BuscarConClave(uint64_t clave, const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host,
+                           Escribir&& escribir, bool exacto = false) {
+    if (!cpu_ || !bytes || bytes_host > bytes_total_ / 8) [[unlikely]] {
+      return {};
+    }
+    const uint64_t direccion = uint64_t(reinterpret_cast<uintptr_t>(datos));
+    const ConjuntoRapida& set = rapida_[clave & (kConjuntosRapida - 1)];
+    Entrada* const hit = (set.clave0 == clave) ? set.entrada0 : (set.clave1 == clave ? set.entrada1 : nullptr);
+    if (hit) [[likely]] {
+      Entrada& e = *hit;
+      if (e.datos == direccion && e.bytes == bytes && e.modo == modo) [[likely]] {
+        if (e.epoca == epoca_) {
+          ++estadisticas_.consultas;
+          e.fotograma = fotograma_;
+          if (e.tam) {
+            ++estadisticas_.aciertos;
+            estadisticas_.bytes_aciertos += bytes;
+            return {&e, gpu_ + e.offset, e.vmin, e.vmax};
+          }
+          return {};
+        }
+        if (e.volatil_hasta > fotograma_) {
+          ++estadisticas_.consultas;
+          e.fotograma = fotograma_;
+          ++estadisticas_.volatiles;
+          return {};
+        }
+        if (e.tam && !exacto && fotograma_ <= e.confiar_hasta) {
+          ++estadisticas_.consultas;
+          e.fotograma = fotograma_;
+          e.epoca = epoca_;
+          ++estadisticas_.confiadas;
+          ++estadisticas_.aciertos;
+          estadisticas_.bytes_aciertos += bytes;
+          return {&e, gpu_ + e.offset, e.vmin, e.vmax};
+        }
+      }
+    }
     uint8_t* destino = nullptr;
-    Resultado r = Consultar(datos, bytes, modo, bytes_host, destino);
+    Resultado r = Consultar(clave, datos, bytes, modo, bytes_host, destino, exacto);
     if (destino) {
       escribir(destino, r.vmin, r.vmax);
       Admitida(r);
     }
     return r;
   }
+
+  template <class Escribir>
+  Resultado Buscar(const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host, Escribir&& escribir,
+                   bool exacto = false) {
+    if (!cpu_ || !bytes || bytes_host > bytes_total_ / 8) [[unlikely]] {
+      return {};
+    }
+    return BuscarConClave(ClaveDe(datos, bytes, modo), datos, bytes, modo, bytes_host,
+                          std::forward<Escribir>(escribir), exacto);
+  }
   // The draw binds it in work `trabajo` (the one being recorded).
   void Usar(Entrada* e, uint64_t trabajo);
 
   const Estadisticas& estadisticas() const { return estadisticas_; }
+  DkGpuAddr gpu() const { return gpu_; }
   uint64_t bytes_usados() const { return bytes_usados_; }
   uint64_t bytes_total() const { return bytes_total_; }
   size_t entradas() const { return tabla_.size(); }
 
-  struct Entrada {
-    uint64_t datos = 0;
-    uint64_t modo = 0;
+  struct alignas(64) Entrada {
+    // --- Hot cache line (bytes 0..63): every field read/written by Buscar() fast path and Usar().
+    uint64_t datos = 0;            // 0..7
+    uint64_t modo = 0;             // 8..15
+    uint64_t epoca = 0;            // 16..23: the last epoch it was checked in
+    uint64_t trabajo = 0;          // 24..31: the last work that bound its block (0: never bound)
+    uint32_t bytes = 0;            // 32..35
+    uint32_t offset = 0;           // 36..39: its block offset
+    uint32_t tam = 0;              // 40..43: its block size (0: none)
+    uint32_t vmin = 0;             // 44..47
+    uint32_t vmax = 0;             // 48..51
+    uint32_t fotograma = 0;        // 52..55: the last frame it was looked up in
+    uint32_t volatil_hasta = 0;    // 56..59: up to this frame it goes to the ring unhashed
+    uint32_t confiar_hasta = 0;    // 60..63: up to this frame it is taken without a check
+    // --- Cold tail (bytes 64+): touched only on hash/recheck/mutation.
     uint64_t huella = 0;
-    uint64_t epoca = 0;           // the last epoch it was checked in
-    uint64_t fotograma = 0;       // the last frame it was looked up in
-    uint64_t trabajo = 0;         // the last work that bound its block (0: never bound)
-    uint64_t volatil_hasta = 0;   // up to this frame it goes to the ring unhashed
-    uint32_t bytes = 0;
-    uint32_t offset = 0, tam = 0;  // its block (tam 0: none)
-    uint32_t vmin = 0, vmax = 0;
     uint32_t cambios = 0;          // content changes in a row
     uint32_t intervalo = 1;        // frames between its checks while it does not change (fh1_dk_geometria_intervalo_max)
-    uint64_t confiar_hasta = 0;    // up to this frame it is taken without a check
+    uint16_t cambios_totales = 0;  // total content mutations ever observed (caps backoff for dynamic ranges)
+    uint8_t vistas_iguales = 0;    // consecutive unchanged sightings before admitting to persistent store
     bool fases_validas = false;    // fases[] describe the stored content (ranges of more than fases_ lines)
+    bool sin_muestra = false;      // sample missed a change on this range: always full-hash it
+    uint8_t fase_muestra = 0;      // next phase to check (rotates on every check, not by frame)
     uint32_t fases[16] = {};       // the hash of each phase of its 64-byte lines (Huellas), folded to 32 bits
   };
 
  private:
-  static constexpr uint64_t kFotogramasVolatil = 64;
+  static constexpr uint32_t kFotogramasVolatil = 64u;
   static constexpr uint32_t kFasesMax = 16;
   static constexpr uint64_t kMuestrasGuardia = 20000;
+  static constexpr uint64_t kDesacuerdosMax = 16;
+
+  // splitmix64 of the identity: the keys are aligned host pointers, which a plain xor would cluster.
+  static inline uint64_t Clave(uint64_t datos, uint32_t bytes, uint64_t modo) {
+    uint64_t x = datos ^ (uint64_t(bytes) * 0x9E3779B97F4A7C15ull) ^ (modo * 0xD1B54A32D192ED03ull);
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ull;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBull;
+    x ^= x >> 31;
+    return x;
+  }
 
   // The whole hash of a range and, when it has more than `n` lines, the hash of each of its `n` phases into fases[].
   static uint64_t Huellas(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t* fases);
   // The hash of one phase of `n`; adds the bytes it read to `leidos`.
   static uint32_t HuellaFase(const uint8_t* datos, uint32_t bytes, uint32_t n, uint32_t fase, uint64_t& leidos);
 
-  Resultado Consultar(const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host, uint8_t*& destino);
+  Resultado Consultar(uint64_t clave, const uint8_t* datos, uint32_t bytes, uint64_t modo, uint32_t bytes_host,
+                      uint8_t*& destino, bool exacto);
   void Admitida(const Resultado& r);
-  // A check found it unchanged: its next interval.
-  void Estable(Entrada& e);
+  // A check found it unchanged: its next interval (with deterministic per-key jitter at ceiling).
+  void Estable(Entrada& e, uint64_t clave);
   bool Reservar(uint32_t bytes, Entrada& e);
   // Gives its block back: at once if no work that bound it can be running, later otherwise.
   void SoltarBloque(Entrada& e);
   void Devolver(uint32_t offset, uint32_t tam);
+  void DevolverLote(const std::vector<std::pair<uint32_t, uint32_t>>& lote);
   bool Terminado(uint64_t trabajo);
   void Desalojar(uint32_t necesarios);
-  void Barrer();
+  void BarrerIncremental();
 
   Nucleo* nucleo_ = nullptr;
   DkMemBlock bloque_ = nullptr;
   uint8_t* cpu_ = nullptr;
   DkGpuAddr gpu_ = 0;
   uint64_t bytes_total_ = 0, bytes_usados_ = 0;
+  uint32_t max_libre_ = 0;
   std::vector<std::pair<uint32_t, uint32_t>> libres_;  // offset, bytes; sorted by offset
+  std::vector<std::pair<uint32_t, uint32_t>> libres_tmp_;    // reusable merge buffer for DevolverLote
+  std::vector<std::pair<uint32_t, uint32_t>> lote_ordenado_; // reusable sorted copy of incoming batch for DevolverLote
+  std::vector<std::pair<uint32_t, uint32_t>> lote_trabajo_;  // reusable batch for NuevoTrabajo / BarrerIncremental / Desalojar
   struct Pendiente {
     uint32_t offset, tam;
     uint64_t trabajo;
   };
   std::deque<Pendiente> pendientes_;
   std::unordered_map<uint64_t, Entrada> tabla_;
-  struct Rapida {
-    uint64_t clave = 0;
-    Entrada* entrada = nullptr;
+  struct alignas(32) ConjuntoRapida {
+    uint64_t clave0 = 0;
+    Entrada* entrada0 = nullptr;
+    uint64_t clave1 = 0;
+    Entrada* entrada1 = nullptr;
   };
-  static constexpr size_t kRapidas = 32768;  // was 8192: ~5,000 ranges looked up a frame out of ~40,000 known collided in it (2026-11-18)
-  std::array<Rapida, kRapidas> rapida_{};
+  // 2-way set-associative front cache (8,192 sets x 2 ways = 16,384 entries, 256 KiB: halves Switch L2 pressure
+  // while keeping both ways in one 32-byte half-cacheline).
+  static constexpr size_t kConjuntosRapida = 8192;
+  std::array<ConjuntoRapida, kConjuntosRapida> rapida_{};
   uint64_t epoca_ = 1;
-  uint64_t fotograma_ = 1;
+  uint32_t fotograma_ = 1;
   uint32_t intervalo_max_ = 1;
   uint64_t trabajo_abierto_ = 0;
   uint64_t terminado_hasta_ = 0;  // every work up to this one is done
-  uint64_t barrido_ = 0;          // frame of the last sweep
+  size_t cubeta_barrido_ = 0;     // incremental bucket cursor for sweep and gentle eviction
   bool muestreo_ = false;
   uint32_t fases_ = 8;
   Estadisticas estadisticas_;
 };
+
+static_assert(offsetof(AlmacenGeometria::Entrada, confiar_hasta) + sizeof(uint32_t) <= 64,
+              "AlmacenGeometria::Entrada hot fields must fit in the first 64-byte cache line");
 
 }  // namespace fh1::deko

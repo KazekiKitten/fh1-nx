@@ -1,0 +1,41 @@
+# FH1-nx memory predictor rules (renut-ultimate Port 756, tools/prefetch_ahead.py).
+# Derived from Switch hardware profile (logs/logs/rex/rex_profile.log via tools/console_waits.py) on Render
+# (Guest 825A6320), Main (Guest 8255AE10), and background sim (Guest 82E217A0). Each rule prefetches 1-2 lines
+# (staying strictly within Cortex-A57's 6 L1 fill buffers; tail lines routed to L2 via `f`).
+
+# sub_823FE980 (Render 825A6320): linked list at loc_823FEB74 (link +0, body reads +8..+44)
+823FEB64 list 0 0
+823FEBF0 list 0 0
+
+# sub_82D18480 (Main 8255AE10): two 24-byte-stride object-pointer array loops (reads obj +0/+4/+8)
+82D184B4 array 24 0
+82D18518 array 24 0
+
+# sub_828AF388 (Main 8255AE10): 4-byte-stride object-pointer array loop (reads obj +16/+32)
+828AF3A4 array 8 0
+
+# sub_82C0B530 + sub_82C0A648 (Main 8255AE10, 1.04%): linked list (link +20) calling virtual on *(node+8)
+82C0B568 list 20 0
+82C0A680 lines 0
+
+# sub_82F2DDC8 (Main 8255AE10, 0.52%): 8-byte-stride linear search loop at loc_82F2DE00
+82F2DE00 ahead 128 256f
+
+# sub_824AFB20 (Main + Render, 1.11% combined): refcount retain virtual call (obj -> vtable -> +8)
+824AFB40 lines 0
+824AFB4C lines 0
+
+# sub_826E1B10 (Render, 0.42%): refcount assign virtual calls (new + old obj -> vtable)
+826E1B24 lines 0
+826E1B48 lines 0
+
+# sub_823E6E70 (Render): object -> vtable +240 dispatch (hides miss behind 3x ld)
+823E6E80 lines 0
+823E6E90 lines 192
+
+# sub_82E75A48 (Main, 0.43%): double-indirection lookup
+82E75A48 lines 0
+82E75A58 lines 0
+
+# sub_82E1D760 (82E217A0, 1.62%): object pointer -> +68 load
+82E1D80C lines 64

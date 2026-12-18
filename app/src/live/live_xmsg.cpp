@@ -1,0 +1,1494 @@
+// FH1-nx: Xbox Live services from a Forza Live server (XLiveBase 0xFC, XGI 0xFB, QoS, Logon).
+// Ported from ForzaHorizon1-ReImagined for Nintendo Switch static-link SDK chaining (FORZA_SDK_ORIG)
+// and hardware CSPRNG (forza::sock::RandomU64).
+
+#include "gamertag_text.h"
+#include "guest_memory_nx.h"
+#include "identity.h"
+#include "live.h"
+#include "platform_socket.h"
+
+#include <rex/cvar.h>
+#include <rex/logging.h>
+#include <rex/ppc/context.h>
+#include <rex/ppc/func.h>
+#include <rex/system/kernel_state.h>
+#include <rex/system/xenumerator.h>
+#include <rex/system/xevent.h>
+#include <rex/system/xmemory.h>
+#include <rex/system/xthread.h>
+#include <rex/system/xtypes.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+using forza::GuestFunc;
+using forza::GuestPtr;
+
+namespace {
+
+constexpr uint32_t kAppXgi = 0xFB;
+constexpr uint32_t kAppXLiveBase = 0xFC;
+constexpr uint32_t kTitleId = 0x4D5309C9;  // Forza Horizon
+constexpr uint32_t kNotOurs = 0xFFFFFFFF;  // handler result: let the SDK answer
+constexpr uint32_t kSuccess = 0;
+constexpr uint32_t kInvalidArg = 0x80070057;  // X_E_INVALIDARG
+constexpr uint32_t kIoPending = 0x3E5;
+
+// X_ONLINE_FRIENDSTATE flags.
+constexpr uint32_t kFriendOnline = 0x1;
+constexpr uint32_t kFriendPlaying = 0x2;
+
+// XSESSION_CREATE flags.
+constexpr uint32_t kSessionHost = 0x1;
+constexpr uint32_t kSessionUsesPresence = 0x2;
+
+constexpr size_t kSessionInfoSize = 0x3C;  // XSESSION_INFO
+constexpr size_t kFriendSize = 0xC4;       // X_ONLINE_FRIEND
+
+bool Trace() {
+  static const bool on = [] {
+    const char* v = std::getenv("FORZA_NETTRACE");
+    return v && *v && *v != '0' && std::string(v) != "packets";
+  }();
+  return on;
+}
+
+uint32_t Load32(const uint8_t* p) {
+  return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+}
+uint64_t Load64(const uint8_t* p) { return uint64_t(Load32(p)) << 32 | Load32(p + 4); }
+void Store32(uint8_t* p, uint32_t v) {
+  p[0] = uint8_t(v >> 24);
+  p[1] = uint8_t(v >> 16);
+  p[2] = uint8_t(v >> 8);
+  p[3] = uint8_t(v);
+}
+void Store64(uint8_t* p, uint64_t v) {
+  Store32(p, uint32_t(v >> 32));
+  Store32(p + 4, uint32_t(v));
+}
+
+uint64_t RandomU64() { return forza::sock::RandomU64(); }
+
+uint64_t FileTimeNow() {
+  using namespace std::chrono;
+  const uint64_t unix_100ns =
+      uint64_t(duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count()) / 100;
+  return unix_100ns + 116444736000000000ull;
+}
+
+// Argument `index` of an X_ARGUMENT_LIST-style block: 16-byte entries {native size u32, pad, ptr u64}.
+uint32_t ArgPointer(const uint8_t* base, uint32_t args, int index) {
+  return Load32(GuestPtr(base, args + 16 * index + 12));
+}
+
+std::vector<uint8_t> IdlePresenceExtra();
+void SetIdlePresence() {
+  forza::LiveSetPresence(kFriendOnline | kFriendPlaying, nullptr, "Forza Horizon",
+                         IdlePresenceExtra());
+}
+
+// --- XLiveBase -------------------------------------------------------------------
+
+uint32_t XStringVerify(uint8_t* base, uint32_t message) {
+  if (!message) return kInvalidArg;
+  const uint32_t task = Load32(GuestPtr(base, message));
+  if (!task) return kInvalidArg;
+  const uint32_t request = Load32(GuestPtr(base, task + 0x18));
+  const uint32_t request_size = Load32(GuestPtr(base, task + 0x1C));
+  const uint32_t results = Load32(GuestPtr(base, task + 0x2C));
+  const uint32_t results_size = Load32(GuestPtr(base, task + 0x30));
+  if (!request || request_size < 12 || !results || results_size < 6) return kInvalidArg;
+  const uint8_t* req_p = GuestPtr(base, request);
+  uint32_t count = uint32_t(req_p[10]) | (uint32_t(req_p[11]) << 8);
+  count = std::min<uint32_t>(count, (results_size - 6) / 4);
+  uint8_t* res_p = GuestPtr(base, results);
+  std::memset(res_p, 0, results_size);
+  res_p[0] = uint8_t(count >> 8);
+  res_p[1] = uint8_t(count);
+  Store32(res_p + 2, results + 6);  // all results stay S_OK
+  return kSuccess;
+}
+
+uint32_t XFriendsCreateEnumerator(uint8_t* base, uint32_t args) {
+  using namespace rex;
+  using namespace rex::system;
+  if (!args) return kInvalidArg;
+  const uint32_t first_ptr = ArgPointer(base, args, 1), count_ptr = ArgPointer(base, args, 2);
+  const uint32_t size_out = ArgPointer(base, args, 3), handle_out = ArgPointer(base, args, 4);
+  if (!handle_out || !size_out || !count_ptr) return kInvalidArg;
+  Store32(GuestPtr(base, handle_out), 0);
+  const uint32_t first = first_ptr ? Load32(GuestPtr(base, first_ptr)) : 0;
+  const uint32_t count = std::min<uint32_t>(Load32(GuestPtr(base, count_ptr)), 100);
+  if (!count) return kInvalidArg;
+  Store32(GuestPtr(base, size_out), count * kFriendSize);
+
+  auto e = make_object<XStaticUntypedEnumerator>(REX_KERNEL_STATE(), count, kFriendSize);
+  if (XFAILED(e->Initialize(0xFFFFFFFF, kAppXLiveBase, 0x58021, 0x58022, 0))) return kInvalidArg;
+  const auto roster = forza::LiveFriendsList();
+  const uint64_t now = FileTimeNow();
+  for (size_t i = first; i < roster.size() && e->item_count() < count; ++i) {
+    const forza::LiveFriend& f = roster[i];
+    uint8_t* item = e->AppendItem();
+    std::memset(item, 0, kFriendSize);
+    Store64(item, f.xuid);
+    forza::StoreGamertag(item + 8, 16, f.gamertag);
+    Store32(item + 0x18, f.state);
+    std::memcpy(item + 0x1C, f.session, 8);  // session id
+    if (f.state & kFriendPlaying) Store32(item + 0x24, kTitleId);
+    Store64(item + 0x28, now);
+    const size_t chars = std::min<size_t>(f.status.size(), 63);
+    for (size_t c = 0; c < chars; ++c) item[0x45 + 2 * c] = uint8_t(f.status[c]);  // UTF-16BE
+    Store32(item + 0x40, uint32_t(chars ? chars + 1 : 0));
+  }
+  std::string names;
+  for (const auto& f : roster) {
+    names += (names.empty() ? "" : ", ") + f.gamertag + (f.state ? "" : " (offline)");
+  }
+  static std::mutex logged_mutex;
+  static std::string logged = "-";
+  std::lock_guard<std::mutex> lock(logged_mutex);
+  if (Trace() || names != logged) {
+    REXLOG_INFO("FORZA_LIVE: the game's friends list: {} of {}: {}", e->item_count(),
+                roster.size(), names.empty() ? "(none)" : names);
+    logged = names;
+  }
+  Store32(GuestPtr(base, handle_out), e->handle());
+  return kSuccess;
+}
+
+constexpr size_t kPresenceSize = 0xA4;
+
+void WritePresence(uint8_t* item, const forza::LiveFriend& f) {
+  std::memset(item, 0, kPresenceSize);
+  Store64(item, f.xuid);
+  Store32(item + 0x8, f.state);
+  std::memcpy(item + 0xC, f.session, 8);  // session id
+  if (f.state & kFriendPlaying) Store32(item + 0x14, kTitleId);
+  Store64(item + 0x18, FileTimeNow());
+  const size_t chars = std::min<size_t>(f.status.size(), 63);
+  for (size_t c = 0; c < chars; ++c) item[0x25 + 2 * c] = uint8_t(f.status[c]);  // UTF-16BE
+  Store32(item + 0x20, uint32_t(chars ? chars + 1 : 0));
+}
+
+uint32_t XPresenceCreateEnumerator(uint8_t* base, uint32_t args) {
+  using namespace rex;
+  using namespace rex::system;
+  if (!args) return kInvalidArg;
+  const uint32_t count_ptr = ArgPointer(base, args, 1), xuids = ArgPointer(base, args, 2);
+  const uint32_t first_ptr = ArgPointer(base, args, 3);
+  const uint32_t size_out = ArgPointer(base, args, 5), handle_out = ArgPointer(base, args, 6);
+  if (!handle_out || !size_out || !count_ptr || !xuids) return kInvalidArg;
+  Store32(GuestPtr(base, handle_out), 0);
+  const uint32_t count = std::min<uint32_t>(Load32(GuestPtr(base, count_ptr)), 100);
+  const uint32_t first = first_ptr ? Load32(GuestPtr(base, first_ptr)) : 0;
+  if (!count) return kInvalidArg;
+  Store32(GuestPtr(base, size_out), count * kPresenceSize);
+  auto e = make_object<XStaticUntypedEnumerator>(REX_KERNEL_STATE(), count, kPresenceSize);
+  if (XFAILED(e->Initialize(0, kAppXLiveBase, 0x5801A, 0x5801B, 0))) return kInvalidArg;
+  const auto roster = forza::LiveRoster();
+  for (uint32_t i = first; i < count; ++i) {
+    const uint64_t xuid = Load64(GuestPtr(base, xuids + 8 * i));
+    for (const auto& f : roster) {
+      if (f.xuid == xuid) {
+        WritePresence(e->AppendItem(), f);
+        break;
+      }
+    }
+  }
+  if (Trace()) {
+    REXLOG_INFO("FORZA_LIVE: presence of {} players: {} known", count, e->item_count());
+  }
+  Store32(GuestPtr(base, handle_out), e->handle());
+  return kSuccess;
+}
+
+// --- XGI sessions ----------------------------------------------------------------
+
+struct HostedSession {
+  uint8_t info[kSessionInfoSize] = {};
+  uint32_t flags = 0;
+  uint32_t max_public = 0, max_private = 0;
+  uint32_t filled_public = 0, filled_private = 0;
+  uint64_t order = 0;
+  uint32_t playlist = 0;
+  std::vector<uint8_t> qos;
+  std::vector<uint64_t> members;
+};
+
+std::mutex sessions_mutex;
+std::unordered_map<uint32_t, HostedSession> hosted_sessions;
+std::unordered_map<uint64_t, std::vector<uint8_t>> qos_data;
+uint64_t session_order = 0;
+forza::social_presence::Car local_car_details;
+uint64_t local_car_session = 0;
+uint8_t joined_session[kSessionInfoSize] = {};
+std::unordered_map<uint32_t, HostedSession> guest_sessions;
+
+uint64_t SessionId(const uint8_t* info) { return Load64(info); }
+
+uint64_t CurrentInteractiveSessionIdLocked() {
+  const HostedSession* best = nullptr;
+  for (const auto* sessions : {&hosted_sessions, &guest_sessions}) {
+    for (const auto& [object, s] : *sessions) {
+      if (forza::social_presence::InteractiveSession(s.flags, SessionId(s.info)) &&
+          (!best || s.order > best->order)) {
+        best = &s;
+      }
+    }
+  }
+  return best ? SessionId(best->info) : 0;
+}
+
+void PublishMatchLocked();
+void PublishStandbyLocked();
+uint32_t SearchedPlaylistLocked();
+std::vector<uint8_t> FoundQos(uint64_t session_id);
+
+std::vector<uint8_t> PresenceExtra(const HostedSession& s) {
+  std::vector<uint8_t> extra = {uint8_t(std::min<uint32_t>(s.max_public, 255)),
+                                uint8_t(std::min<uint32_t>(s.max_private, 255)),
+                                uint8_t(std::min<uint32_t>(s.filled_public, 255)),
+                                uint8_t(std::min<uint32_t>(s.filled_private, 255))};
+  auto it = qos_data.find(SessionId(s.info));
+  const size_t size = it == qos_data.end() ? 0 : std::min<size_t>(it->second.size(), 1000);
+  extra.push_back(uint8_t(size >> 8));
+  extra.push_back(uint8_t(size));
+  if (size) extra.insert(extra.end(), it->second.begin(), it->second.begin() + size);
+  if (local_car_session == SessionId(s.info)) {
+    forza::social_presence::Append(extra, local_car_details);
+  }
+  return extra;
+}
+
+std::vector<uint8_t> IdlePresenceExtra() {
+  std::vector<uint8_t> extra(6);
+  if (local_car_session == CurrentInteractiveSessionIdLocked()) {
+    forza::social_presence::Append(extra, local_car_details);
+  }
+  return extra;
+}
+
+void PublishPresenceLocked() {
+  const HostedSession* best = nullptr;
+  for (const auto& [object, s] : hosted_sessions) {
+    const bool joinable = forza::social_presence::JoinState(s.flags) != 0;
+    if (joinable && (!best || s.order > best->order)) best = &s;
+  }
+  if (!best) {
+    SetIdlePresence();
+    return;
+  }
+  const uint32_t state = forza::social_presence::JoinState(best->flags);
+  forza::LiveSetPresence(state, best->info, "Forza Horizon", PresenceExtra(*best));
+}
+
+void XSessionCreate(uint8_t* base, uint32_t buffer) {
+  const uint32_t object = Load32(GuestPtr(base, buffer));
+  const uint32_t flags = Load32(GuestPtr(base, buffer + 4));
+  const uint32_t info_ptr = Load32(GuestPtr(base, buffer + 20));
+  const uint32_t nonce_ptr = Load32(GuestPtr(base, buffer + 24));
+  if (!info_ptr) return;
+  if (!(flags & kSessionHost)) {
+    HostedSession g{};
+    g.flags = flags;
+    g.max_public = Load32(GuestPtr(base, buffer + 8));
+    g.max_private = Load32(GuestPtr(base, buffer + 12));
+    std::memcpy(g.info, GuestPtr(base, info_ptr), kSessionInfoSize);
+    REXLOG_INFO("FORZA_LIVE: joining session {:016X} (flags {:08X}, {} public + {} private slots)",
+                SessionId(g.info), flags, g.max_public, g.max_private);
+    g.qos = FoundQos(SessionId(g.info));
+    std::lock_guard<std::mutex> lock(sessions_mutex);
+    std::memcpy(joined_session, g.info, kSessionInfoSize);
+    g.order = ++session_order;
+    g.playlist = SearchedPlaylistLocked();
+    guest_sessions[object] = g;
+    PublishStandbyLocked();
+    PublishPresenceLocked();
+    return;
+  }
+  HostedSession s{};
+  s.flags = flags;
+  s.max_public = Load32(GuestPtr(base, buffer + 8));
+  s.max_private = Load32(GuestPtr(base, buffer + 12));
+  Store64(s.info, RandomU64());
+  s.info[0] = uint8_t((s.info[0] & 0x0F) | 0x80);  // XNET_XNKID_ONLINE_PEER
+  forza::LiveSelfXnAddr(s.info + 8);
+  Store64(s.info + 0x2C, RandomU64());
+  Store64(s.info + 0x34, RandomU64());
+  std::memcpy(GuestPtr(base, info_ptr), s.info, kSessionInfoSize);
+  if (nonce_ptr) Store64(GuestPtr(base, nonce_ptr), RandomU64());
+  REXLOG_INFO("FORZA_LIVE: hosting session {:016X} (flags {:08X}, {} public + {} private slots)",
+              SessionId(s.info), flags, s.max_public, s.max_private);
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  s.order = ++session_order;
+  hosted_sessions[object] = s;
+  PublishPresenceLocked();
+  PublishMatchLocked();
+}
+
+void XSessionDelete(uint8_t* base, uint32_t buffer) {
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  const uint32_t object = Load32(GuestPtr(base, buffer));
+  if (auto g = guest_sessions.find(object); g != guest_sessions.end()) {
+    qos_data.erase(SessionId(g->second.info));
+    guest_sessions.erase(g);
+    PublishStandbyLocked();
+    PublishPresenceLocked();
+  }
+  auto it = hosted_sessions.find(object);
+  if (it == hosted_sessions.end()) return;
+  qos_data.erase(SessionId(it->second.info));
+  hosted_sessions.erase(it);
+  PublishPresenceLocked();
+  PublishMatchLocked();
+}
+
+void XSessionModify(uint8_t* base, uint32_t buffer) {
+  constexpr uint32_t kModifiers = 0xF00;
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  auto it = hosted_sessions.find(Load32(GuestPtr(base, buffer)));
+  if (it == hosted_sessions.end()) return;
+  it->second.flags =
+      (it->second.flags & ~kModifiers) | (Load32(GuestPtr(base, buffer + 4)) & kModifiers);
+  it->second.max_public = Load32(GuestPtr(base, buffer + 8));
+  it->second.max_private = Load32(GuestPtr(base, buffer + 12));
+  REXLOG_INFO("FORZA_LIVE: session {:016X} modified: flags {:08X}, {} public + {} private slots",
+              SessionId(it->second.info), it->second.flags, it->second.max_public,
+              it->second.max_private);
+  PublishPresenceLocked();
+  PublishMatchLocked();
+}
+
+void XSessionMembers(uint8_t* base, uint32_t buffer, bool join) {
+  const uint32_t count = Load32(GuestPtr(base, buffer + 4));
+  const uint32_t privates = Load32(GuestPtr(base, buffer + 16));
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  const uint32_t object = Load32(GuestPtr(base, buffer));
+  auto it = hosted_sessions.find(object);
+  const bool hosted = it != hosted_sessions.end();
+  auto guest = guest_sessions.find(object);
+  if (!hosted && guest == guest_sessions.end()) return;
+  HostedSession& s = hosted ? it->second : guest->second;
+  const uint32_t xuids = Load32(GuestPtr(base, buffer + 8));
+  for (uint32_t i = 0; i < count && i < 16; ++i) {
+    const uint64_t xuid = xuids ? SessionId(GuestPtr(base, xuids + 8 * i)) : forza::IdentityXuid();
+    if (xuid) {
+      const auto member = std::find(s.members.begin(), s.members.end(), xuid);
+      if (join && member == s.members.end()) s.members.push_back(xuid);
+      if (!join && member != s.members.end()) s.members.erase(member);
+    }
+    const bool is_private = join && privates && Load32(GuestPtr(base, privates + 4 * i)) != 0;
+    uint32_t& filled = is_private ? s.filled_private : s.filled_public;
+    if (join) {
+      ++filled;
+    } else if (s.filled_public) {
+      --s.filled_public;
+    } else if (s.filled_private) {
+      --s.filled_private;
+    }
+  }
+  REXLOG_INFO("FORZA_LIVE: {} session {:016X}: {} {} player(s), {}/{} public slots filled",
+              hosted ? "hosted" : "joined", SessionId(s.info), join ? "joined" : "left", count,
+              s.filled_public, s.max_public);
+  if (!hosted) return;
+  PublishPresenceLocked();
+  PublishMatchLocked();
+}
+
+void XSessionMigrateHost(uint8_t* base, uint32_t buffer) {
+  const uint32_t object = Load32(GuestPtr(base, buffer));
+  const uint32_t info_ptr = Load32(GuestPtr(base, buffer + 4));
+  const uint32_t user = Load32(GuestPtr(base, buffer + 8));
+  if (!info_ptr) return;
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  auto guest = guest_sessions.find(object);
+  if (user == 0xFF) {
+    if (guest != guest_sessions.end()) {
+      std::memcpy(guest->second.info, GuestPtr(base, info_ptr), kSessionInfoSize);
+    }
+    std::memcpy(joined_session, GuestPtr(base, info_ptr), kSessionInfoSize);
+    REXLOG_INFO("FORZA_LIVE: host migration: session {:016X} has a new host",
+                SessionId(GuestPtr(base, info_ptr)));
+    return;
+  }
+  HostedSession s{};
+  if (guest != guest_sessions.end()) {
+    s = guest->second;
+    guest_sessions.erase(guest);
+  } else if (hosted_sessions.count(object)) {
+    s = hosted_sessions[object];
+  } else {
+    std::memcpy(s.info, joined_session, kSessionInfoSize);
+    s.flags = 0x2D;
+    s.max_public = 8;
+  }
+  s.flags |= kSessionHost;
+  forza::LiveSelfXnAddr(s.info + 8);
+  std::memcpy(GuestPtr(base, info_ptr), s.info, kSessionInfoSize);
+  s.order = ++session_order;
+  if (!s.playlist) s.playlist = SearchedPlaylistLocked();
+  hosted_sessions[object] = s;
+  REXLOG_INFO("FORZA_LIVE: host migration: we host session {:016X} now (flags {:08X}, {}/{} "
+              "public slots filled)",
+              SessionId(s.info), s.flags, s.filled_public, s.max_public);
+  PublishPresenceLocked();
+  PublishMatchLocked();
+  PublishStandbyLocked();
+}
+
+uint32_t XSessionSearch(uint8_t* base, const std::vector<uint64_t>& ids, uint32_t results,
+                        uint32_t results_size) {
+  constexpr uint32_t kResultSize = 0x5C;
+  if (!results || results_size < 8) return kInvalidArg;
+  std::memset(GuestPtr(base, results), 0, results_size);
+  Store32(GuestPtr(base, results + 4), results + 8);
+  const auto roster = forza::LiveRoster();
+  uint32_t found = 0;
+  for (uint64_t id : ids) {
+    for (const auto& f : roster) {
+      if (!id || SessionId(f.session) != id) continue;
+      if (8 + (found + 1) * kResultSize > results_size) break;
+      uint8_t* r = GuestPtr(base, results + 8 + found * kResultSize);
+      std::memcpy(r, f.session, kSessionInfoSize);
+      if (f.extra.size() >= 4) {
+        const uint32_t max_public = f.extra[0], max_private = f.extra[1];
+        const uint32_t filled_public = f.extra[2], filled_private = f.extra[3];
+        Store32(r + 0x3C, max_public > filled_public ? max_public - filled_public : 0);
+        Store32(r + 0x40, max_private > filled_private ? max_private - filled_private : 0);
+        Store32(r + 0x44, filled_public);
+        Store32(r + 0x48, filled_private);
+      }
+      ++found;
+      break;
+    }
+  }
+  Store32(GuestPtr(base, results), found);
+  if (Trace()) REXLOG_INFO("FORZA_LIVE: session search: {} of {} found", found, ids.size());
+  return kSuccess;
+}
+
+uint32_t XSessionSearchByIds(uint8_t* base, uint32_t buffer) {
+  const uint32_t count = std::min<uint32_t>(Load32(GuestPtr(base, buffer + 4)), 100);
+  const uint32_t ids_ptr = Load32(GuestPtr(base, buffer + 8));
+  std::vector<uint64_t> ids;
+  for (uint32_t i = 0; i < count && ids_ptr; ++i) {
+    ids.push_back(Load64(GuestPtr(base, ids_ptr + 8 * i)));
+  }
+  return XSessionSearch(base, ids, Load32(GuestPtr(base, buffer + 16)),
+                        Load32(GuestPtr(base, buffer + 12)));
+}
+
+uint32_t XSessionSearchById(uint8_t* base, uint32_t buffer) {
+  const uint64_t id = Load64(GuestPtr(base, buffer + 4));
+  return XSessionSearch(base, {id}, Load32(GuestPtr(base, buffer + 16)),
+                        Load32(GuestPtr(base, buffer + 12)));
+}
+
+}  // namespace
+
+std::vector<uint64_t> forza::LiveSessionIds() {
+  std::vector<uint64_t> ids;
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  for (const auto* map : {&hosted_sessions, &guest_sessions}) {
+    for (const auto& [object, s] : *map) {
+      const uint64_t id = SessionId(s.info);
+      if (id && std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+    }
+  }
+  return ids;
+}
+
+std::optional<forza::LiveSessionView> forza::LiveCurrentSession() {
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  const HostedSession* best = nullptr;
+  bool host = false;
+  for (const auto* map : {&hosted_sessions, &guest_sessions}) {
+    for (const auto& [object, s] : *map) {
+      if (!social_presence::InteractiveSession(s.flags, SessionId(s.info)) ||
+          (best && s.order <= best->order)) {
+        continue;
+      }
+      best = &s;
+      host = map == &hosted_sessions;
+    }
+  }
+  if (!best) return std::nullopt;
+  LiveSessionView view;
+  view.id = SessionId(best->info);
+  view.flags = best->flags;
+  view.hosted = host;
+  view.players = best->members.empty() ? best->filled_public + best->filled_private
+                                       : uint32_t(best->members.size());
+  view.capacity = best->max_public + best->max_private;
+  std::copy_n(best->info, view.info.size(), view.info.begin());
+  view.members = best->members;
+  if (local_car_session == view.id) view.local_car = local_car_details;
+  return view;
+}
+
+void forza::LiveSetCarDetails(const social_presence::Car& car) {
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  const auto session = CurrentInteractiveSessionIdLocked();
+  if (local_car_details == car && local_car_session == session) return;
+  local_car_details = car;
+  local_car_session = session;
+  PublishPresenceLocked();
+}
+
+namespace {
+
+bool InviteSession(uint8_t* out) {
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  const HostedSession* best = nullptr;
+  for (const auto& [object, s] : hosted_sessions) {
+    if ((s.flags & kSessionUsesPresence) && (!best || s.order > best->order)) best = &s;
+  }
+  if (best) {
+    std::memcpy(out, best->info, kSessionInfoSize);
+    return true;
+  }
+  std::memcpy(out, joined_session, kSessionInfoSize);
+  for (size_t i = 0; i < 8; ++i) {
+    if (out[i]) return true;
+  }
+  return false;
+}
+
+uint32_t XInviteSend(uint8_t* base, uint32_t message) {
+  if (!message) return kInvalidArg;
+  const uint32_t task = Load32(GuestPtr(base, message));
+  if (!task) return kInvalidArg;
+  const uint32_t request = Load32(GuestPtr(base, task + 0x18));
+  const uint32_t size = Load32(GuestPtr(base, task + 0x1C));
+  if (!request || size < 8) return kInvalidArg;
+  const uint32_t count = std::min<uint32_t>(Load32(GuestPtr(base, request + 4)), (size - 8) / 8);
+  uint8_t session[kSessionInfoSize];
+  if (!InviteSession(session)) return 0x80155206;  // X_ONLINE_E_SESSION_NOT_FOUND
+  REXLOG_INFO("FORZA_LIVE: XInviteSend for {} players: opening native HostUi invite picker", count);
+  forza::LiveOpenInvitePicker(session, "XInviteSend");
+  return kSuccess;
+}
+
+uint32_t XInviteGetAcceptedInfo(uint8_t* base, uint32_t args) {
+  if (!args) return kInvalidArg;
+  const uint32_t info = ArgPointer(base, args, 1);
+  forza::LiveInvite invite;
+  if (!info) return 0x80155206;
+  if (!forza::LiveTakeInvite(invite)) {
+    if (!forza::LoaderTakeBootInvite(GuestPtr(base, info))) return 0x80155206;
+    REXLOG_INFO("FORZA_LIVE: joining the game of the invite accepted before the restart");
+    return kSuccess;
+  }
+  std::memset(GuestPtr(base, info), 0, 0x54);
+  Store64(GuestPtr(base, info), forza::IdentityXuid());
+  Store64(GuestPtr(base, info + 8), invite.inviter_xuid);
+  Store32(GuestPtr(base, info + 0x10), kTitleId);
+  std::memcpy(GuestPtr(base, info + 0x14), invite.session, kSessionInfoSize);
+  Store32(GuestPtr(base, info + 0x50), 1);
+  REXLOG_INFO("FORZA_LIVE: joining {}'s game", invite.inviter);
+  return kSuccess;
+}
+
+// --- Matchmaking ---------------------------------------------------------------------
+
+constexpr uint32_t kSessionUsesMatchmaking = 0x8;
+constexpr uint32_t kPropertyHopper = 0x10000015;
+constexpr uint32_t kPropertyForzaHopper = 0x10000030;
+
+struct UserValue {
+  uint8_t type = 0;
+  uint8_t value[8] = {};
+};
+std::unordered_map<uint32_t, UserValue> user_properties;
+std::unordered_map<uint32_t, uint32_t> user_contexts;
+std::unordered_map<uint32_t, uint32_t> local_activity;
+bool match_published = false;
+bool standby_published = false;
+bool standby_game_host = false;
+uint32_t match_playlist = 0;
+std::atomic<uint32_t> match_playlist_now{0};
+
+struct FoundSession {
+  uint64_t xuid = 0;
+  uint8_t info[kSessionInfoSize] = {};
+  uint8_t slots[4] = {};
+  std::vector<std::pair<uint32_t, UserValue>> properties;
+  std::vector<std::pair<uint32_t, uint32_t>> contexts;
+  std::vector<uint8_t> qos;
+};
+std::mutex match_mutex;
+std::condition_variable match_answered;
+uint32_t match_request = 0, match_answer = 0;
+std::vector<FoundSession> match_results;
+uint32_t match_partial_request = 0;
+std::vector<FoundSession> match_partial;
+std::unordered_map<uint64_t, std::vector<uint8_t>> found_qos;
+
+void XUserSetProperty(uint8_t* base, uint32_t buffer) {
+  const uint32_t id = Load32(GuestPtr(base, buffer + 16));
+  const uint32_t size = Load32(GuestPtr(base, buffer + 20));
+  const uint32_t value = Load32(GuestPtr(base, buffer + 24));
+  const uint8_t type = uint8_t(id >> 28);
+  if (!value || type == 4 || type == 6 || size > 8) return;
+  UserValue v;
+  v.type = type;
+  std::memcpy(v.value, GuestPtr(base, value), size);
+  if (Trace()) REXLOG_INFO("NETTRACE XUserSetProperty {:08X} = {:08X}", id, Load32(v.value));
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  user_properties[id] = v;
+  const uint32_t key = Load32(v.value);
+  if (id != kPropertyForzaHopper || key == 0xFFFFFFFF) return;
+  bool changed = false;
+  for (auto& [object, g] : guest_sessions) {
+    if ((g.flags & kSessionUsesMatchmaking) && g.playlist != key) {
+      g.playlist = key;
+      changed = true;
+    }
+  }
+  if (changed && standby_published) PublishStandbyLocked();
+}
+
+void XUserSetContext(uint8_t* base, uint32_t buffer) {
+  if (Trace()) {
+    REXLOG_INFO("NETTRACE XUserSetContext {:08X} = {:08X}", Load32(GuestPtr(base, buffer + 16)),
+                Load32(GuestPtr(base, buffer + 20)));
+  }
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  user_contexts[Load32(GuestPtr(base, buffer + 16))] = Load32(GuestPtr(base, buffer + 20));
+}
+
+uint32_t PlaylistLocked() {
+  auto it = user_properties.find(kPropertyForzaHopper);
+  if (it == user_properties.end()) it = user_properties.find(kPropertyHopper);
+  return it == user_properties.end() ? match_playlist : Load32(it->second.value);
+}
+
+std::vector<uint8_t> MatchRecord(uint8_t op, uint32_t playlist, const uint8_t* info,
+                                 const HostedSession& s, const std::vector<uint8_t>& qos) {
+  std::vector<uint8_t> body(5);
+  body[0] = op;
+  Store32(body.data() + 1, playlist);
+  body.insert(body.end(), info, info + kSessionInfoSize);
+  for (uint32_t n : {s.max_public, s.max_private, s.filled_public, s.filled_private}) {
+    body.push_back(uint8_t(std::min<uint32_t>(n, 255)));
+  }
+  body.push_back(uint8_t(std::min<size_t>(user_properties.size(), 32)));
+  size_t count = 0;
+  for (const auto& [id, v] : user_properties) {
+    if (count++ == 32) break;
+    body.resize(body.size() + 13);
+    uint8_t* p = body.data() + body.size() - 13;
+    Store32(p, id);
+    p[4] = v.type;
+    std::memcpy(p + 5, v.value, 8);
+  }
+  body.push_back(uint8_t(std::min<size_t>(user_contexts.size(), 32)));
+  count = 0;
+  for (const auto& [id, value] : user_contexts) {
+    if (count++ == 32) break;
+    body.resize(body.size() + 8);
+    Store32(body.data() + body.size() - 8, id);
+    Store32(body.data() + body.size() - 4, value);
+  }
+  const size_t size = std::min<size_t>(qos.size(), 1000);
+  body.push_back(uint8_t(size >> 8));
+  body.push_back(uint8_t(size));
+  body.insert(body.end(), qos.begin(), qos.begin() + size);
+  return body;
+}
+
+void PublishMatchLocked() {
+  const HostedSession* best = nullptr;
+  for (const auto& [object, s] : hosted_sessions) {
+    if ((s.flags & kSessionUsesMatchmaking) && (!best || s.order > best->order)) best = &s;
+  }
+  if (!best) {
+    if (match_published) forza::LiveSendMatch(false, {0});
+    match_published = false;
+    return;
+  }
+  auto it = qos_data.find(SessionId(best->info));
+  const uint32_t playlist = best->playlist ? best->playlist : PlaylistLocked();
+  forza::LiveSendMatch(
+      false, MatchRecord(1, playlist, best->info, *best,
+                         it == qos_data.end() ? std::vector<uint8_t>() : it->second));
+  match_published = true;
+}
+
+void PublishStandbyLocked() {
+  const HostedSession* best = nullptr;
+  for (const auto& [object, g] : guest_sessions) {
+    if ((g.flags & kSessionUsesMatchmaking) && (!best || g.order > best->order)) best = &g;
+  }
+  if (!best) {
+    if (standby_published) forza::LiveSendMatch(false, {3});
+    standby_published = false;
+    standby_game_host = false;
+    return;
+  }
+  uint8_t info[kSessionInfoSize];
+  std::memcpy(info, best->info, kSessionInfoSize);
+  forza::LiveSelfXnAddr(info + 8);
+  HostedSession slots = *best;
+  slots.filled_public = 1;
+  slots.filled_private = 0;
+  forza::LiveSendMatch(false, MatchRecord(standby_game_host ? 4 : 2, best->playlist, info, slots,
+                                          best->qos));
+  standby_published = true;
+}
+
+uint32_t SearchedPlaylistLocked() { return match_playlist; }
+
+std::vector<uint8_t> FoundQos(uint64_t session_id) {
+  std::lock_guard<std::mutex> lock(match_mutex);
+  auto it = found_qos.find(session_id);
+  return it == found_qos.end() ? std::vector<uint8_t>() : it->second;
+}
+
+bool ParseRecord(const uint8_t* p, size_t n, FoundSession& s) {
+  size_t pos = kSessionInfoSize + 4;
+  if (n < pos + 1) return false;
+  std::memcpy(s.info, p, kSessionInfoSize);
+  std::memcpy(s.slots, p + kSessionInfoSize, 4);
+  for (size_t i = 0, count = p[pos++]; i < count; ++i, pos += 13) {
+    if (pos + 13 > n) return false;
+    UserValue v;
+    v.type = p[pos + 4];
+    std::memcpy(v.value, p + pos + 5, 8);
+    s.properties.emplace_back(Load32(p + pos), v);
+  }
+  if (pos + 1 > n) return false;
+  for (size_t i = 0, count = p[pos++]; i < count; ++i, pos += 8) {
+    if (pos + 8 > n) return false;
+    s.contexts.emplace_back(Load32(p + pos), Load32(p + pos + 4));
+  }
+  if (pos + 2 > n) return false;
+  const size_t qos = (size_t(p[pos]) << 8) | p[pos + 1];
+  if (pos + 2 + qos > n) return false;
+  s.qos.assign(p + pos + 2, p + pos + 2 + qos);
+  return true;
+}
+
+uint32_t SearchSessions(uint8_t* base, uint32_t procedure, uint32_t max_results,
+                        uint32_t property_count, uint32_t properties, uint32_t results_size,
+                        uint32_t results) {
+  constexpr uint32_t kResultSize = 0x5C, kPropertySize = 0x18;
+  if (!results || results_size < 8) return kInvalidArg;
+  uint32_t playlist = 0;
+  for (uint32_t i = 0; i < property_count && i < 64 && properties; ++i) {
+    const uint8_t* prop = GuestPtr(base, properties + kPropertySize * i);
+    if (Load32(prop) == kPropertyHopper || Load32(prop) == kPropertyForzaHopper) {
+      playlist = Load32(prop + 0x10);
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lock(sessions_mutex);
+    if (playlist != match_playlist) {
+      match_playlist = playlist;
+      match_playlist_now.store(playlist, std::memory_order_relaxed);
+      PublishMatchLocked();
+    }
+  }
+  std::vector<FoundSession> found;
+  {
+    std::unique_lock<std::mutex> lock(match_mutex);
+    const uint32_t request = ++match_request;
+    std::vector<uint8_t> body(8);
+    Store32(body.data(), playlist);
+    Store32(body.data() + 4, request);
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      if (!forza::LiveSendMatch(true, body)) break;
+      if (match_answered.wait_for(lock, std::chrono::milliseconds(400),
+                                  [&] { return match_answer == request; })) {
+        found = match_results;
+        break;
+      }
+    }
+    if (match_answer != request && match_partial_request == request) found = match_partial;
+  }
+  std::memset(GuestPtr(base, results), 0, results_size);
+  const uint32_t count = std::min<uint32_t>(
+      {uint32_t(found.size()), max_results, (results_size - 8) / kResultSize});
+  Store32(GuestPtr(base, results), count);
+  Store32(GuestPtr(base, results + 4), results + 8);
+  uint32_t extra = results + 8 + count * kResultSize;
+  const uint32_t end = results + results_size;
+  for (uint32_t i = 0; i < count; ++i) {
+    const FoundSession& s = found[i];
+    uint8_t* r = GuestPtr(base, results + 8 + i * kResultSize);
+    std::memcpy(r, s.info, kSessionInfoSize);
+    Store32(r + 0x3C, s.slots[0] > s.slots[2] ? s.slots[0] - s.slots[2] : 0);
+    Store32(r + 0x40, s.slots[1] > s.slots[3] ? s.slots[1] - s.slots[3] : 0);
+    Store32(r + 0x44, s.slots[2]);
+    Store32(r + 0x48, s.slots[3]);
+    const uint32_t props_size = uint32_t(s.properties.size()) * kPropertySize;
+    const uint32_t contexts_size = uint32_t(s.contexts.size()) * 8;
+    if (extra + props_size + contexts_size > end) continue;
+    Store32(r + 0x4C, uint32_t(s.properties.size()));
+    Store32(r + 0x50, uint32_t(s.contexts.size()));
+    Store32(r + 0x54, extra);
+    for (const auto& [id, v] : s.properties) {
+      Store32(GuestPtr(base, extra), id);
+      *GuestPtr(base, extra + 8) = v.type;
+      std::memcpy(GuestPtr(base, extra + 0x10), v.value, 8);
+      extra += kPropertySize;
+    }
+    Store32(r + 0x58, extra);
+    for (const auto& [id, value] : s.contexts) {
+      Store32(GuestPtr(base, extra), id);
+      Store32(GuestPtr(base, extra + 4), value);
+      extra += 8;
+    }
+  }
+  REXLOG_INFO("FORZA_LIVE: matchmaking search (procedure {}, key {}): {} sessions", procedure,
+              playlist, count);
+  return kSuccess;
+}
+
+uint32_t XSessionSearchWeighted(uint8_t* base, uint32_t buffer) {
+  const uint8_t* b = GuestPtr(base, buffer);
+  return SearchSessions(base, Load32(b), Load32(b + 8), Load32(b + 0x18) >> 16,
+                        Load32(b + 0x1C), Load32(b + 0x24), Load32(b + 0x28));
+}
+
+uint32_t XSessionSearchPlain(uint8_t* base, uint32_t buffer) {
+  const uint8_t* b = GuestPtr(base, buffer);
+  std::string query;
+  for (uint32_t i = 0, n = Load32(b + 12) >> 16; i < n && i < 16 && Load32(b + 16); ++i) {
+    const uint8_t* prop = GuestPtr(base, Load32(b + 16) + 0x18 * i);
+    query += fmt::format(" {:08X}={:X}", Load32(prop), Load32(prop + 0x10));
+  }
+  for (uint32_t i = 0, n = Load32(b + 12) & 0xFFFF; i < n && i < 16 && Load32(b + 20); ++i) {
+    const uint8_t* ctx = GuestPtr(base, Load32(b + 20) + 8 * i);
+    query += fmt::format(" {:08X}:{:X}", Load32(ctx), Load32(ctx + 4));
+  }
+  REXLOG_INFO("FORZA_LIVE: XSessionSearch procedure {} max {}:{}", Load32(b), Load32(b + 8), query);
+  return SearchSessions(base, Load32(b), Load32(b + 8), Load32(b + 12) >> 16, Load32(b + 16),
+                        Load32(b + 24), Load32(b + 28));
+}
+
+// --- Xbox LIVE stats (TrueSkill 0xFFFF0000) ------------------------------------------
+
+struct StatsColumn {
+  uint16_t id = 0;
+  uint8_t type = 0;
+  uint8_t value[8] = {};
+};
+struct StatsRow {
+  uint64_t xuid = 0;
+  uint32_t rank = 0;
+  uint64_t rating = 0;
+  std::string gamertag;
+  std::vector<StatsColumn> columns;
+};
+struct StatsView {
+  uint32_t id = 0, total = 0;
+  std::vector<StatsRow> rows;
+};
+std::mutex stats_mutex;
+std::condition_variable stats_answered;
+uint32_t stats_request = 0, stats_answer = 0;
+std::vector<StatsView> stats_views;
+
+void Put32(std::vector<uint8_t>& out, uint32_t v) {
+  for (int i = 3; i >= 0; --i) out.push_back(uint8_t(v >> (8 * i)));
+}
+void Put64(std::vector<uint8_t>& out, uint64_t v) {
+  Put32(out, uint32_t(v >> 32));
+  Put32(out, uint32_t(v));
+}
+
+uint32_t XSessionWriteStats(uint8_t* base, uint32_t buffer) {
+  const uint8_t* b = GuestPtr(base, buffer);
+  const uint32_t object = Load32(b), count = std::min<uint32_t>(Load32(b + 16), 16);
+  const uint32_t views = Load32(b + 20);
+  const uint64_t xuid = Load64(b + 8);
+  uint64_t session = 0;
+  {
+    std::lock_guard<std::mutex> lock(sessions_mutex);
+    if (auto it = hosted_sessions.find(object); it != hosted_sessions.end()) {
+      session = SessionId(it->second.info);
+    } else if (auto g = guest_sessions.find(object); g != guest_sessions.end()) {
+      session = SessionId(g->second.info);
+    }
+  }
+  std::vector<uint8_t> body{1};
+  Put64(body, session);
+  Put64(body, xuid);
+  body.push_back(uint8_t(views ? count : 0));
+  std::string text;
+  for (uint32_t v = 0; v < count && views; ++v) {
+    const uint8_t* view = GuestPtr(base, views + 12 * v);
+    const uint32_t props = Load32(view + 8);
+    const uint32_t n = props ? std::min<uint32_t>(Load32(view + 4), 64) : 0;
+    Put32(body, Load32(view));
+    body.push_back(uint8_t(n));
+    text += fmt::format(" view {:08X}:", Load32(view));
+    for (uint32_t i = 0; i < n; ++i) {
+      const uint8_t* prop = GuestPtr(base, props + 0x18 * i);
+      Put32(body, Load32(prop));
+      body.push_back(prop[8]);
+      body.insert(body.end(), prop + 0x10, prop + 0x18);
+      text += fmt::format(" {:08X}={:X}", Load32(prop), Load32(prop + 0x10));
+    }
+  }
+  forza::LiveSendStats(body);
+  REXLOG_INFO("FORZA_LIVE: XSessionWriteStats session {:016X} XUID {:016X}:{}", session, xuid,
+              text);
+  return kSuccess;
+}
+
+uint32_t XUserReadStats(uint8_t* base, uint32_t buffer) {
+  const uint8_t* b = GuestPtr(base, buffer);
+  const uint32_t xuid_count = Load32(b + 4), xuids = Load32(b + 8);
+  const uint32_t spec_count = Load32(b + 12), specs = Load32(b + 16);
+  const uint32_t results_size = Load32(b + 20), results = Load32(b + 24);
+  if (!results || xuid_count > 100 || spec_count > 64) return kNotOurs;
+  uint32_t needed = 8 + 16 * spec_count;
+  for (uint32_t v = 0; v < spec_count; ++v) {
+    const uint32_t columns = std::min<uint32_t>(Load32(GuestPtr(base, specs + 136 * v + 4)), 64);
+    needed += xuid_count * (48 + 24 * columns);
+  }
+  if (needed > results_size) {
+    REXLOG_WARN("FORZA_LIVE: XUserReadStats needs {} bytes, the game gave {}", needed, results_size);
+    return kNotOurs;
+  }
+  std::vector<StatsView> answer;
+  bool answered = false;
+  {
+    std::unique_lock<std::mutex> lock(stats_mutex);
+    const uint32_t request = ++stats_request;
+    std::vector<uint8_t> body{2};
+    Put32(body, request);
+    body.push_back(uint8_t(xuid_count));
+    for (uint32_t r = 0; r < xuid_count; ++r) Put64(body, Load64(GuestPtr(base, xuids + 8 * r)));
+    body.push_back(uint8_t(spec_count));
+    for (uint32_t v = 0; v < spec_count; ++v) {
+      const uint8_t* spec = GuestPtr(base, specs + 136 * v);
+      const uint32_t columns = std::min<uint32_t>(Load32(spec + 4), 64);
+      Put32(body, Load32(spec));
+      body.push_back(uint8_t(columns));
+      body.insert(body.end(), spec + 8, spec + 8 + 2 * columns);
+    }
+    forza::LiveSendStats(body);
+    answered = stats_answered.wait_for(lock, std::chrono::milliseconds(500),
+                                       [&] { return stats_answer == request; });
+    if (answered) answer = stats_views;
+  }
+  constexpr uint8_t kTypeInt64 = 2, kTypeDouble = 3, kTypeNull = 0xFF;
+  constexpr uint16_t kSkill = 61, kGamesPlayed = 62, kMu = 63, kSigma = 64;
+  std::unordered_map<uint64_t, std::string> tags;
+  for (const auto& f : forza::LiveRoster()) tags[f.xuid] = f.gamertag;
+  tags[forza::IdentityXuid()] = forza::IdentityGamertag();
+  std::memset(GuestPtr(base, results), 0, needed);
+  uint32_t view = results + 8, next = view + 16 * spec_count;
+  Store32(GuestPtr(base, results), spec_count);
+  Store32(GuestPtr(base, results + 4), spec_count ? view : 0);
+  uint32_t from_server = 0;
+  std::string text;
+  for (uint32_t v = 0; v < spec_count; ++v, view += 16) {
+    const uint8_t* spec = GuestPtr(base, specs + 136 * v);
+    const uint32_t columns = std::min<uint32_t>(Load32(spec + 4), 64);
+    const StatsView* known = nullptr;
+    for (const auto& a : answer) {
+      if (a.id == Load32(spec)) known = &a;
+    }
+    uint8_t* out = GuestPtr(base, view);
+    Store32(out, Load32(spec));
+    Store32(out + 4, known ? std::max<uint32_t>(known->total, xuid_count) : xuid_count);
+    Store32(out + 8, xuid_count);
+    Store32(out + 12, xuid_count ? next : 0);
+    text += fmt::format(" {:08X}", Load32(spec));
+    const uint32_t rows = next;
+    next += 48 * xuid_count;
+    for (uint32_t r = 0; r < xuid_count; ++r) {
+      uint8_t* row = GuestPtr(base, rows + 48 * r);
+      const uint64_t xuid = Load64(GuestPtr(base, xuids + 8 * r));
+      const StatsRow* got = nullptr;
+      for (size_t i = 0; known && i < known->rows.size(); ++i) {
+        if (known->rows[i].xuid == xuid) got = &known->rows[i];
+      }
+      Store64(row, xuid);
+      std::string tag = got && !got->gamertag.empty() ? got->gamertag : "";
+      if (tag.empty()) {
+        if (auto t = tags.find(xuid); t != tags.end()) tag = t->second;
+      }
+      forza::StoreGamertag(row + 24, 16, tag);
+      if (got) {
+        ++from_server;
+        Store32(row + 8, got->rank);
+        Store64(row + 16, got->rating);
+        text += fmt::format(" ({} rank {} rating {})", tag, got->rank, got->rating);
+      }
+      Store32(row + 40, columns);
+      Store32(row + 44, columns ? next : 0);
+      for (uint32_t c = 0; c < columns; ++c, next += 24) {
+        uint8_t* column = GuestPtr(base, next);
+        const uint16_t id = uint16_t((spec[8 + 2 * c] << 8) | spec[9 + 2 * c]);
+        column[0] = uint8_t(id >> 8);
+        column[1] = uint8_t(id);
+        const StatsColumn* col = nullptr;
+        for (size_t i = 0; got && i < got->columns.size(); ++i) {
+          if (got->columns[i].id == id) col = &got->columns[i];
+        }
+        if (col) {
+          column[8] = col->type;
+          std::memcpy(column + 16, col->value, 8);
+          continue;
+        }
+        const auto set_double = [column](double d) {
+          uint64_t bits;
+          std::memcpy(&bits, &d, 8);
+          column[8] = kTypeDouble;
+          Store64(column + 16, bits);
+        };
+        switch (id) {
+          case kSkill:
+            column[8] = kTypeInt64;
+            Store64(column + 16, 1);
+            break;
+          case kGamesPlayed:
+            column[8] = kTypeInt64;
+            break;
+          case kMu:
+            set_double(3.0);
+            break;
+          case kSigma:
+            set_double(1.0);
+            break;
+          default:
+            column[8] = kTypeNull;
+            break;
+        }
+      }
+    }
+  }
+  REXLOG_INFO("FORZA_LIVE: XUserReadStats: {} view(s) x {} player(s){}: {} row(s) from the server{}",
+              spec_count, xuid_count, text, from_server,
+              answered ? "" : " (no answer: defaults)");
+  return kSuccess;
+}
+
+uint32_t Handle(uint8_t* base, uint32_t app, uint32_t message, uint32_t arg1, uint32_t arg2) {
+  if (app == 0xFB && message == 0x000B0006 && arg1 && Load32(GuestPtr(base, arg1)) == 0) {
+    const auto id = Load32(GuestPtr(base, arg1 + 16));
+    const auto value = Load32(GuestPtr(base, arg1 + 20));
+    if (id == 0x8001 || id == 0x15) {
+      std::lock_guard<std::mutex> lock(sessions_mutex);
+      local_activity[id] = value;
+    }
+  }
+  if (app == 0xFE && message == 0x0002B003) return kSuccess;
+  if (!forza::LiveSignin()) return kNotOurs;
+  static std::once_flag presence_once;
+  std::call_once(presence_once, SetIdlePresence);
+  if (app == kAppXLiveBase) {
+    switch (message) {
+      case 0x0005000C:
+        return XStringVerify(base, arg1);
+      case 0x00058020:
+        return XFriendsCreateEnumerator(base, arg2);
+      case 0x00058019:
+        return XPresenceCreateEnumerator(base, arg2);
+      case 0x00050002:
+        return XInviteSend(base, arg1);
+      case 0x00058023:
+        return XInviteGetAcceptedInfo(base, arg2);
+      case 0x0005801E:
+      case 0x00058044:
+      case 0x0005800E:
+        return kSuccess;
+    }
+  } else if (app == kAppXgi && arg1) {
+    switch (message) {
+      case 0x000B0010:
+        XSessionCreate(base, arg1);
+        break;
+      case 0x000B0011:
+        XSessionDelete(base, arg1);
+        break;
+      case 0x000B0018:
+        XSessionModify(base, arg1);
+        break;
+      case 0x000B001E:
+        XSessionMigrateHost(base, arg1);
+        break;
+      case 0x000B0012:
+        XSessionMembers(base, arg1, true);
+        break;
+      case 0x000B0013:
+        XSessionMembers(base, arg1, false);
+        return kSuccess;
+      case 0x000B001B:
+        return XSessionSearchById(base, arg1);
+      case 0x000B0060:
+        return XSessionSearchByIds(base, arg1);
+      case 0x000B0006:
+        XUserSetContext(base, arg1);
+        break;
+      case 0x000B0007:
+        XUserSetProperty(base, arg1);
+        break;
+      case 0x000B0065:
+        return XSessionSearchWeighted(base, arg1);
+      case 0x000B0021:
+        return XUserReadStats(base, arg1);
+      case 0x000B0025:
+        return XSessionWriteStats(base, arg1);
+      case 0x000B0016:
+      case 0x000B001C:
+        return XSessionSearchPlain(base, arg1);
+    }
+  }
+  return kNotOurs;
+}
+
+void LogMessage(const char* name, const uint32_t (&in)[6], uint32_t result, bool ours) {
+  if (!Trace() || in[0] == 0xFA) return;
+  REXLOG_INFO("NETTRACE {}(app {:02X}, msg {:08X}, {:08X}, {:08X}, {:08X}, {:08X}) -> {:08X}{}",
+              name, in[0], in[1], in[2], in[3], in[4], in[5], result,
+              ours ? " (FORZA_LIVE)" : "");
+}
+
+void StartIORequest(const char* name, GuestFunc sdk, PPCContext& ctx, uint8_t* base) {
+  const uint32_t in[6] = {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
+  const uint32_t overlapped = in[2];
+  const uint32_t result = Handle(base, in[0], in[1], in[3], in[4]);
+  if (result == kNotOurs) {
+    if (sdk) sdk(ctx, base);
+    LogMessage(name, in, ctx.r3.u32, false);
+    return;
+  }
+  if (overlapped) {
+    REX_KERNEL_STATE()->CompleteOverlappedImmediate(overlapped, result);
+    ctx.r3.u64 = kIoPending;
+  } else {
+    ctx.r3.u64 = result;
+  }
+  rex::system::XThread::SetLastError(0);
+  LogMessage(name, in, ctx.r3.u32, true);
+}
+
+uint32_t InvitePicker(const char* from) {
+  uint8_t session[kSessionInfoSize];
+  if (!forza::LiveSignin() || !InviteSession(session)) {
+    REXLOG_INFO("FORZA_LIVE: {}: no session to invite friends to", from);
+    if (forza::LiveSignin()) {
+      forza::LiveOpenFriendsPage(forza::LiveFriendsPage::Friends);
+    }
+    return 0;
+  }
+  REXLOG_INFO("FORZA_LIVE: {}: inviting to session {:016X}", from, SessionId(session));
+  forza::LiveOpenInvitePicker(session, from);
+  return 0;
+}
+
+}  // namespace
+
+extern "C" REX_FUNC(__imp__XMsgInProcessCall) {
+  static GuestFunc sdk = FORZA_SDK_ORIG(XMsgInProcessCall);
+  const uint32_t in[6] = {ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32};
+  const uint32_t result = Handle(base, in[0], in[1], in[2], in[3]);
+  if (result != kNotOurs) {
+    ctx.r3.u64 = result;
+  } else if (sdk) {
+    sdk(ctx, base);
+  }
+  LogMessage("XMsgInProcessCall", in, ctx.r3.u32, result != kNotOurs);
+}
+
+extern "C" REX_FUNC(__imp__XMsgStartIORequest) {
+  static GuestFunc sdk = FORZA_SDK_ORIG(XMsgStartIORequest);
+  StartIORequest("XMsgStartIORequest", sdk, ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__XMsgStartIORequestEx) {
+  static GuestFunc sdk = FORZA_SDK_ORIG(XMsgStartIORequestEx);
+  StartIORequest("XMsgStartIORequestEx", sdk, ctx, base);
+}
+
+extern "C" REX_FUNC(__imp__XamShowFriendsUI) {
+  ctx.r3.u64 = InvitePicker("XamShowFriendsUI");
+}
+
+extern "C" REX_FUNC(__imp__XamShowGameInviteUI) {
+  ctx.r3.u64 = InvitePicker("XamShowGameInviteUI");
+}
+
+namespace forza {
+
+bool LiveLocalActivity(uint32_t& presence, uint32_t& region) {
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  const auto p = local_activity.find(0x8001);
+  const auto r = local_activity.find(0x15);
+  if (p == local_activity.end() || r == local_activity.end()) return false;
+  presence = p->second;
+  region = r->second;
+  return true;
+}
+
+uint32_t LiveMatchPlaylist() { return match_playlist_now.load(std::memory_order_relaxed); }
+
+void LiveMatchTick() {
+  const int host = OnlineGameIsHost();
+  std::lock_guard<std::mutex> lock(sessions_mutex);
+  if (!standby_published || host < 0 || bool(host) == standby_game_host) return;
+  standby_game_host = host != 0;
+  REXLOG_INFO("FORZA_LIVE: the game {} the host of the session we joined",
+              host ? "made us" : "no longer has us as");
+  PublishStandbyLocked();
+}
+
+void LiveMatchResults(const uint8_t* p, size_t n) {
+  if (n < 6) return;
+  std::vector<FoundSession> found;
+  size_t pos = 6;
+  const bool more = (p[4] & 0x80) != 0;
+  for (uint32_t i = 0, count = (uint32_t(p[4] & 0x7F) << 8) | p[5]; i < count; ++i) {
+    if (pos + 14 > n) break;
+    const size_t size = (size_t(p[pos + 12]) << 8) | p[pos + 13];
+    if (pos + 14 + size > n) break;
+    FoundSession s;
+    s.xuid = Load64(p + pos + 4);
+    if (ParseRecord(p + pos + 14, size, s)) found.push_back(std::move(s));
+    pos += 14 + size;
+  }
+  std::lock_guard<std::mutex> lock(match_mutex);
+  const uint32_t request = Load32(p);
+  if (request != match_request || match_answer == request) return;
+  if (match_partial_request != request) {
+    match_partial_request = request;
+    match_partial.clear();
+  }
+  for (auto& s : found) {
+    found_qos[SessionId(s.info)] = s.qos;
+    bool known = false;
+    for (const auto& k : match_partial) known |= SessionId(k.info) == SessionId(s.info);
+    if (!known) match_partial.push_back(std::move(s));
+  }
+  if (more) return;
+  match_results = std::move(match_partial);
+  match_partial.clear();
+  match_answer = request;
+  match_answered.notify_all();
+}
+
+void LiveStatsRows(const uint8_t* p, size_t n) {
+  if (n < 5) return;
+  std::vector<StatsView> views;
+  size_t pos = 5;
+  for (uint32_t v = 0; v < p[4]; ++v) {
+    if (pos + 9 > n) return;
+    StatsView view;
+    view.id = Load32(p + pos);
+    view.total = Load32(p + pos + 4);
+    const uint32_t rows = p[pos + 8];
+    pos += 9;
+    for (uint32_t r = 0; r < rows; ++r) {
+      if (pos + 21 > n) return;
+      StatsRow row;
+      row.xuid = Load64(p + pos);
+      row.rank = Load32(p + pos + 8);
+      row.rating = Load64(p + pos + 12);
+      const size_t tag = std::min<size_t>(p[pos + 20], 15);
+      pos += 21;
+      if (pos + tag + 1 > n) return;
+      row.gamertag =
+          forza::SanitizeGamertag(std::string_view(reinterpret_cast<const char*>(p + pos), tag));
+      const uint32_t columns = p[pos + tag];
+      pos += tag + 1;
+      for (uint32_t c = 0; c < columns; ++c) {
+        if (pos + 11 > n) return;
+        StatsColumn col;
+        col.id = uint16_t((p[pos] << 8) | p[pos + 1]);
+        col.type = p[pos + 2];
+        std::memcpy(col.value, p + pos + 3, 8);
+        row.columns.push_back(col);
+        pos += 11;
+      }
+      view.rows.push_back(std::move(row));
+    }
+    views.push_back(std::move(view));
+  }
+  std::lock_guard<std::mutex> lock(stats_mutex);
+  stats_views = std::move(views);
+  stats_answer = Load32(p);
+  stats_answered.notify_all();
+}
+
+void LiveRosterChanged(bool membership_changed) {
+  if (!LiveSignin()) return;
+  auto* kernel = REX_KERNEL_STATE();
+  if (!kernel) return;
+  if (membership_changed) kernel->BroadcastNotification(0x04000002, 0);
+  kernel->BroadcastNotification(0x04000001, 0);
+  if (Trace()) {
+    REXLOG_INFO("FORZA_LIVE: friends changed{}", membership_changed ? " (came/went)" : "");
+  }
+}
+
+}  // namespace forza
+
+extern "C" REX_FUNC(__imp__XamUserAreUsersFriends) {
+  static GuestFunc sdk = FORZA_SDK_ORIG(XamUserAreUsersFriends);
+  if (!forza::LiveSignin()) {
+    if (sdk) sdk(ctx, base);
+    return;
+  }
+  const uint32_t xuids = ctx.r4.u32, count = ctx.r5.u32, result = ctx.r6.u32;
+  const uint32_t overlapped = ctx.r7.u32;
+  bool all = count > 0;
+  for (uint32_t i = 0; i < count && xuids; ++i) {
+    const uint64_t xuid = Load64(GuestPtr(base, xuids + 8 * i));
+    all = all && forza::LiveIsFriend(xuid);
+  }
+  if (result) Store32(GuestPtr(base, result), all ? 1 : 0);
+  if (overlapped) {
+    REX_KERNEL_STATE()->CompleteOverlappedImmediate(overlapped, kSuccess);
+    ctx.r3.u64 = kIoPending;
+  } else {
+    ctx.r3.u64 = kSuccess;
+  }
+}
+
+extern "C" REX_FUNC(__imp__NetDll_XNetQosListen) {
+  static GuestFunc sdk = FORZA_SDK_ORIG(NetDll_XNetQosListen);
+  if (!forza::NetworkOn()) {
+    if (sdk) sdk(ctx, base);
+    return;
+  }
+  constexpr uint32_t kSetData = 0x4, kDisable = 0x2, kRelease = 0x10;
+  const uint32_t id_ptr = ctx.r4.u32, data = ctx.r5.u32, size = ctx.r6.u32, flags = ctx.r8.u32;
+  if (forza::LiveSignin() && id_ptr) {
+    const uint64_t id = Load64(GuestPtr(base, id_ptr));
+    std::lock_guard<std::mutex> lock(sessions_mutex);
+    if ((flags & kSetData) && data) {
+      qos_data[id].assign(GuestPtr(base, data),
+                          GuestPtr(base, data) + std::min<uint32_t>(size, 1000));
+    }
+    if (flags & (kDisable | kRelease)) qos_data.erase(id);
+    if (Trace()) {
+      REXLOG_INFO("NETTRACE XNetQosListen {:016X}: flags {:X}, {} bytes", id, flags,
+                  (flags & kSetData) && data ? size : 0);
+    }
+    PublishPresenceLocked();
+    PublishMatchLocked();
+    bool described = false;
+    for (auto& [object, g] : guest_sessions) {
+      if (SessionId(g.info) == id && (flags & kSetData) && data) {
+        g.qos.assign(GuestPtr(base, data), GuestPtr(base, data) + std::min<uint32_t>(size, 1000));
+        described = true;
+      }
+    }
+    if (described) PublishStandbyLocked();
+  }
+  ctx.r3.u64 = 0;
+}
+
+extern "C" REX_FUNC(__imp__NetDll_XNetQosLookup) {
+  static GuestFunc sdk = FORZA_SDK_ORIG(NetDll_XNetQosLookup);
+  if (!forza::LiveSignin()) {
+    if (sdk) sdk(ctx, base);
+    return;
+  }
+  auto stack_arg = [&](int index) {
+    return Load32(GuestPtr(base, ctx.r1.u32 + 0x54 + (index - 8) * 8));
+  };
+  const uint32_t count = std::min<uint32_t>(ctx.r4.u32, 64), xnas = ctx.r5.u32;
+  const uint32_t xnkids = ctx.r6.u32;
+  const uint32_t probes = stack_arg(8), event = stack_arg(11), out = stack_arg(12);
+  const auto roster = forza::LiveRoster();
+  std::vector<std::vector<uint8_t>> data(count);
+  std::vector<bool> known(count, false);
+  for (uint32_t i = 0; i < count && xnas; ++i) {
+    const uint32_t xna = Load32(GuestPtr(base, xnas + 4 * i));
+    if (!xna) continue;
+    const uint32_t ina = Load32(GuestPtr(base, xna));
+    if ((ina & 0xFF000000) != 0xF0000000) continue;
+    if (const uint32_t kid = xnkids ? Load32(GuestPtr(base, xnkids + 4 * i)) : 0) {
+      std::lock_guard<std::mutex> lock(match_mutex);
+      auto it = found_qos.find(Load64(GuestPtr(base, kid)));
+      if (it != found_qos.end()) {
+        known[i] = true;
+        data[i] = it->second;
+        continue;
+      }
+    }
+    for (const auto& f : roster) {
+      if (f.id != (ina & 0x00FFFFFF)) continue;
+      known[i] = true;
+      if (f.extra.size() >= 6) {
+        const size_t size =
+            std::min<size_t>((size_t(f.extra[4]) << 8) | f.extra[5], f.extra.size() - 6);
+        data[i].assign(f.extra.begin() + 6, f.extra.begin() + 6 + size);
+      }
+      break;
+    }
+  }
+  constexpr uint32_t kInfoSize = 0x18;
+  uint32_t total = 8 + kInfoSize * std::max<uint32_t>(count, 1);
+  for (const auto& d : data) total += uint32_t(d.size());
+  const uint32_t qos = REX_KERNEL_MEMORY()->SystemHeapAlloc(total);
+  if (!qos) {
+    ctx.r3.u64 = 0x8007000E;
+    return;
+  }
+  std::memset(GuestPtr(base, qos), 0, total);
+  Store32(GuestPtr(base, qos), count);
+  uint32_t data_ptr = qos + 8 + kInfoSize * std::max<uint32_t>(count, 1);
+  for (uint32_t i = 0; i < count; ++i) {
+    uint8_t* info = GuestPtr(base, qos + 8 + kInfoSize * i);
+    const uint16_t sent = uint16_t(std::max<uint32_t>(probes, 1));
+    info[0] = known[i] ? uint8_t(0x01 | 0x02 | (data[i].empty() ? 0 : 0x08)) : 0x01;
+    info[2] = uint8_t(sent >> 8);
+    info[3] = uint8_t(sent);
+    if (known[i]) {
+      info[4] = uint8_t(sent >> 8);
+      info[5] = uint8_t(sent);
+      info[6] = uint8_t(data[i].size() >> 8);
+      info[7] = uint8_t(data[i].size());
+      if (!data[i].empty()) {
+        Store32(info + 8, data_ptr);
+        std::memcpy(GuestPtr(base, data_ptr), data[i].data(), data[i].size());
+        data_ptr += uint32_t(data[i].size());
+      }
+      info[0xD] = 20;
+      info[0xF] = 25;
+      Store32(info + 0x10, 2000000);
+      Store32(info + 0x14, 2000000);
+    }
+  }
+  if (out) Store32(GuestPtr(base, out), qos);
+  if (event) {
+    if (auto ev = REX_KERNEL_OBJECTS()->LookupObject<rex::system::XEvent>(event)) ev->Set(0, false);
+  }
+  if (Trace()) {
+    uint32_t answered = 0;
+    for (bool k : known) answered += k;
+    REXLOG_INFO("FORZA_LIVE: QoS lookup of {} hosts: {} answered", count, answered);
+  }
+  ctx.r3.u64 = 0;
+}
+
+extern "C" REX_FUNC(__imp__XNetLogonGetTitleID) {
+  ctx.r3.u64 = kTitleId;
+}
+
+extern "C" REX_FUNC(__imp__XNetLogonGetMachineID) {
+  if (ctx.r3.u32) {
+    Store64(GuestPtr(base, ctx.r3.u32),
+            0xFA00000000000000ull | (forza::IdentityXuid() & 0xFFFFFFFFull));
+  }
+  ctx.r3.u64 = 0;
+}

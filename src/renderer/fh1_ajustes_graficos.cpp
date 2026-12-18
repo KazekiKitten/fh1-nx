@@ -8,7 +8,9 @@
 #include <rex/logging.h>
 #include <rex/ui/overlay/settings_overlay.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -153,9 +155,36 @@ REXCVAR_DEFINE_UINT32(fh1_intervalo_swap, 0, "Graficos",
 // has none (it costs GPU time and hung NVK in another port), and FXAA smooths the edges with little work.
 REXCVAR_DEFINE_STRING(fh1_antialiasing, "smaa", "Graficos",
                       "Anti-aliasing of the output. smaa (default): SMAA 1x, three passes over the finished frame "
-                      "(from renut_nx_ultimate_base). fxaa: one cheaper pass, blurrier. off: none (fh1_msaa is the "
-                      "game's own MSAA, a separate setting). apagado: the old name of off")
+                      "(from renut_nx_ultimate_base). fxaa: console FXAA 3.11 (green-as-luma, 2 gathers, cheaper than "
+                      "SMAA). off: none (fh1_msaa is the game's own MSAA, a separate setting). apagado: alias of off")
     .allowed({"off", "fxaa", "smaa", "apagado"});
+
+// Port 728 (renut-ultimate): output upscaler for dynamic resolution (<1.0x).
+REXCVAR_DEFINE_STRING(fh1_upscale, "sharpen", "Graficos",
+                      "Dynamic resolution upscaler (bypassed at 1.0x). sharpen (default): clamped 5-tap sharpen; "
+                      "bilinear: linear filter; fsr_lite: FSR 1 EASU (FP16 dk_h2op, no RCAS); fsr_full: FSR 1 EASU + "
+                      "RCAS; nearest: nearest neighbour")
+    .allowed({"bilinear", "sharpen", "fsr_lite", "fsr_full", "nearest"});
+REXCVAR_DEFINE_DOUBLE(fh1_fsr_sharpness, 0.25, "Graficos",
+                      "FSR 1 RCAS sharpness in stops (0.0 = sharpest, 2.0 = softest; default 0.25)")
+    .range(0.0, 2.0);
+REXCVAR_DEFINE_DOUBLE(fh1_fsr_flat, 0.03125, "Graficos",
+                      "FSR 1 flat-pixel early-exit threshold (default 1/32 = 0.03125; 0 disables early exit)")
+    .range(0.0, 0.25);
+
+// Ports 731-733 / 750 (renut-ultimate): LSFG frame generation (30->60, 25->50, 20->40).
+REXCVAR_DEFINE_STRING(fh1_lsfg, "off", "Graficos",
+                      "LSFG 2x frame generation on Switch deko3d (requires Cache/Deko3D shader cache). "
+                      "off (default), 30x2 (30->60), 25x2 (25->50), 20x2 (20->40)")
+    .allowed({"off", "30x2", "25x2", "20x2"});
+REXCVAR_DEFINE_STRING(fh1_lsfg_quality, "performance", "Graficos",
+                      "LSFG model quality: performance (default, cheaper on Tegra X1) or quality")
+    .allowed({"performance", "quality"});
+REXCVAR_DEFINE_STRING(fh1_lsfg_folder, "sdmc:/config/lsfg", "Graficos",
+                      "Shared LSFG shader cache folder (searches <folder>/Cache/Deko3D/{Performance,Quality})");
+REXCVAR_DEFINE_INT32(fh1_lsfg_max_height, 720, "Graficos",
+                     "Maximum output height (px) for LSFG frame generation (default 720 for Switch RAM budget)")
+    .range(360, 1080);
 
 // Sky glow, applied live. The game's bright pass (PS n137) subtracts the threshold per channel: with an
 // intense blue sky only the blue channel passes and leaves blue edges over the trees. natural: the same
@@ -215,8 +244,43 @@ namespace {
 std::atomic<uint64_t> g_version_posproceso{1};
 std::atomic<bool> g_fxaa{false};
 std::atomic<bool> g_smaa{false};
+std::atomic<int> g_escalado{int(ModoEscalado::kSharpen)};
+std::atomic<float> g_fsr_nitidez{0.8408964f};  // exp2(-0.25)
+std::atomic<float> g_fsr_plano{0.03125f};
+std::atomic<int> g_lsfg_modo{int(ModoLsfg::kOff)};
+std::atomic<bool> g_lsfg_calidad{false};
 std::atomic<int> g_resplandor_cielo{0};  // 0 original, 1 natural, 2 soft
 std::atomic<int> g_tratamiento_visual{0};  // 0 original, 1 soft, 2 off
+
+int ParseModoEscalado(std::string_view v) {
+  if (v == "bilinear") return int(ModoEscalado::kBilinear);
+  if (v == "fsr_lite") return int(ModoEscalado::kFsrLite);
+  if (v == "fsr_full") return int(ModoEscalado::kFsrFull);
+  if (v == "nearest") return int(ModoEscalado::kNearest);
+  return int(ModoEscalado::kSharpen);
+}
+
+int ParseModoLsfg(std::string_view v) {
+  if (v == "30x2") return int(ModoLsfg::k30x2);
+  if (v == "25x2") return int(ModoLsfg::k25x2);
+  if (v == "20x2") return int(ModoLsfg::k20x2);
+  return int(ModoLsfg::kOff);
+}
+
+float ParseFsrNitidez(std::string_view v) {
+  char* fin = nullptr;
+  const std::string s(v);
+  const double stops = std::strtod(s.c_str(), &fin);
+  const double clamped = (fin && fin != s.c_str()) ? std::clamp(stops, 0.0, 2.0) : 0.25;
+  return float(std::exp2(-clamped));
+}
+
+float ParseFsrPlano(std::string_view v) {
+  char* fin = nullptr;
+  const std::string s(v);
+  const double val = std::strtod(s.c_str(), &fin);
+  return float((fin && fin != s.c_str()) ? std::clamp(val, 0.0, 0.25) : 0.03125);
+}
 
 constexpr const char* kCvarsPosproceso[] = {
     "fh1_posproceso",           "fh1_posproceso_brillo",      "fh1_posproceso_contraste",
@@ -416,6 +480,26 @@ bool AntialiasingSmaa() {
   return g_smaa.load(std::memory_order_relaxed);
 }
 
+ModoEscalado Escalado() {
+  return static_cast<ModoEscalado>(g_escalado.load(std::memory_order_relaxed));
+}
+
+float FsrNitidez() {
+  return g_fsr_nitidez.load(std::memory_order_relaxed);
+}
+
+float FsrPlano() {
+  return g_fsr_plano.load(std::memory_order_relaxed);
+}
+
+ModoLsfg LsfgModo() {
+  return static_cast<ModoLsfg>(g_lsfg_modo.load(std::memory_order_relaxed));
+}
+
+bool LsfgCalidad() {
+  return g_lsfg_calidad.load(std::memory_order_relaxed);
+}
+
 int ResplandorCielo() {
   return g_resplandor_cielo.load(std::memory_order_relaxed);
 }
@@ -436,6 +520,26 @@ void VigilarAjustesEnVivo() {
   rex::cvar::RegisterChangeCallback("fh1_antialiasing", [](std::string_view, std::string_view valor) {
     g_fxaa.store(valor == "fxaa", std::memory_order_relaxed);
     g_smaa.store(valor == "smaa", std::memory_order_relaxed);
+  });
+  g_escalado.store(ParseModoEscalado(rex::cvar::GetFlagByName("fh1_upscale")), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_upscale", [](std::string_view, std::string_view valor) {
+    g_escalado.store(ParseModoEscalado(valor), std::memory_order_relaxed);
+  });
+  g_fsr_nitidez.store(ParseFsrNitidez(rex::cvar::GetFlagByName("fh1_fsr_sharpness")), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_fsr_sharpness", [](std::string_view, std::string_view valor) {
+    g_fsr_nitidez.store(ParseFsrNitidez(valor), std::memory_order_relaxed);
+  });
+  g_fsr_plano.store(ParseFsrPlano(rex::cvar::GetFlagByName("fh1_fsr_flat")), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_fsr_flat", [](std::string_view, std::string_view valor) {
+    g_fsr_plano.store(ParseFsrPlano(valor), std::memory_order_relaxed);
+  });
+  g_lsfg_modo.store(ParseModoLsfg(rex::cvar::GetFlagByName("fh1_lsfg")), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_lsfg", [](std::string_view, std::string_view valor) {
+    g_lsfg_modo.store(ParseModoLsfg(valor), std::memory_order_relaxed);
+  });
+  g_lsfg_calidad.store(rex::cvar::GetFlagByName("fh1_lsfg_quality") == "quality", std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_lsfg_quality", [](std::string_view, std::string_view valor) {
+    g_lsfg_calidad.store(valor == "quality", std::memory_order_relaxed);
   });
   g_resplandor_cielo.store(ModoResplandor(rex::cvar::GetFlagByName("fh1_resplandor_cielo")),
                           std::memory_order_relaxed);

@@ -56,9 +56,39 @@ for d in default speech xmedia; do
   $PY "$T/vperm_one_source.py" --gen "$G/$d"
   $PY "$T/inline_memcalls.py" --gen "$G/$d"
   $PY "$T/vec_unaligned_stores.py" --gen "$G/$d"
+  $PY "$T/vec_lane_index.py" --gen "$G/$d"
+  $PY "$T/vec_cvt_fixed.py" --gen "$G/$d"
+  $PY "$T/vec_prefetch_line.py" --gen "$G/$d"
+  $PY "$T/vec_lvlx_splat.py" --gen "$G/$d"
+  $PY "$T/vec_shift_whole.py" --gen "$G/$d"
+  $PY "$T/ro_constants_cfg.py" --gen "$G/$d" --image "${IMAGE[$d]}" --xex "$XEX/${MODULE[$d]}"
   $PY "$T/dead_ctx_defs.py" --gen "$G/$d" --image "${IMAGE[$d]}"
   $PY "$T/flush_hoist.py" --gen "$G/$d"
+  $PY "$T/vupkd3d_neon.py" --gen "$G/$d"
+  $PY "$T/vmx_float_macros.py" --gen "$G/$d"
+  $PY "$T/fma_single.py" --gen "$G/$d"
+  # Re-run single_floats (M-24 REX_FMADDS_KNOWN) and float_loads --doubles (#231 lfd in NEON) after fma_single + ro_constants_cfg.
+  $PY "$T/single_floats.py" --gen "$G/$d"
+  $PY "$T/float_loads.py" --gen "$G/$d" --doubles
   $PY "$T/vsel_neon.py" --gen "$G/$d"
 done
+# Route direct calls after tail_calls_plain so strong native hooks are always called and unhooked tail calls inline.
+$PY "$T/direct_calls.py" --redo --gen "$G/default"
+# Selective r1 local mirror on AArch64-verified winning hot functions (zero extra stores, zero PGO mismatch).
+if [ -f "$ROOT/config/rexglue/r1_local_choice.json" ]; then
+  $PY "$T/r1_local.py" --gen "$G/default" --restore
+  $PY "$T/r1_preserve.py" --gen "$G/default" --out "$ROOT/out/r1_proofs/strict"
+  $PY "$T/r1_preserve.py" --gen "$G/default" --out "$ROOT/out/r1_proofs/assumed" --indirect-preserve
+  $PY "$T/r1_local.py" --gen "$G/default" \
+      --proof-strict "$ROOT/out/r1_proofs/strict/r1_preserve.json" \
+      --proof-assumed "$ROOT/out/r1_proofs/assumed/r1_preserve.json" \
+      --only-file "$ROOT/config/rexglue/r1_local_choice.json"
+fi
+# Memory predictor (renut-ultimate Port 756): inject REX_PF_* look-aheads from app/src/cpu/hot/prefetch_ahead.txt.
+if [ -f "$ROOT/app/src/cpu/hot/prefetch_ahead.txt" ]; then
+  $PY "$T/prefetch_ahead.py" --gen "$G/default" --restore
+  $PY "$T/prefetch_ahead.py" --gen "$G/default"
+fi
+$PY "$T/miss_census.py" --gen "$G/default"
 # Last: loops the steps above made call-free (an inline memcpy) get the barrier they now need.
 $PY "$T/loop_barriers.py" "$G/default" "$G/speech" "$G/xmedia"

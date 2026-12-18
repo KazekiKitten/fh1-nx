@@ -72,6 +72,9 @@ struct EntradaShader {
     uint32_t valores[4] = {};
   };
   std::vector<Literal> literales;
+  // Intrusive 1-entry cache for RenderDk::InfoDe (cleared in RenderDk::~RenderDk).
+  mutable const void* dk_info_dueno = nullptr;
+  mutable void* dk_info = nullptr;
 };
 
 // FH1-nx: the front ends (the game's command processor, the replay's walker) put a draw's shader literals in the
@@ -80,7 +83,7 @@ struct EntradaShader {
 template <typename Escribir>
 void PonerLiterales(const EntradaShader* e, const uint32_t* registros,
                     std::vector<std::pair<uint32_t, uint32_t>>& deshacer, Escribir&& escribir) {
-  if (!e) {
+  if (!e || e->literales.empty()) {
     return;
   }
   for (const EntradaShader::Literal& l : e->literales) {

@@ -15,6 +15,9 @@
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
+#if defined(__ARM_FEATURE_CRC32)
+#include <arm_acle.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -82,11 +85,49 @@ inline void CopiarVertices(const TrabajoCopia& t) {
   uint8_t* const destino = t.destino;
   const uint32_t palabras = t.palabras;
   const rex::graphics::xenos::Endian orden = t.orden;
-  if (orden == rex::graphics::xenos::Endian::k8in32) {
-    for (uint32_t i = 0; i < palabras; ++i) {
+  if (orden == rex::graphics::xenos::Endian::kNone) {
+    std::memcpy(destino, origen, size_t(palabras) * 4);
+  } else if (orden == rex::graphics::xenos::Endian::k8in32) {
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= palabras; i += 4) {
+      const uint8x16_t v = vld1q_u8(origen + size_t(i) * 4);
+      vst1q_u8(destino + size_t(i) * 4, vrev32q_u8(v));
+    }
+#endif
+    for (; i < palabras; ++i) {
       uint32_t v;
       std::memcpy(&v, origen + size_t(i) * 4, 4);
       v = std::byteswap(v);
+      std::memcpy(destino + size_t(i) * 4, &v, 4);
+    }
+  } else if (orden == rex::graphics::xenos::Endian::k8in16) {
+    // Port 642 (renut_vertex_halves_one_pass): NEON vrev16q_u8 swaps 8 half-words per cycle.
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= palabras; i += 4) {
+      const uint8x16_t v = vld1q_u8(origen + size_t(i) * 4);
+      vst1q_u8(destino + size_t(i) * 4, vrev16q_u8(v));
+    }
+#endif
+    for (; i < palabras; ++i) {
+      uint32_t v;
+      std::memcpy(&v, origen + size_t(i) * 4, 4);
+      v = ((v & 0x00FF00FFu) << 8) | ((v >> 8) & 0x00FF00FFu);
+      std::memcpy(destino + size_t(i) * 4, &v, 4);
+    }
+  } else if (orden == rex::graphics::xenos::Endian::k16in32) {
+    uint32_t i = 0;
+#if defined(__aarch64__)
+    for (; i + 4 <= palabras; i += 4) {
+      const uint16x8_t v = vld1q_u16(reinterpret_cast<const uint16_t*>(origen + size_t(i) * 4));
+      vst1q_u16(reinterpret_cast<uint16_t*>(destino + size_t(i) * 4), vrev32q_u16(v));
+    }
+#endif
+    for (; i < palabras; ++i) {
+      uint32_t v;
+      std::memcpy(&v, origen + size_t(i) * 4, 4);
+      v = (v >> 16) | (v << 16);
       std::memcpy(destino + size_t(i) * 4, &v, 4);
     }
   } else {
@@ -115,36 +156,126 @@ inline uint32_t Log2Suelo(uint32_t v) {
 
 /*
  * The sample used to recheck a stable texture (fh1_nativo_huellas_muestreo). From a region of guest
- * memory, its first 4 KB block, its last one and one in every kMuestraCada are read, counted from the
- * start of the region. The base and the mips of a texture start at 4 KB-aligned addresses, so each block
- * is a whole page. That reads ~13-19 % of the bytes of textures of 64 KB or more; for textures of few
- * blocks the sample is almost everything, and PrepararTextura does not use it if it exceeds half. Tested
- * on PC: BytesMuestra matches what is read for every size from 1 byte to 300 KB, and a one-byte change is
- * seen if and only if it falls in a sampled block.
+ * memory, 128 bytes are read every 1024 bytes (four 128-byte probes per 4 KB page, 512 B / 4 KB = 12.5 %)
+ * plus the final 128 bytes of the region if not already covered. Compared to reading one 4 KB block every
+ * 32 KB (which left 28 KB blind gaps that streamed BC3/BC5 mip textures regularly missed), this keeps the
+ * same 12.5 % byte budget while shrinking the maximum unsampled gap 32x (from 28,672 B to 896 B) and
+ * touching every 4 KB page. BytesMuestra matches the exact byte count hashed for every size.
  */
-inline constexpr uint64_t kBloqueMuestra = 4096;
-inline constexpr uint64_t kMuestraCada = 8;
+inline constexpr uint64_t kPasoMuestra = 1024;
+inline constexpr uint64_t kVentanaMuestra = 128;
 
 // Bytes HuellaMuestra reads in a region of that size.
 inline uint64_t BytesMuestra(uint64_t bytes) {
   if (!bytes) {
     return 0;
   }
-  const uint64_t ultimo = (bytes - 1) / kBloqueMuestra;
-  return (ultimo + kMuestraCada - 1) / kMuestraCada * kBloqueMuestra + (bytes - ultimo * kBloqueMuestra);
+  if (bytes <= kVentanaMuestra) {
+    return bytes;
+  }
+  const uint64_t pasos = (bytes - 1) / kPasoMuestra;
+  const uint64_t ultimo_inicio = pasos * kPasoMuestra;
+  const uint64_t ult_len = std::min<uint64_t>(kVentanaMuestra, bytes - ultimo_inicio);
+  const uint64_t ultimo_fin = ultimo_inicio + ult_len;
+  uint64_t total = pasos * kVentanaMuestra + ult_len;
+  if (ultimo_fin < bytes) {
+    const uint64_t inicio_cola = std::max(ultimo_fin, bytes - kVentanaMuestra);
+    total += bytes - inicio_cola;
+  }
+  return total;
 }
 
-// Chained XXH3 of blocks 0, 8, 16... below the last one, and of the last one (which may be partial).
+// Fast 4-way interleaved hardware CRC32C+CRC32 fingerprint on ARM64 (1 PRFM per 64B cache line); XXH3 fallback on host.
+// Four independent CRC lanes hide the 3-cycle CRC32 latency on Cortex-A57 and avoid redundant prefetches per line.
+inline uint64_t HuellaBytesRapida(const uint8_t* datos, uint64_t bytes, uint64_t semilla = 0) {
+#if defined(__ARM_FEATURE_CRC32)
+  uint32_t a = uint32_t(semilla) ^ ~0u;
+  uint32_t b = uint32_t(semilla >> 32) ^ 0x6A09E667u ^ uint32_t(bytes);
+  uint32_t c = a ^ 0x9E3779B9u;
+  uint32_t d = b ^ 0x85EBCA6Bu;
+  uint64_t k = 0;
+  for (; k + 64 <= bytes; k += 64) {
+    __builtin_prefetch(datos + k + 256);
+    uint64_t v0, v1, v2, v3, v4, v5, v6, v7;
+    std::memcpy(&v0, datos + k, 8);
+    std::memcpy(&v1, datos + k + 8, 8);
+    std::memcpy(&v2, datos + k + 16, 8);
+    std::memcpy(&v3, datos + k + 24, 8);
+    std::memcpy(&v4, datos + k + 32, 8);
+    std::memcpy(&v5, datos + k + 40, 8);
+    std::memcpy(&v6, datos + k + 48, 8);
+    std::memcpy(&v7, datos + k + 56, 8);
+    a = __crc32cd(a, v0);
+    b = __crc32d(b, v1);
+    c = __crc32cd(c, v2);
+    d = __crc32d(d, v3);
+    a = __crc32cd(a, v4);
+    b = __crc32d(b, v5);
+    c = __crc32cd(c, v6);
+    d = __crc32d(d, v7);
+  }
+  a = __crc32cw(a, c);
+  b = __crc32w(b, d);
+  for (; k + 16 <= bytes; k += 16) {
+    uint64_t v0, v1;
+    std::memcpy(&v0, datos + k, 8);
+    std::memcpy(&v1, datos + k + 8, 8);
+    a = __crc32cd(a, v0);
+    b = __crc32d(b, v1);
+  }
+  if (k + 8 <= bytes) {
+    uint64_t v;
+    std::memcpy(&v, datos + k, 8);
+    a = __crc32cd(a, v);
+    b = __crc32d(b, v);
+    k += 8;
+  }
+  if (k + 4 <= bytes) {
+    uint32_t v;
+    std::memcpy(&v, datos + k, 4);
+    a = __crc32cw(a, v);
+    b = __crc32w(b, v);
+    k += 4;
+  }
+  if (k + 2 <= bytes) {
+    uint16_t v;
+    std::memcpy(&v, datos + k, 2);
+    a = __crc32ch(a, v);
+    b = __crc32h(b, v);
+    k += 2;
+  }
+  if (k < bytes) {
+    a = __crc32cb(a, datos[k]);
+    b = __crc32b(b, datos[k]);
+  }
+  return (uint64_t(a) << 32) | b;
+#else
+  return semilla ? XXH3_64bits_withSeed(datos, size_t(bytes), semilla) : XXH3_64bits(datos, size_t(bytes));
+#endif
+}
+
+// Chained fingerprint of 128-byte windows every 1024 bytes, plus the final 128 bytes if not already covered.
 inline uint64_t HuellaMuestra(const uint8_t* datos, uint64_t bytes, uint64_t semilla) {
   if (!bytes) {
     return semilla;
   }
-  const uint64_t ultimo = (bytes - 1) / kBloqueMuestra;
-  uint64_t huella = semilla;
-  for (uint64_t b = 0; b < ultimo; b += kMuestraCada) {
-    huella = XXH3_64bits_withSeed(datos + b * kBloqueMuestra, size_t(kBloqueMuestra), huella);
+  if (bytes <= kVentanaMuestra) {
+    return HuellaBytesRapida(datos, bytes, semilla);
   }
-  return XXH3_64bits_withSeed(datos + ultimo * kBloqueMuestra, size_t(bytes - ultimo * kBloqueMuestra), huella);
+  uint64_t huella = semilla;
+  uint64_t pos = 0;
+  for (; pos + kPasoMuestra < bytes; pos += kPasoMuestra) {
+    __builtin_prefetch(datos + pos + kPasoMuestra);
+    huella = HuellaBytesRapida(datos + pos, kVentanaMuestra, huella);
+  }
+  const uint64_t ult_len = std::min<uint64_t>(kVentanaMuestra, bytes - pos);
+  huella = HuellaBytesRapida(datos + pos, ult_len, huella);
+  const uint64_t ultimo_fin = pos + ult_len;
+  if (ultimo_fin < bytes) {
+    const uint64_t inicio_cola = std::max(ultimo_fin, bytes - kVentanaMuestra);
+    huella = HuellaBytesRapida(datos + inicio_cola, bytes - inicio_cola, huella);
+  }
+  return huella;
 }
 
 // First level of the packed tail: once the short side is 16 texels or less.

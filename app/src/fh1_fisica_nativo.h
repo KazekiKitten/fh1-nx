@@ -30,22 +30,37 @@
 #include <simde/x86/ssse3.h>
 
 #include <rex/ppc/context.h>
+#include <rex/ppc/fma_single.h>
 #include <rex/ppc/func.h>
 #include <rex/ppc/intrinsics.h>
 #include <rex/system/xmemory.h>
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 namespace fh1::fisica {
 
 using V = simde__m128;
 
 // The guest's bytes at a host address: vectors through the generated code's VectorMaskL (lvx/stvx), words swapped.
+// On AArch64, rev64 + ext #8 performs the exact 16-byte reversal in 2 cycles with zero constant-table load.
 inline V LoadV(const uint8_t* h) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const uint8x16_t b = vrev64q_u8(vld1q_u8(h));
+  return simde__m128_from_neon_f32(vreinterpretq_f32_u8(vextq_u8(b, b, 8)));
+#else
   return simde_mm_castsi128_ps(simde_mm_shuffle_epi8(simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(h)),
                                                      simde_mm_load_si128((const simde__m128i*)rex::ppc::VectorMaskL)));
+#endif
 }
 inline void StoreV(uint8_t* h, V v) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const uint8x16_t b = vrev64q_u8(vreinterpretq_u8_f32(simde__m128_to_neon_f32(v)));
+  vst1q_u8(h, vextq_u8(b, b, 8));
+#else
   simde_mm_storeu_si128(reinterpret_cast<simde__m128i*>(h),
                         simde_mm_shuffle_epi8(simde_mm_castps_si128(v), simde_mm_load_si128((const simde__m128i*)rex::ppc::VectorMaskL)));
+#endif
 }
 inline uint32_t Load32(const uint8_t* h) {
   uint32_t v;
@@ -73,13 +88,17 @@ inline uint32_t BitsF(double d) {
 // The scalar operations, as the generated code writes them.
 inline double Fs(double x) { return double(float(x)); }  // frsp, and every single-precision result
 inline double Fsel(double a, double b, double c) { return a >= 0.0 ? b : c; }
-inline double FmaS(double a, double b, double c) { return double(std::fma(float(a), float(b), float(c))); }  // fmadds
-inline double Fnms(double a, double b, double c) { return double(float(-std::fma(a, b, -c))); }  // fnmsubs
+inline double FmaS(double a, double b, double c) { return rex::ppc::FmaddsSingle(a, b, c); }    // fmadds
+inline double Fnms(double a, double b, double c) { return -rex::ppc::FmaddsSingle(a, b, -c); }  // fnmsubs
 // lfs of a word an stvx put on the stack: the guest's word 0, the host's lane 3.
 inline double Lane3(V v) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return double(vgetq_lane_f32(simde__m128_to_neon_f32(v), 3));
+#else
   alignas(16) float f[4];
   simde_mm_store_ps(f, v);
   return double(f[3]);
+#endif
 }
 // stfs to the stack, lvlx of it, vspltw 0: the single in every lane.
 inline V SplatF(double d) { return simde_mm_castsi128_ps(simde_mm_set1_epi32(int(BitsF(d)))); }
@@ -94,9 +113,20 @@ inline V Fma(V a, V b, V c) { return simde_mm_fmadd_ps(a, b, c); }  // vmaddfp: 
 inline V Nms(V a, V b, V c) {  // vnmsubfp: -(a * b - c)
   return simde_mm_xor_ps(simde_mm_fmsub_ps(a, b, c), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000))));
 }
-inline V Rsq(V x) {  // vrsqrtefp
-  return simde_mm_blendv_ps(simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_sqrt_ps(x)),
-                            simde_mm_castsi128_ps(simde_mm_set1_epi32(0x7FC00000)), simde_mm_cmplt_ps(x, simde_mm_setzero_ps()));
+inline V Rsq(V x) {  // vrsqrtefp — matches generated REX_VRSQRTEFP (tools/vmx_float_macros.py)
+#if (defined(__aarch64__) || defined(_M_ARM64)) && defined(REX_VMX_FAST_ESTIMATES)
+  const float32x4_t v = simde__m128_to_neon_f32(x);
+  const float32x4_t e0 = vrsqrteq_f32(v);
+  float32x4_t e = vmulq_f32(e0, vrsqrtsq_f32(vmulq_f32(v, e0), e0));
+  e = vmulq_f32(e, vrsqrtsq_f32(vmulq_f32(v, e), e));
+  const uint32x4_t special = vorrq_u32(vceqq_f32(e0, vdupq_n_f32(0.0f)),
+                                       vceqq_f32(vabsq_f32(e0), vdupq_n_f32(__builtin_inff())));
+  const V est = simde__m128_from_neon_f32(vbslq_f32(special, e0, e));
+#else
+  const V est = simde_mm_div_ps(simde_mm_set1_ps(1), simde_mm_sqrt_ps(x));
+#endif
+  return simde_mm_blendv_ps(est, simde_mm_castsi128_ps(simde_mm_set1_epi32(0x7FC00000)),
+                            simde_mm_cmplt_ps(x, simde_mm_setzero_ps()));
 }
 inline V Dot3(V a, V b) { return rex::ppc::simde_mm_vmsum3fp128(a, b); }  // vmsum3fp128
 inline V Cmpeq(V a, V b) { return simde_mm_cmpeq_ps(a, b); }
@@ -863,15 +893,19 @@ struct ResultadoPlanos {
 inline V Plano(uint64_t a, uint64_t b) {  // two doublewords stored and read back with lvx: guest word 0 in lane 3
   return simde_mm_castsi128_ps(simde_mm_set_epi32(int(a >> 32), int(uint32_t(a)), int(b >> 32), int(uint32_t(b))));
 }
-inline uint32_t Palabra0(V v) { return uint32_t(simde_mm_extract_epi32(simde_mm_castps_si128(v), 3)); }
+inline uint32_t Palabra0(V v) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return vgetq_lane_u32(vreinterpretq_u32_f32(simde__m128_to_neon_f32(v)), 3);
+#else
+  return uint32_t(simde_mm_extract_epi32(simde_mm_castps_si128(v), 3));
+#endif
+}
 inline V Y(V a, V b) { return simde_mm_and_ps(a, b); }
 inline V YNo(V a, V b) { return simde_mm_andnot_ps(b, a); }  // vandc: a & ~b
 inline uint32_t Rotl1(uint32_t x) { return (x << 1) | (x >> 31); }
-// The same from the point and the eight doublewords (sub_82D145B8's native calls it without a context).
-inline ResultadoPlanos PlanosDe(V v1, const uint64_t q[8]) {
+// Core 4-plane projection taking pre-loaded plane vectors directly (avoids 8x bswap64 + lane reassembly in ChoqueCaja).
+__attribute__((always_inline)) inline ResultadoPlanos PlanosDeVecs(V v1, V v0, V v13, V v12, V v8) {
   const V cero = simde_mm_setzero_ps();
-  const V v0 = Plano(q[0], q[1]), v13 = Plano(q[2], q[3]);
-  const V v12 = Plano(q[4], q[5]), v8 = Plano(q[6], q[7]);
   V d = Sub(FH1_SHUF(v0, 0x0), Dot3(v1, v0));
   const V m0 = simde_mm_cmpgt_ps(d, cero);
   V p = Sel(Fma(d, v0, v1), v1, m0);
@@ -886,15 +920,20 @@ inline ResultadoPlanos PlanosDe(V v1, const uint64_t q[8]) {
   const V punto = Fma(d, v8, p);
   V n = Sub(v1, punto);
   n = Mul(n, Rsq(Dot3(n, n)));
+  if (r10a != 0) {
+    // r10a == 0xFFFFFFFF -> bit 3 of r11 is always 1 (r11 in [8..15]) -> 31 - clz(r11) == 3 always.
+    return {punto, n, 3};
+  }
   const V a = Dot3(n, v0), b = Dot3(n, v13), c = Dot3(n, v12);
   const V ab = simde_mm_cmpgt_ps(a, b), bc = simde_mm_cmpgt_ps(b, c), ca = simde_mm_cmpgt_ps(c, a);
-  uint32_t r9 = Palabra0(YNo(ca, bc));
-  uint32_t r8 = Palabra0(YNo(bc, ab));
-  uint32_t r11 = Palabra0(YNo(ab, ca));
-  r9 = (Rotl1(r10a) & 0x2u) | (r9 & ~0x2u);
-  r8 = (Rotl1(r9 & 0x3u) & 0xFFFFFFFEu) | (r8 & 1u);
-  r11 = (Rotl1(r8) & 0xFFFFFFFEu) | (r11 & 1u);
+  const uint32_t r9 = Palabra0(YNo(ca, bc));
+  const uint32_t r8 = Palabra0(YNo(bc, ab));
+  const uint32_t r11 = ((r9 & 1u) << 2) | ((r8 & 1u) << 1) | (Palabra0(YNo(ab, ca)) & 1u);
   return {punto, n, int64_t(31) - (r11 == 0 ? 32 : __builtin_clz(r11))};
+}
+// The same from the point and the eight doublewords (sub_82D123D0's native and host tests).
+inline ResultadoPlanos PlanosDe(V v1, const uint64_t q[8]) {
+  return PlanosDeVecs(v1, Plano(q[0], q[1]), Plano(q[2], q[3]), Plano(q[4], q[5]), Plano(q[6], q[7]));
 }
 inline ResultadoPlanos Planos(const PPCContext& ctx) {
   const uint64_t d[8] = {ctx.r3.u64, ctx.r4.u64, ctx.r5.u64, ctx.r6.u64, ctx.r7.u64, ctx.r8.u64, ctx.r9.u64, ctx.r10.u64};
@@ -933,42 +972,73 @@ inline bool Resolver145B8(uint8_t* base, uint32_t o, uint32_t sp, Regiones145B8&
 struct Choque145B8 {
   bool contacto;
   int64_t r3;  // sub_82D123D0's result
+  V normal;    // v124 passed to collector vtable+4 and vtable+8
+  V punto_c;   // v127 - margen * v124 passed as v1 to collector vtable+8
+  V dist_c;    // vmsum3(punto - punto_c, v124) passed as v2 to collector vtable+8
 };
 
 inline Choque145B8 ChoqueCaja(const Regiones145B8& m) {
   const V cero = simde_mm_setzero_ps();
-  const V unos = simde_mm_castsi128_ps(simde_mm_set1_epi32(-1));
-  // lvx of the stack words -1, -1, -1, 0 (r1+112): the mask that keeps the point's words 0-2.
-  alignas(16) static constexpr uint8_t kPalabras012[16] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
-                                                           0xFF, 0xFF, 0xFF, 0xFF, 0,    0,    0,    0};
   const V crudo = LoadV(m.p);
-  const V local = Sel(cero, crudo, LoadV(kPalabras012));  // vsel v9,v0,v13,v9
-  const V radio = FH1_SHUF(crudo, 0x0);                    // vspltw128 v58,v63,3
-  const V lados = LoadV(m.o + 304);
+  // Keep guest words 0-2 (host lanes 3,2,1), zero guest word 3 (host lane 0).
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const V local = simde__m128_from_neon_f32(vsetq_lane_f32(0.0f, simde__m128_to_neon_f32(crudo), 0));
+#else
+  const V local = simde_mm_and_ps(crudo, simde_mm_castsi128_ps(simde_mm_set_epi32(-1, -1, -1, 0)));
+#endif
   // P = local.x * M0 + (local.y * M1 + (M2 * local.z + M3)), in the copy's order.
-  V v13 = Fma(LoadV(m.o + 208), FH1_SHUF(local, 0x55), LoadV(m.o + 224));
+  const V m3 = LoadV(m.o + 224);
+  V v13 = Fma(LoadV(m.o + 208), FH1_SHUF(local, 0x55), m3);
   V v0 = Fma(FH1_SHUF(local, 0xAA), LoadV(m.o + 192), v13);
   const V P = Fma(FH1_SHUF(local, 0xFF), LoadV(m.o + 176), v0);
-  const V eje = LoadV(m.o + 64);                         // v57
-  const V margen = rex::ppc::simde_mm_vmaxfp(radio, LoadV(m.k2));  // v125
-  const V eje3 = FH1_SHUF(eje, 0x0);                     // v56
-  uint64_t d[8];
-  for (int k = 0; k < 8; ++k) {
-    std::memcpy(&d[k], m.o + 16 + k * 8, 8);
-    d[k] = __builtin_bswap64(d[k]);
-  }
-  const ResultadoPlanos planos = PlanosDe(P, d);
-  const int32_t lado = int32_t(planos.r3);
-  V v124, v62;
-  if (lado == 0 || lado == 1 || lado == 2) {
-    v124 = planos.normal;
-    const V limite = lado == 0 ? FH1_SHUF(lados, 0xFF) : lado == 1 ? FH1_SHUF(lados, 0xAA) : FH1_SHUF(lados, 0x55);
-    v62 = simde_mm_cmpge_ps(Dot3(v124, eje), limite);
+  const V eje = LoadV(m.o + 64);  // plane 3 (O+64..79) == v57
+  // Inline PlanosDeVecs first 3 planes: when r10a != 0, lado == 3 always and we defer
+  // plane-4 projection until a contact actually occurs (avoiding work on no-contact).
+  const V pl0 = LoadV(m.o + 16);
+  V d = Sub(FH1_SHUF(pl0, 0x0), Dot3(P, pl0));
+  const V m0 = simde_mm_cmpgt_ps(d, cero);
+  V p = Sel(Fma(d, pl0, P), P, m0);
+  const V pl1 = LoadV(m.o + 32);
+  d = Sub(FH1_SHUF(pl1, 0x0), Dot3(p, pl1));
+  const V m1 = simde_mm_cmpgt_ps(d, cero);
+  p = Sel(Fma(d, pl1, p), p, m1);
+  const V pl2 = LoadV(m.o + 48);
+  d = Sub(FH1_SHUF(pl2, 0x0), Dot3(p, pl2));
+  const V m2 = simde_mm_cmpgt_ps(d, cero);
+  p = Sel(Fma(d, pl2, p), p, m2);
+  const uint32_t r10a = Palabra0(Y(Y(m0, m1), m2));
+  int64_t r3_res;
+  V punto_proy = cero;
+  V v124 = eje;
+  if (r10a != 0) {
+    r3_res = 3;
   } else {
-    v124 = eje;
-    v62 = unos;
+    d = Sub(FH1_SHUF(eje, 0x0), Dot3(p, eje));
+    punto_proy = Fma(d, eje, p);
+    V n = Sub(P, punto_proy);
+    n = Mul(n, Rsq(Dot3(n, n)));
+    const V a = Dot3(n, pl0), b = Dot3(n, pl1), c = Dot3(n, pl2);
+    const V ab = simde_mm_cmpgt_ps(a, b), bc = simde_mm_cmpgt_ps(b, c), ca = simde_mm_cmpgt_ps(c, a);
+    const uint32_t r9 = Palabra0(YNo(ca, bc));
+    const uint32_t r8 = Palabra0(YNo(bc, ab));
+    const uint32_t r11 = ((r9 & 1u) << 2) | ((r8 & 1u) << 1) | (Palabra0(YNo(ab, ca)) & 1u);
+    r3_res = int64_t(31) - (r11 == 0 ? 32 : __builtin_clz(r11));
+    if (r11 != 0) {
+      v124 = n;
+      const int32_t lado = int32_t(r3_res);
+      const V lados = LoadV(m.o + 304);
+      const V limite = lado == 0 ? FH1_SHUF(lados, 0xFF) : lado == 1 ? FH1_SHUF(lados, 0xAA) : FH1_SHUF(lados, 0x55);
+      const V v62 = simde_mm_cmpge_ps(Dot3(n, eje), limite);
+      // Dot3 and limite are both broadcast across all 4 lanes: if lane 3 is 0, v62 & v61 can never be all-ones.
+      if (Palabra0(v62) == 0) {
+        return {false, r3_res, cero, cero, cero};
+      }
+    }
   }
-  V v61 = Sub(P, LoadV(m.o + 224));
+  const V radio = FH1_SHUF(crudo, 0x0);                    // vspltw128 v58,v63,3
+  const V margen = rex::ppc::simde_mm_vmaxfp(radio, LoadV(m.k2));  // v125
+  const V eje3 = FH1_SHUF(eje, 0x0);                       // v56
+  V v61 = Sub(P, m3);
   const V v60a = LoadV(m.o + 256);
   const V v59 = LoadV(m.o + 240);
   const V v58 = FH1_SHUF(v60a, 0x9C);
@@ -989,12 +1059,65 @@ inline Choque145B8 ChoqueCaja(const Regiones145B8& m) {
   v60 = Sub(v60, margen);
   v61 = Mul(v61, v60);
   v61 = simde_mm_cmpge_ps(cero, v61);
-  v62 = simde_mm_and_ps(v62, v61);
-  // vcmpequw. against all ones: cr6.lt, every lane.
-  const bool todos = simde_mm_movemask_ps(simde_mm_castsi128_ps(simde_mm_cmpeq_epi32(
-                         simde_mm_castps_si128(v62), simde_mm_castps_si128(unos)))) == 0xF;
-  (void)v124;  // the contact's normal: the copy computes it again when there is one
-  return {todos, planos.r3};
+  // v62 is already all-ones here; v61 is 0xFFFFFFFF or 0x00000000 per lane (identical across all 4 lanes).
+  const bool todos = simde_mm_movemask_ps(v61) == 0xF;
+  if (!todos) [[likely]] {
+    return {false, r3_res, cero, cero, cero};
+  }
+  if (r10a != 0) {
+    // Compute the deferred plane-4 projection only on actual contact.
+    d = Sub(eje3, Dot3(p, eje));
+    punto_proy = Fma(d, eje, p);
+  }
+  const V punto_c = Sub(P, Mul(margen, v124));
+  const V dist_c = Dot3(Sub(punto_proy, punto_c), v124);
+  return {true, r3_res, v124, punto_c, dist_c};
+}
+
+// The generated code's dispatch table (pinyon_shift_pch.h's REX_LOOKUP_FUNC; FH1's default.xex layout).
+constexpr uint64_t kImagenBase = 0x82000000ull, kImagenTam = 0x1620000ull, kCodigoBase = 0x823E0000ull;
+constexpr uint64_t kCodigoTam = 0xE0F59Cull, kReservaThunks = 0x10000ull;
+
+inline void LlamarIndirecta(PPCContext& ctx, uint8_t* base, uint32_t destino) {
+  PPCFunc* f = nullptr;
+  if (uint64_t(uint32_t(destino - uint32_t(kCodigoBase))) < kCodigoTam + kReservaThunks) {
+    f = *reinterpret_cast<PPCFunc**>(base + kImagenBase + kImagenTam + (uint64_t(destino - uint32_t(kCodigoBase)) * 2));
+  }
+  if (!f) {
+    ctx.last_indirect_target = destino;
+    f = rex::runtime::ResolveIndirectFunction(destino);
+  }
+  f(ctx, base);
+}
+
+// Dispatches the two collector virtual calls (+4 and +8) directly without falling back to the
+// recompiled copy of sub_82D145B8 (eliminates recomputing the box transform + 4-plane projection).
+inline bool DespacharContacto145B8(PPCContext& ctx, uint8_t* base, const Choque145B8& c) {
+  const uint32_t sp = ctx.r1.u32;
+  const uint32_t col = ctx.r4.u32;
+  if (sp <= 128u || !UnaRegion(sp - 128u, 128u) || !UnaRegion(col, 4u)) return false;
+  const uint32_t vt = Load32(Hp(base, col));
+  if (!UnaRegion(vt, 12u)) return false;
+  const uint32_t fn4 = Load32(Hp(base, vt + 4u));
+  const uint64_t lr_orig = ctx.lr;
+  const uint32_t sp_nuevo = sp - 128u;
+  Store32(Hp(base, sp_nuevo), sp);
+  ctx.r1.u64 = sp_nuevo;
+  ctx.r3.u64 = col;
+  simde_mm_store_ps(ctx.v1.f32, c.normal);
+  ctx.lr = 0x82D147F4u;
+  LlamarIndirecta(ctx, base, fn4);
+  // Reload vtable after call 1 matching the recompiled code (lwz r11,0(r30); lwz r11,8(r11)).
+  const uint32_t vt2 = Load32(Hp(base, col));
+  const uint32_t fn8 = Load32(Hp(base, vt2 + 8u));
+  ctx.r3.u64 = col;
+  simde_mm_store_ps(ctx.v1.f32, c.punto_c);
+  simde_mm_store_ps(ctx.v2.f32, c.dist_c);
+  ctx.lr = 0x82D1481Cu;
+  LlamarIndirecta(ctx, base, fn8);
+  ctx.r1.u64 = sp;
+  ctx.lr = lr_orig;
+  return true;
 }
 
 // ---- sub_82D2EC70: a wheel's contact load (CargaContacto), around one virtual call
@@ -1012,22 +1135,6 @@ inline Choque145B8 ChoqueCaja(const Regiones145B8& m) {
 // It declines for regions across a host mapping boundary and outputs overlapping the wheel, the car or the frame.
 // Not verifiable by running both (the call would run twice): tools/reverb_test/fisica_test.cpp checks it with a
 // callee of its own that changes what the code after the call reads.
-
-// The generated code's dispatch table (pinyon_shift_pch.h's REX_LOOKUP_FUNC; FH1's default.xex layout).
-constexpr uint64_t kImagenBase = 0x82000000ull, kImagenTam = 0x1620000ull, kCodigoBase = 0x823E0000ull;
-constexpr uint64_t kCodigoTam = 0xE0F59Cull, kReservaThunks = 0x10000ull;
-
-inline void LlamarIndirecta(PPCContext& ctx, uint8_t* base, uint32_t destino) {
-  PPCFunc* f = nullptr;
-  if (uint64_t(uint32_t(destino - uint32_t(kCodigoBase))) < kCodigoTam + kReservaThunks) {
-    f = *reinterpret_cast<PPCFunc**>(base + kImagenBase + kImagenTam + (uint64_t(destino - uint32_t(kCodigoBase)) * 2));
-  }
-  if (!f) {
-    ctx.last_indirect_target = destino;
-    f = rex::runtime::ResolveIndirectFunction(destino);
-  }
-  f(ctx, base);
-}
 
 struct Regiones2EC70 {
   uint8_t* o;

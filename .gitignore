@@ -1,8 +1,10 @@
 # Game data and anything made from it never enters the repository.
 /generated/
+/generated-v4/
 /game_root/
 /shaders/
 *.xex
+*.xexp
 *.iso
 # Build outputs and local state.
 /out/

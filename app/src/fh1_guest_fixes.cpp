@@ -41,8 +41,10 @@ extern "C" REX_FUNC(sub_83133430) {
   if (resultado != 0 && avisos_apertura.fetch_add(1, std::memory_order_relaxed) < 8) {
     const uint32_t vtabla = Leer32(base, interfaz);
     // The info struct the interface's slot 16 filled ({size, -1} in, at the callee's frame + 96).
+    // Confirmed offline Xbox Live / XNet UDP transport (sub_83141210) returning 0x80004001 (E_NOTIMPL);
+    // the null-handle guard in sub_831335F0 handles this cleanly without hanging.
     const uint32_t info = pila - 192 + 96;
-    REXLOG_ERROR(
+    REXLOG_DEBUG(
         "FH1-nx: sub_83133430 failed {:08X} (caller lr {:08X}): context {:08X} flags {:08X}, interface {:08X} "
         "vtable {:08X} [3] {:08X} [4] {:08X} [16] {:08X}, out {:08X}, mode {}; info {:08X} {:08X} {:08X} {:08X} "
         "{:08X} {:08X} {:08X} {:08X} {:08X} {:08X}",
@@ -58,8 +60,8 @@ extern "C" REX_FUNC(sub_83133430) {
 extern "C" REX_FUNC(sub_831335F0) {
   if (ctx.r4.u32 == 0) {
     if (avisos_cierre.fetch_add(1, std::memory_order_relaxed) < 8) {
-      REXLOG_WARN("FH1-nx: sub_831335F0 called with a null handle (caller lr {:08X}); skipped",
-                  static_cast<uint32_t>(ctx.lr));
+      REXLOG_DEBUG("FH1-nx: sub_831335F0 called with a null handle (caller lr {:08X}); skipped",
+                   static_cast<uint32_t>(ctx.lr));
     }
     ctx.r3.u64 = 0;
     return;
