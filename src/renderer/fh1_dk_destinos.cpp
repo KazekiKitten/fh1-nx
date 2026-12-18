@@ -339,6 +339,34 @@ constexpr uint64_t kSombraMinimoCiclos = 300;
 constexpr uint32_t kMarcasPorRanura = 384;  // a heavy frame has 40 copies, 45 clears and 100+ pass changes: at 128 the last marks were absorbed by "copies"
 constexpr uint8_t kGpuFin = 0xFF;
 
+// FH1-nx: front buffers registered in Swap (double or triple buffering).
+static std::array<uint32_t, 4> s_frontales_swap{};
+static uint32_t s_num_frontales_swap = 0;
+
+static void RegistrarFrontalSwap(uint32_t base) {
+  if (!base) return;
+  for (uint32_t i = 0; i < s_num_frontales_swap; ++i) {
+    if (s_frontales_swap[i] == base) {
+      return;
+    }
+  }
+  if (s_num_frontales_swap < s_frontales_swap.size()) {
+    s_frontales_swap[s_num_frontales_swap++] = base;
+  } else {
+    s_frontales_swap[0] = base;
+  }
+}
+
+static bool EsFrontalSwap(uint32_t base) {
+  if (!base) return false;
+  for (uint32_t i = 0; i < s_num_frontales_swap; ++i) {
+    if (s_frontales_swap[i] == base) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // With 4-byte texels, DesplazamientoMosaico2D(x, y, pitch, 2) is
 // (((x >> 5) + (y >> 5) * (pitch aligned to 32 >> 5)) << 12) + table[(y & 31) * 32 + (x & 31)]:
 // the part inside the 32x32 tile does not depend on the pitch (the Vulkan path's TablaMosaico2DTexel4).

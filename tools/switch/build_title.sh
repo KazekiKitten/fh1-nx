@@ -6,12 +6,15 @@
 set -e
 root=$(cd "$(dirname "$0")/../.." && pwd)
 jobs=${1:-6}
-tools="$HOME/Port/pinyon-shift/.local/toolchain"
-PATH="$(ls -d "$tools"/cmake-*/bin | head -1):$(ls -d "$tools"/ninja-* | head -1):$PATH"
-export PATH DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
+export PATH="/usr/bin:/bin:$PATH" DEVKITPRO=${DEVKITPRO:-/opt/devkitpro}
+unset CC CXX CFLAGS CXXFLAGS LDFLAGS
 build="$root/out/nx-title"
 if [ ! -f "$build/CMakeCache.txt" ]; then
-    cmake -G Ninja -S "$root/app" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+    /usr/bin/cmake -G Ninja -S "$root/app" -B "$build" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_MAKE_PROGRAM=/usr/bin/ninja \
+        -DPython3_EXECUTABLE=/usr/bin/python3 \
+        -DFH1_GUEST_VOLATILE=OFF \
+        -DFH1_NO_LOOP_BARRIERS=OFF \
         -DCMAKE_TOOLCHAIN_FILE="$root/tools/switch/cmake/switch-devkitA64.cmake"
 fi
 cmake --build "$build" -j "$jobs"

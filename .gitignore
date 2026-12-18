@@ -6,6 +6,7 @@
 *.xex
 *.xexp
 *.iso
+*.pfs0
 # Build outputs and local state.
 /out/
 /build/
@@ -32,3 +33,9 @@ src/renderer/compile_flags.txt
 /renut-porting-prompt.md
 /sa2-deko3d-guide.md
 /switchwaker-debug-server.md
+
+*.bin
+*.nfsspv
+*.log
+/logs/
+fh1nx.toml

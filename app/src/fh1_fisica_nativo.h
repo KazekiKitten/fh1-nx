@@ -21,6 +21,8 @@
 
 #pragma once
 
+#include "pinyon_shift_pch.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
