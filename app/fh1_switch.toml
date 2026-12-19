@@ -58,7 +58,8 @@
 # ---- Frame pipeline (veinte22, 2026-11-18) ------------------------------------------------------------------------
 # fh1_dk_envio_parcial = N: the GPU gets what is recorded every N draws instead of all of it at the frame's end, so it
 # starts the frame while the recording thread records the rest (the GPU sat idle 5-9 ms a frame between works in
-# veinte21's heavy windows). 0 = off (one submit a frame). Try 500; if the picture breaks or the game hangs, delete it.
+# veinte21's heavy windows; 8.2 ms a frame in the 2026-12-18 DR 0.85 log). Default 500 (first kick at 350 draws).
+# 0 = off (one submit a frame, the rollback); if the picture breaks or the game hangs with it on, set 0.
 # fh1_dk_copias_sin_barrera = true (default): copies in a row that touch none of each other's images go without a
 # barrier between them. fh1_smaa_mascara = true (default): SMAA's second and third passes shade only the pixels with an
 # edge or next to one (reNut's depth mask); false shades every pixel.

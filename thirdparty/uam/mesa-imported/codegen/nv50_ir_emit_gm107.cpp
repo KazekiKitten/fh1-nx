@@ -2942,12 +2942,12 @@ CodeEmitterGM107::emitTEXS()
    switch (insn->op) {
    case OP_TEX:
    case OP_TXL:
-      emitInsn (0xd8000000);
+      emitInsn (insn->tex.f16 ? 0xd0000000 : 0xd8000000);  // patch 19: TEXS.F16, bit 59 clear
       emitField(0x35, 4, getTEXSTarget(insn));
       emitField(0x32, 3, getTEXSMask(insn->tex.mask));
       break;
    case OP_TXF:
-      emitInsn (0xda000000);
+      emitInsn (insn->tex.f16 ? 0xd2000000 : 0xda000000);  // patch 19: TLDS.F16, bit 59 clear
       emitField(0x35, 4, getTLDSTarget(insn));
       emitField(0x32, 3, getTEXSMask(insn->tex.mask));
       break;
@@ -4253,7 +4253,10 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
    // wwhd patch 7: no dual issue. On the console a dual-issued pair in the lit (sunlight) terms of the game's
    // shaders made whole 32-thread fragment warps (4x8-pixel screen blocks) flicker with wrong lighting;
    // gfx/gl's Mesa 20.1 never dual-issues. See runtime/third_party/uam/PATCHES.md.
-   static const bool kDualIssue = false;
+   // pgr3-nx (2026-12-15): the PC tool's UAM_DUAL_ISSUE for measuring it (bit 0 on, 1 no operand reuse around a pair, 2 no
+   // yield flag, 3-7 no pair whose second is SMEM, GMEM, SFU, FLOW or unclassified): unset everywhere else.
+   static const unsigned dualTest = getenv("UAM_DUAL_ISSUE") ? strtoul(getenv("UAM_DUAL_ISSUE"), NULL, 0) : 0u;
+   const bool kDualIssue = (dualTest & 1) && !(next && ((dualTest >> (2 + targ->dualIssueClassOf(next))) & 1));
    if (!kDualIssue || lastDualIssued || !next || delay > 1 || !targ->canDualIssue(insn, next)) {
       delay = CLAMP(delay, GM107_MIN_ISSUE_DELAY, GM107_MAX_ISSUE_DELAY);
       lastDualIssued = false;
@@ -4263,7 +4266,7 @@ SchedDataCalculatorGM107::setDelay(Instruction *insn, int delay,
    }
 
    emitStall(insn, delay);
-   if (lastDualIssued)
+   if (lastDualIssued && !(dualTest & 4))
       emitYield(insn);
 }
 
@@ -4672,6 +4675,21 @@ SchedDataCalculatorGM107::visit(BasicBlock *bb)
    next = (i >= func->bbCount - 1) ? NULL : func->bbArray[i + 1]->getEntry();
    setDelay(insn, bbDelay, next);
    cycle += getStall(insn);
+
+   {  // pgr3-nx (the PC tool's UAM_DUAL_ISSUE, bit 1): no operand kept for reuse by or across a pair
+      static const unsigned dualTest = getenv("UAM_DUAL_ISSUE") ? strtoul(getenv("UAM_DUAL_ISSUE"), NULL, 0) : 0u;
+      if (dualTest & 2) {
+         for (Instruction *p = bb->getEntry(); p; p = p->next) {
+            if (getStall(p) != 0)
+               continue;
+            p->sched &= ~(0xfu << 17);
+            if (p->next)
+               p->next->sched &= ~(0xfu << 17);
+            if (p->prev)
+               p->prev->sched &= ~(0xfu << 17);
+         }
+      }
+   }
 
    score->rebase(cycle); // common base for initializing out blocks' scores
    return true;

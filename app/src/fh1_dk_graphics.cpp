@@ -1268,6 +1268,7 @@ inline void HuellaCrc128Shader(const uint32_t* p, uint32_t n, uint64_t& out0, ui
   // and address-table misses/overflows reading only L1-hot host_address (no ucode_dwords reads, no XXH3).
   uint64_t crc0 = 0, crc1 = 0;
   ContenidoShaderSet* contenido_set = nullptr;
+  ShaderDk* shader_ptr = nullptr;
   if (dword_count > 0) {
     HuellaCrc128Shader(host_address, dword_count, crc0, crc1);
     const size_t idx_c = size_t(((crc0 ^ crc1 ^ (uint64_t(dwords_tipo) * 0x9E3779B97F4A7C15ull)) *
@@ -1282,39 +1283,45 @@ inline void HuellaCrc128Shader(const uint32_t* p, uint32_t n, uint64_t& out0, ui
           std::swap(contenido_set->vias[0], contenido_set->vias[1]);
         }
         Sumar(cargas_.por_bytes);
-        return hit;
+        if (es_inline) {
+          return hit;
+        }
+        shader_ptr = hit;
+        break;
       }
     }
   }
-  Sumar(cargas_.con_huella);
-  // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
-  const uint64_t hash = XXH3_64bits(host_address, bytes) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
-  const uint64_t hash_key_h = decltype(cache_shaders_hash_)::HashDe(hash);
-  ShaderDk* shader_ptr = cache_shaders_hash_.Buscar(hash, hash_key_h);
   if (!shader_ptr) {
-    auto it = shaders_.find(hash);
-    if (it == shaders_.end()) {
-      auto shader = std::make_unique<ShaderDk>(shader_type, hash, host_address, dword_count, nullptr);
-      if (biblioteca_) {
-        shader->entrada = biblioteca_->Identificar(
-            vertices, std::span<const uint32_t>(shader->ucode_dwords(), shader->ucode_dword_count()));
-        shader->tiene_literales = shader->entrada && !shader->entrada->literales.empty();
+    Sumar(cargas_.con_huella);
+    // The guest's microcode (big-endian), hashed as stored, with the type: the same bytes load thousands of times.
+    const uint64_t hash = XXH3_64bits(host_address, bytes) ^ (vertices ? 0 : 0x9E3779B97F4A7C15ull);
+    const uint64_t hash_key_h = decltype(cache_shaders_hash_)::HashDe(hash);
+    shader_ptr = cache_shaders_hash_.Buscar(hash, hash_key_h);
+    if (!shader_ptr) {
+      auto it = shaders_.find(hash);
+      if (it == shaders_.end()) {
+        auto shader = std::make_unique<ShaderDk>(shader_type, hash, host_address, dword_count, nullptr);
+        if (biblioteca_) {
+          shader->entrada = biblioteca_->Identificar(
+              vertices, std::span<const uint32_t>(shader->ucode_dwords(), shader->ucode_dword_count()));
+          shader->tiene_literales = shader->entrada && !shader->entrada->literales.empty();
+        }
+        ++cuentas_.shaders;
+        if (!shader->entrada) {
+          ++cuentas_.shaders_sin_identificar;
+        }
+        it = shaders_.emplace(hash, std::move(shader)).first;
       }
-      ++cuentas_.shaders;
-      if (!shader->entrada) {
-        ++cuentas_.shaders_sin_identificar;
-      }
-      it = shaders_.emplace(hash, std::move(shader)).first;
+      shader_ptr = it->second.get();
+      cache_shaders_hash_.Poner(hash, hash_key_h, shader_ptr);
     }
-    shader_ptr = it->second.get();
-    cache_shaders_hash_.Poner(hash, hash_key_h, shader_ptr);
-  }
-  if (contenido_set) {
-    contenido_set->vias[1] = contenido_set->vias[0];
-    contenido_set->vias[0] = {crc0, crc1, dwords_tipo, 0u, shader_ptr};
-  }
-  if (es_inline) {
-    return shader_ptr;
+    if (contenido_set) {
+      contenido_set->vias[1] = contenido_set->vias[0];
+      contenido_set->vias[0] = {crc0, crc1, dwords_tipo, 0u, shader_ptr};
+    }
+    if (es_inline) {
+      return shader_ptr;
+    }
   }
   // Only promote an address into ultimos_cargados_ on its second sighting so one-off primary-ring IM_LOAD_IMMEDIATE
   // addresses never allocate microcode copies or trigger map wipes.

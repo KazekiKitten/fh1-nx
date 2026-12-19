@@ -38,5 +38,7 @@ Result compileFast(Stage stage, const char* glsl);
 // offset fold, 4 the shift distribution, 8 the fragment input interpolation cache, 16 choose per fragment shader
 // whether 8 pays (default all). Before compiling; the DKSH cache must be one made with the same.
 void setBanjoFlags(unsigned flags);
+// Port 794: the second word (nv50_ir_peephole.cpp g_banjo_flags2): 1 dFdy as Mesa had it (uam patch 17 undone). 0 by default.
+void setBanjoFlags2(unsigned flags);
 
 }  // namespace uam

@@ -49,7 +49,12 @@ pinyon_shift_fh1_env_map_rate = 1.0
 fh1_dk_dr = true
 fh1_dk_dr_min = 0.75
 fh1_dk_dr_ms = 28.5
-fh1_dk_geometria_intervalo_max = 8
+# Partial submits on (2026-12-18 log, DR 0.85 + reflections 1/8): GPU work was 27.3 ms but the GPU sat idle
+# 8.2 ms a frame waiting for the next whole-frame submit, so frames averaged 35.7 ms. Kicking recorded work to
+# the GPU at pass boundaries every 500 draws (first kick at fh1_dk_envio_parcial_primero = 350) lets it start
+# while the recorder records the rest. Set 0 to roll back to one submit a frame.
+fh1_dk_envio_parcial = 500
+fh1_dk_geometria_intervalo_max = 32
 fh1_cull_presion_umbral = 2000
 fh1_cull_presion_max = 2.5
 

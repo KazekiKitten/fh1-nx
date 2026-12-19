@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <limits>
 
+extern "C" unsigned nv50_ir_get_banjo_flags2();  // renut-ultimate patch 19's off switch (nv50_ir_peephole.cpp)
+
 namespace nv50_ir {
 
 #define QOP_ADD  0
@@ -81,6 +83,10 @@ GM107LegalizeSSA::handleLOAD(Instruction *i)
 // 2D gather's components 0 and 1 (and 2 and 3), when they are all its results' uses, make the gather a TLD4S.F16
 // (tex.f16): it writes those pairs itself, no conversion. The others become HMUL2 (a * (1, 0)) and HFMA2
 // (b * (0, 1) + that); finite values (an infinity times 0 is a NaN in the other lane).
+// renut-ultimate patch 19 (2026-12-18, the user: "yeah write the uam patch", for MAKO's packed-half taps): a bound 2D sample
+// (TEXS: textureLod / texture) and a bound 2D texel load (TLDS: texelFetch) the same way: TEXS.F16 and TLDS.F16 write
+// components 0 1 into their first register and 2 3 into their second, as halves (Ryujinx's TexsF16 / TldsF16: opcodes
+// 1101000 and 1101001, bit 59 clear; InstEmitTexture.cs EmitTexs). Off with UAM_BANJO_FLAGS2 bit 2 (nv50_ir_get_banjo_flags2).
 static int
 h2TexComponent(const TexInstruction *tex, const Value *v)
 {
@@ -97,10 +103,22 @@ h2TexComponent(const TexInstruction *tex, const Value *v)
 static bool
 h2GatherCanF16(const TexInstruction *tex)
 {
-   if (tex->op != OP_TXG || tex->tex.f16 || tex->tex.rIndirectSrc >= 0 || tex->tex.sIndirectSrc >= 0 ||
-       tex->tex.derivAll || tex->tex.useOffsets > 1 || tex->tex.target.isShadow())
+   if (tex->tex.f16 || tex->tex.rIndirectSrc >= 0 || tex->tex.sIndirectSrc >= 0 || tex->tex.derivAll ||
+       tex->tex.target.isShadow() || (tex->tex.target != TEX_TARGET_2D && tex->tex.target != TEX_TARGET_RECT))
       return false;
-   return tex->tex.target == TEX_TARGET_2D || tex->tex.target == TEX_TARGET_RECT;
+   switch (tex->op) {
+   case OP_TXG:
+      return tex->tex.useOffsets <= 1;
+   // patch 19: the short forms' 2D variants (RegAlloc's isScalarTexGM107: TEXS.2D, .LZ and .LL without offsets; TLDS.2D
+   // .LZ / .LL, with or without AOFFI); the target and its sources as the f32 form's
+   case OP_TEX:
+   case OP_TXL:
+      return !tex->tex.useOffsets && !(nv50_ir_get_banjo_flags2() & 2u);
+   case OP_TXF:
+      return tex->tex.useOffsets <= 1 && !(nv50_ir_get_banjo_flags2() & 2u);
+   default:
+      return false;
+   }
 }
 
 void
@@ -158,7 +176,7 @@ GM107LegalizeSSA::handleH2Packs(Function *fn)
          }
       }
       if (!def[0])
-         def[0] = bld.getSSA();  // TLD4S writes its first pair anyway
+         def[0] = bld.getSSA();  // TLD4S (and TEXS / TLDS, patch 19) writes its first pair anyway
       for (int d = 3; d >= 0; --d)
          if (tex->defExists(d))
             tex->setDef(d, NULL);

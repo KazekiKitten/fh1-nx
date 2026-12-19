@@ -966,7 +966,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
         // cube face on the 3D engine (with exp_adjust + bias scaling inline), eliminating ResueltaEscalada
         // intermediates and both DkBarrier_Full copy-engine stalls.
         if (!CrearImagen(cubo_resuelto.imagen, DkImageType_Cubemap, formato_cubo, ancho, alto, 1, niveles,
-                         DkImageFlags_UsageRender, "cube of resolved faces")) {
+                         DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine, "cube of resolved faces")) {
           cache_texturas_.Olvidar(clave_cubo, decltype(cache_texturas_)::HashDe(clave_cubo));
           texturas_.erase(clave_cubo);
           Avisar(32, "could not create a texture");

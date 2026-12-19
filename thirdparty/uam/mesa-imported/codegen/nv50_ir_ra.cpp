@@ -2312,7 +2312,8 @@ RegAlloc::InsertConstraintsPass::texConstraintGM107(TexInstruction *tex)
 
    if (tex->tex.f16) {
       // pgr4-nx patch 1: TLD4S.F16 (GM107LegalizeSSA::handleH2Packs), its defs a register of packed halves each
-      // (components 0 1, then 2 3): the scalar form's sources, no def pairs.
+      // (components 0 1, then 2 3): the scalar form's sources, no def pairs. Patch 19: TEXS.F16 and TLDS.F16 too, 2D and
+      // RECT only (handleScalarTexGM107's sources for those; its TXF.A2D case is never F16).
       const int srcCount = tex->srcCount(0xff);
       tex->tex.scalar = true;
       if (srcCount > 3)

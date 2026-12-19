@@ -46,6 +46,11 @@ void setBanjoFlags(unsigned flags) {
     nv50_ir_set_banjo_flags(flags);
 }
 
+extern "C" void nv50_ir_set_banjo_flags2(unsigned flags);  // port 794
+void setBanjoFlags2(unsigned flags) {
+    nv50_ir_set_banjo_flags2(flags);
+}
+
 Result compile(Stage stage, const char* glsl) {
     Result r;
     uam_set_log_callback(append_log, &r.log);

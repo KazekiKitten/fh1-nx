@@ -83,6 +83,11 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_intercambiar_sin_borrado, true, "FH1",
                     "Renderizador nativo (20/09): intercambiar la imagen tambien cuando la orden de resolve no "
                     "borra el destino. Se lleva por delante la copia de 1600x1600 del segundo mapa de sombras "
                     "(2,4 ms reales). Si el juego dibuja encima sin borrar, se restaura");
+REXCVAR_DEFINE_INT32(fh1_nativo_reintentar_swap_fotogramas, 600, "FH1",
+                    "Renderizador nativo: cada cuantos fotogramas se olvida la mascara no_intercambiar_mascara (que "
+                    "bloquea para siempre el intercambio sin copia de una ranura de resolve que alguna vez necesito "
+                    "restaurar) y se reintenta el intercambio sin copia. 0: nunca reintentar (comportamiento anterior). "
+                    "Un slot realmente malo paga una restauracion por reintento (como mucho una cada N fotogramas)");
 REXCVAR_DEFINE_BOOL(fh1_nativo_sombra_minimo, true, "FH1",
                     "Renderizador nativo (25/09, build 184): el mapa de sombras del mundo ya no se restaura copiando "
                     "1600x1600; los coches se dibujan sobre el destino borrado y el mundo muestrea el minimo de las dos "
@@ -202,6 +207,14 @@ REXCVAR_DEFINE_BOOL(fh1_dk_copias_sin_barrera, true, "FH1",
                     "origen o el destino de la otra) van sin la barrera de fragmentos entre ellas. false: una barrera "
                     "antes de cada copia, como hasta la build veinte20")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_cubo_copyengine, false, "FH1",
+                    "deko3d (opt-in, off by default): copy batched (n_caras >= 4) cubemap slices from resolved faces "
+                    "through the 2D engine (dkCmdBufCopyImage) when the copy is exact (bias scale 1, same format, "
+                    "uncompressed, 1x source, no channel swap, no dynamic resolution) instead of one fullscreen draw "
+                    "per face/mip. Single-slice resolves stay on the 3D path (each copy-engine call forces a full "
+                    "barrier pair). The cubemap image is created with UsageRender|Usage2DEngine. false: the 3D draw "
+                    "path")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_copias_copyengine, false, "FH1",
                     "deko3d (experimental, off by default): route a plain uncompressed, non-aliasing, same-format "
                     "1:1 colour copy (Copiar3D without bias, custom shader, stretch, resize, MSAA or active "
@@ -228,10 +241,13 @@ REXCVAR_DEFINE_INT32(fh1_dk_tiled_cache_tamano, 0, "FH1",
                      "0 = automatico segun bytes/pixel del pase para caber en <= 64 KB de L2)")
     .range(0, 256)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
-REXCVAR_DEFINE_INT32(fh1_dk_envio_parcial, 0, "FH1",
+REXCVAR_DEFINE_INT32(fh1_dk_envio_parcial, 500, "FH1",
                      "deko3d: envia a la GPU lo grabado cada tantos dibujos, sin cerrar el trabajo (EnviarParcial), para "
-                     "que la GPU empiece el fotograma mientras el hilo de grabacion graba el resto. 0: se envia al final "
-                     "del trabajo, como hasta la build veinte20")
+                     "que la GPU empiece el fotograma mientras el hilo de grabacion graba el resto; los envios caen en "
+                     "cambios de pase (el primero en fh1_dk_envio_parcial_primero), nunca a mitad de pase salvo el tope "
+                     "duro (2x). Defecto 500: con el trabajo enviado solo al final la GPU quedaba ociosa 8.2 ms/fotograma "
+                     "(log 2026-12-18, DR 0.85); a 800 el primer envio caia tras la escena (~1500 dibujos), a 500 el tope "
+                     "duro lo adelanta a ~1000. 0: se envia solo al final del trabajo")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_INT32(fh1_dk_envio_parcial_primero, 350, "FH1",
                      "deko3d: dibujos minimos antes del PRIMER envio parcial de cada trabajo en un cambio de pase "
@@ -295,10 +311,10 @@ REXCVAR_DEFINE_INT32(fh1_dk_geometria_fases, 8, "FH1",
                      "lineas, en hasta este numero de fotogramas")
     .range(2, 16)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-REXCVAR_DEFINE_INT32(fh1_dk_geometria_intervalo_max, 8, "FH1",
+REXCVAR_DEFINE_INT32(fh1_dk_geometria_intervalo_max, 32, "FH1",
                      "deko3d: un rango guardado que una comprobacion encuentra igual se da por bueno sin comprobarlo "
                      "en sus fotogramas siguientes, el intervalo doblandose con cada comprobacion igual hasta este "
-                     "numero de fotogramas (veinte65 default 8 with phase-rotation sampling; 1 = check every frame, "
+                     "numero de fotogramas (default 32 with phase-rotation sampling; 1 = check every frame, "
                      "max rollback safety at higher recorder cost). Un cambio lo devuelve a cada fotograma")
     .range(1, 64)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -2189,7 +2205,9 @@ bool RenderDk::Copiar3DBandas(ImagenDk& origen, uint32_t x0, uint32_t y0, uint32
     p.todos_borran = p.todos_borran && borrara;
     p.alguno_borra = p.alguno_borra || borrara;
     ++p.n;
-    if (p.n >= 3) {  // three bands in a row: FH1's scene
+    // Three bands in a row (FH1's scene), or any chain that already covers the whole source from its first row: a
+    // single full-frame resolve never reached n>=3, so it was never learned as a swap pattern and copied every frame.
+    if (p.n >= 3 || (p.y_ini == 0 && p.y_fin >= origen.alto)) {
       CadenaBandas* hueco = nullptr;
       for (CadenaBandas& pat : patron_[carril]) {
         if (pat.viva && pat.origen_ptr == &origen && coincide_destino(pat, &destino, base_destino)) {
@@ -3513,6 +3531,29 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         const bool intercambio_entero = puede_intercambiar && (borrar_color || sin_borrado_color) &&
                                         x0 == 0 && fy0 == 0 && dx == 0 && dy == 0 &&
                                         ancho == destino_render->ancho && alto == destino_render->alto;
+        // Full-frame colour resolve census: whether the swap happened and, if not, what blocked it. The 2026-12-18
+        // logs copied 3.9-5.9 full-frame 1280x720 resolves every frame with 0.00 skipped as repeats and 2.00 swaps.
+        if (x0 == 0 && fy0 == 0 && dx == 0 && dy == 0 && ancho == destino_render->ancho &&
+            alto == destino_render->alto) {
+          ++res_completas_;
+          if (intercambio_entero) {
+            ++res_completas_swap_;
+          } else if (ms || encoger) {
+            ++res_completas_otras_;
+          } else if (se_lee) {
+            ++res_completas_lee_;
+          } else if (!puede_intercambiar) {
+            ++res_completas_formato_;
+          } else if (!borrar_color && !sin_borrado_color) {
+            if ((resuelta->no_intercambiar_mascara & (1u << idx_res_color)) != 0) {
+              ++res_completas_mascara_;
+            } else {
+              ++res_completas_sinborrado_;
+            }
+          } else {
+            ++res_completas_otras_;
+          }
+        }
         // Direct cubemap slice resolve: if this address maps directly to a (nivel, cara) slice of an active
         // dynamic cubemap (e.g. FH1's 1C879000 54-slice chain) with matching format/bias and no 2D reads, draw
         // straight from destino_render into the cubemap slice, eliminating 54 redundant 2D copies + CopiarCarasCubo3D.
@@ -4210,7 +4251,18 @@ void RenderDk::RestaurarContenido(ImagenDk& destino, bool para_resolver) {
   // Learned per resolved texture and per-frame resolve slot: swapping this resolve without a clear forced an immediate
   // full restore copy plus extra ZCULL & texture cache invalidations (e.g. 1DAC5000's mid-scene depth resolve, while
   // its end-of-scene depth resolve can still zero-copy swap cleanly).
-  it->second.no_intercambiar_mascara |= (1u << std::min<uint32_t>(destino.resuelta_indice_swap, 31u));
+  const uint32_t bit_mascara = 1u << std::min<uint32_t>(destino.resuelta_indice_swap, 31u);
+  const uint32_t mascara_antes = it->second.no_intercambiar_mascara;
+  const bool bit_nuevo = (mascara_antes & bit_mascara) == 0;
+  it->second.no_intercambiar_mascara = mascara_antes | bit_mascara;
+  if (aviso_mascara_fotograma_ != fotograma_ &&
+      (bit_nuevo || aviso_mascara_fotograma_ == UINT64_MAX ||
+       fotograma_ - aviso_mascara_fotograma_ >= 600)) {
+    aviso_mascara_fotograma_ = fotograma_;
+    REXLOG_INFO("[deko3d] mask restore: base {:08X} {}x{} depth {} slot {} mask {:08X} -> {:08X} frame {}",
+                destino.resuelta_base, destino.ancho, destino.alto, destino.profundidad ? "yes" : "no",
+                destino.resuelta_indice_swap, mascara_antes, it->second.no_intercambiar_mascara, fotograma_);
+  }
   AsegurarTrabajo();
   EmitirCieloPendiente();
   UnionBorrado(destino.serie, 0, destino.alto);  // the target is written whole
@@ -5373,6 +5425,16 @@ void RenderDk::GobernarResolucion() {
   if (dr_lecturas_congeladas_ && --dr_lecturas_congeladas_ == 0) {
     REXLOG_INFO("[deko3d] dynamic resolution: the exposure read-backs run again");
   }
+  // fh1_nativo_reintentar_swap_fotogramas: retry zero-copy swaps whose mask bit was learned in another scene.
+  static const int32_t reintento = REXCVAR_GET(fh1_nativo_reintentar_swap_fotogramas);
+  if (reintento > 0 && fotograma_ - mask_reintento_fotograma_ >= uint64_t(reintento)) {
+    mask_reintento_fotograma_ = fotograma_;
+    for (auto& [clave, r] : resueltas_) {
+      if (r.imagen.viva) {
+        r.no_intercambiar_mascara = 0;
+      }
+    }
+  }
   if (dr_escalas_[0] == 0.0f || minimo != dr_minimo_) {
     dr_minimo_ = minimo;
     dr_pasos_ = fh1::dr::PasosDe(minimo, dr_escalas_.data());
@@ -5581,6 +5643,63 @@ bool RenderDk::CrearShadersSalida() {
 bool RenderDk::CopiarCarasCubo3D(ImagenDk& cubo, const CaraCubo3D* caras, uint32_t n_caras, float escala) {
   if (!n_caras || !vs_salida_valido_ || !fs_copia_color_valido_) {
     return false;
+  }
+  // fh1_dk_cubo_copyengine: exact 1:1 same-format slices go through the 2D engine, one transfer per slice
+  // instead of bind-render-target/viewport/scissor/texture/draw each (54 tiny draws a frame, ~0.5 Mpx). Any
+  // scaling, format conversion, channel swap, compression or DR-scaled source stays on the 3D shader path.
+  static const bool cubo_copyengine = REXCVAR_GET(fh1_dk_cubo_copyengine);
+  bool por_motor = cubo_copyengine && n_caras >= 4 && escala == 1.0f && cubo.tipo == DkImageType_Cubemap &&
+                   !cubo.comprimido && cubo.muestras == 1 && cubo.escala == 1.0f;
+  if (por_motor) {
+    for (uint32_t idx = 0; idx < n_caras; ++idx) {
+      const CaraCubo3D& cc = caras[idx];
+      const ImagenDk* o = cc.origen;
+      if (!o || !o->viva || o->comprimido || o->profundidad || o->muestras != 1 || o->formato != cubo.formato ||
+          o->tipo != DkImageType_2D || o->capas != 1 || o->intercambio_rb || o->escala != 1.0f ||
+          !cc.w || !cc.h || cc.w > o->ancho_h || cc.h > o->alto_h || cc.nivel >= cubo.niveles || cc.cara >= 6u ||
+          cc.w > cubo.ancho_h || cc.h > cubo.alto_h) {
+        por_motor = false;
+        break;
+      }
+    }
+  }
+  if (por_motor) {
+    AsegurarTrabajo();
+    DkCmdBuf cmd = nucleo_.comandos();
+    DesactivarTiledCache(true);
+    pase_admite_tiled_cache_ = false;
+    const bool tenia_pase = g_.pase_valido;
+    const uint32_t cat_previa = categoria_pase_;
+    MarcarGpu(kGpuCopias);
+    AntesDeTransferir();
+    for (uint32_t idx = 0; idx < n_caras; ++idx) {
+      const CaraCubo3D& cc = caras[idx];
+      DkImageView origen;
+      dkImageViewDefaults(&origen, &cc.origen->imagen);
+      DkImageView destino;
+      dkImageViewDefaults(&destino, &cubo.imagen);
+      destino.mipLevelOffset = uint8_t(cc.nivel);
+      destino.mipLevelCount = 1;
+      const DkImageRect a = {0, 0, 0, cc.w, cc.h, 1};
+      const DkImageRect b = {0, 0, cc.cara, cc.w, cc.h, 1};
+      dkCmdBufCopyImage(cmd, &origen, &a, &destino, &b, 0);
+      ++copias_motor_;
+      pixeles_copias_motor_ += uint64_t(cc.w) * cc.h;
+      MarcarTransferencia(7, cc.origen, &cubo, cc.w, cc.h);
+      peligros_.RegistrarCopia(cc.origen->serie, cubo.serie, cc.cara * 32u + cc.nivel, 0, 1, 1);
+    }
+    // Copy engine transfer, not 3D work: transferencia_sin_barrera_ (set by AntesDeTransferir) is the guard.
+    trabajo_3d_sin_barrera_ = false;
+    rop_sin_barrera_ = false;
+    copia3d_pendiente_ = false;
+    n_copias_cadena_ = 0;
+    Escribio(cubo);
+    OlvidarEstado();
+    copia_epoca_enlazada_ = copia_epoca_;
+    if (tenia_pase) {
+      MarcarGpu(cat_previa);
+    }
+    return true;
   }
   AsegurarTrabajo();
   DkCmdBuf cmd = nucleo_.comandos();
@@ -6475,6 +6594,13 @@ void RenderDk::InformePeriodico() {
     informe_envios_parciales_ = envios_parciales_;
     informe_copias_unidas_ = copias_unidas_;
     informe_copias_repetidas_ = copias_repetidas_;
+    informe_res_completas_ = res_completas_;
+    informe_res_completas_swap_ = res_completas_swap_;
+    informe_res_completas_lee_ = res_completas_lee_;
+    informe_res_completas_formato_ = res_completas_formato_;
+    informe_res_completas_mascara_ = res_completas_mascara_;
+    informe_res_completas_sinborrado_ = res_completas_sinborrado_;
+    informe_res_completas_otras_ = res_completas_otras_;
     informe_vs_espec_ = vs_espec_;
     informe_ps_recortados_ = ps_recortados_;
     informe_enlaces_vs_ = enlaces_vs_;
@@ -6674,13 +6800,19 @@ void RenderDk::InformePeriodico() {
         "[deko3d] HUD format-10 passes: {:.1f} attempts and {:.1f} issued draws per frame ({} attempts, {} issued in the "
         "interval; {} frames with attempts, min {}, max {}), {} frames without an attempt (last frame {}), {} all-rejected "
         "frames (last frame {}), {} frames without attempts between them (longest gap {} frames, last gap frames {}..{}); "
-        "{} attempts and {} issued in total",
+        "{} attempts and {} issued in total; HUD skips a frame: viz {}, cuenta0 {}, invisibles {}, sin destino {}, "
+        "resets {}, encuadre {}, entrada/ps {}, pase {}",
         double(hud_intentos) / fotogramas, double(hud_emitidos) / fotogramas, hud_intentos, hud_emitidos, hud_frames,
         hud_frames ? hud_min_ : 0u, hud_frames ? hud_max_ : 0u,
         hud_fotogramas_sin_intento_ - informe_hud_sin_intento_, hud_ultimo_sin_intento_,
         hud_fotogramas_todos_rechazados_ - informe_hud_todos_rechazados_, hud_ultimo_todos_rechazados_,
-        hud_huecos_ - informe_hud_huecos_, hud_hueco_max_, hud_ultimo_hueco_desde_, hud_ultimo_hueco_hasta_, hud_dibujos_,
-        hud_emitidos_);
+        hud_huecos_ - informe_hud_huecos_, hud_hueco_max_,
+        hud_ultimo_hueco_desde_, hud_ultimo_hueco_hasta_, hud_dibujos_, hud_emitidos_,
+        hud_saltados_[0] - informe_hud_saltados_[0], hud_saltados_[1] - informe_hud_saltados_[1],
+        hud_saltados_[2] - informe_hud_saltados_[2], hud_saltados_[3] - informe_hud_saltados_[3],
+        hud_saltados_[4] - informe_hud_saltados_[4], hud_saltados_[5] - informe_hud_saltados_[5],
+        hud_saltados_[6] - informe_hud_saltados_[6], hud_saltados_[7] - informe_hud_saltados_[7]);
+    informe_hud_saltados_ = hud_saltados_;
     hud_min_ = UINT32_MAX;
     hud_max_ = 0;
     hud_hueco_max_ = 0;
@@ -6712,8 +6844,9 @@ void RenderDk::InformePeriodico() {
       "({:.2f} Mpx), {:.1f} fragment barriers ({:.1f} avoided, {:.2f} hazard overflows, vinte67), {:.1f} full barriers, "
       "{:.1f} tiled-cache passes, {:.2f} resolves skipped as repeats, "
       "{:.1f} partial submits, {:.2f} band copies merged, {:.2f} front buffers painted "
-      "from their target without a copy ({} copied in total, {}), {:.2f} bands cleared; constants by difference: "
-      "{:.1f} registers and {:.1f} pushes per draw",
+      "from their target without a copy ({} copied in total, {}), {:.2f} bands cleared; full-frame colour resolves "
+      "{:.2f}/frame: swapped {:.2f}, read-non-swap {:.2f}, format/scale {:.2f}, mask {:.2f}, no-clear {:.2f}, other {:.2f}; "
+      "constants by difference: {:.1f} registers and {:.1f} pushes per draw",
       double(copias_3d_ - informe_copias_3d_) / fotogramas,
       double(pixeles_copias_3d_ - informe_pixeles_copias_3d_) / 1e6 / fotogramas,
       double(copias_motor_ - informe_copias_motor_) / fotogramas,
@@ -6728,6 +6861,13 @@ void RenderDk::InformePeriodico() {
       double(copias_unidas_ - informe_copias_unidas_) / fotogramas,
       double(frontales_ahorrados_ - informe_frontales_) / fotogramas, frontales_copiados_,
       FrontalApagado() ? "cooldown after a late read" : "on", double(bandas_completadas_ - informe_bandas_) / fotogramas,
+      double(res_completas_ - informe_res_completas_) / fotogramas,
+      double(res_completas_swap_ - informe_res_completas_swap_) / fotogramas,
+      double(res_completas_lee_ - informe_res_completas_lee_) / fotogramas,
+      double(res_completas_formato_ - informe_res_completas_formato_) / fotogramas,
+      double(res_completas_mascara_ - informe_res_completas_mascara_) / fotogramas,
+      double(res_completas_sinborrado_ - informe_res_completas_sinborrado_) / fotogramas,
+      double(res_completas_otras_ - informe_res_completas_otras_) / fotogramas,
       dibujos ? double(registros_empujados_ - informe_registros_empujados_) / double(dibujos) : 0.0,
       dibujos ? double(empujes_ - informe_empujes_) / double(dibujos) : 0.0);
   FH1_INFORME_ANILLO(

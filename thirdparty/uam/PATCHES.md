@@ -150,3 +150,53 @@ Every change to upstream files is marked `SwitchWakerHD patch N`.
 Check: `uam_dksh_test` (`-DWWHD_UAM_TEST=ON`) compiles a directory of GLSL files in one process and
 compares the DKSH bytes with reference files written by the `uam` tool (target `uam_tool`), one
 process per shader.
+
+16. **The vertex fetch's address and conversions** (pgr3-nx, 2026-12-15; `mesa-imported/codegen/nv50_ir_peephole.cpp`, two
+   exact passes, each with a banjo flag that turns it off; the default flags stay 1471):
+   - `GlobalOffsetFold::stripConstant` (off: 1073741824): the bound vertex fetch's word address is
+     `((base + (index * stride + offset) * 4 + k) + window) & ~3`, so GlobalOffsetFold (which reads only `x + k` and
+     `(x + k) << s`) left a sum, a mask and a 64-bit add for every word. The constant is now taken out of nested sums,
+     SHL and SHLADD, and through a mask of the low bits it does not touch ((r + k) & ~(2^n - 1) is (r & ~(2^n - 1)) + k
+     for a k that is a multiple of 2^n): the words of one element share one address, each load with its own offset.
+   - `ConversionFold` (off: 2147483648), after PermuteOpt: a conversion from a half reads its half itself (CVT F16 / S16 /
+     U16's selector for an AND 0xffff, SHR 16 or EXTBF before it), SHL + SHR of a field as one signed EXTBF, no mask of
+     bits a shift left zero already, TRUNC + CVT as one CVT towards zero.
+   PGR3: the crowd's vertex shader 305 to 234 instructions, the cars' 341 to 241 and 681 to 585; no pixel shader changes.
+   - the same flag, after SelectArms: `ConversionFold::maskSelect`, a select between a value and 0 by a compare's 0 / ~0 mask
+     is AND(value, mask) or AND(value, ~mask): the logic unit's one clock instead of the two a select, a shift and an FMNMX share.
+   Key `pgr3_deko3d_uam_fetch_folds` (on) sets both. The DKSH cache tag is unchanged (exact), but a cache compiled before
+   holds the longer code: rebuild it. Checked with tools/nvir_equiv.py, flags on against off, over a race's 223 variants.
+
+17. **dFdy** (pgr3-nx, 2026-12-15; `mesa-imported/state_tracker/st_glsl_to_tgsi.cpp`, `ir_unop_dFdy`): Mesa multiplies dFdy's
+   operand by STATE_FB_WPOS_Y_TRANSFORM's sign, a state uam never backs: the shader read word 0 of constant buffer 0 (deko3d's
+   gl_BaseVertex, 0), so every vertical derivative was 0 (sasrt-nx's finding of 2026-12-03, base port 519). The multiply is
+   gone: the hardware's derivative, the row below minus the row above, HLSL's ddy. Only a shader with dFdy changes: none of
+   PGR3's or Katamari's game shaders has one (a game whose shaders use the Xenos's getGradients gets its vertical gradient
+   back; its DKSH cache must be rebuilt). Used by smaa_edge_quad_rows_ps (three samples a pixel instead of four).
+
+18. **Instruction order** (pgr3-nx, 2026-12-15; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `PostRASchedule`; off: flag 16777216,
+   key `pgr3_deko3d_uam_schedule`, on): after register allocation each straight stretch is put in a new order by a list scheduler:
+   the instruction whose results are waited for longest goes first, so loads, interpolations and texture fetches start early and
+   the arithmetic between them fills their wait. Only the order changes, never an instruction or a register: every read after write,
+   write after read and write after write of a register, predicate or flag keeps its order, and memory, discard, barrier and export
+   operations keep theirs among themselves. The latencies it plans with (4 arithmetic, 4 through the compare unit, 10 for the
+   conversion / interpolation units, 100 a texture, 80 a load) are the best of about 25 settings on the console.
+   PGR3's 24 heaviest pixel shaders, weighted by their place in a frame: -3.6 to -4 % on the console; the whole frame 27.6 to 26.3 ms.
+   Checked: `UAM_SCHED_CHECK` (the PC tool) compares both orders' dependences: 313 shaders, 36,367 stretches, none wrong; and the 24
+   shaders' pictures on the console, six inputs, both forms: no bit differs.
+
+19. **Packed halves from samples and texel loads** (renut-ultimate, 2026-12-18, the user: "yeah write the uam patch", for MAKO
+   Scaler's taps; `mesa-imported/codegen/nv50_ir_lowering_gm107.cpp`, `nv50_ir_emit_gm107.cpp`, `nv50_ir_ra.cpp`): patch 15's
+   fusion for bound 2D samples and texel loads too. The PACKs of a bound 2D `textureLod` / `texture` (TEXS) or `texelFetch`
+   (TLDS) result's components 0 1 (and 2 3), when they are all its uses, make it a TEXS.F16 / TLDS.F16: the first register
+   gets components 0 1 as halves, the second 2 3 (opcodes 1101000 and 1101001, bit 59 clear where the f32 forms 1101100 and
+   1101101 have it set; the layout as Ryujinx's TexsF16 / TldsF16 decode and write it, InstTable.cs and InstEmitTexture.cs
+   EmitTexs). 2D and RECT targets only, no shadow, no indirect handle; TEXS without offsets, TLDS with at most AOFFI (the short
+   forms' own rules); the f32 form's sources (handleScalarTexGM107's, whose 2D-array TLDS case never qualifies). Off with
+   `UAM_BANJO_FLAGS2` bit 2 (nv50_ir_get_banjo_flags2). Only a shader that PACKs such a result changes: the 60 host shaders'
+   DKSH were byte-identical before and after (the scratchpad's uam_same.py). MAKO's FP16 form
+   (`shaders/host/ui_upscale_mako_fp16_ps.deko3d.glsl`): 356 instructions to 292 (48 registers), eight TEXS.F16.
+
+PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
+`UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
+`UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).

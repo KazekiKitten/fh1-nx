@@ -122,11 +122,20 @@ inline Resultado Decidir(const Entrada& entrada) {
                           (e.cuadro_ms - e.gpu_ms >= 12.0 && e.gpu_ms <= entrada.presupuesto_ms);
   if (e.gpu_ms > e.presupuesto_ms && !cpu_limita && e.paso + 1 < e.pasos && e.desde_cambio_s >= 2.0) {
     uint32_t objetivo = e.pasos - 1;
+    bool encaja = false;
     for (uint32_t p = e.paso + 1; p < e.pasos; ++p) {
       if (Prevision(e.gpu_ms, e.escalas[e.paso], e.escalas[p]) <= e.presupuesto_ms) {
         objetivo = p;
+        encaja = true;
         break;
       }
+    }
+    // No step is predicted to fit (the gap-aware budget fell below the fixed-cost floor): do not plunge to the
+    // lowest in one change (2026-12-18 log: 1.0000 -> 0.5000 recreated the target set for a 255 ms frame and then
+    // churned back up step by step). Step down two rungs and re-decide 2 s later; a predicted-fitting far step is
+    // still taken at once, since that is one recreation to a scale that fits.
+    if (!encaja) {
+      objetivo = std::min(objetivo, e.paso + 2);
     }
     r.paso = int32_t(objetivo);
     return r;

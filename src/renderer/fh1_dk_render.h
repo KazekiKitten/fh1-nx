@@ -428,6 +428,11 @@ class RenderDk final : public DestinosNativos {
   uint64_t hud_fotogramas_sin_intento_ = 0, hud_fotogramas_todos_rechazados_ = 0;
   uint64_t hud_ultimo_sin_intento_ = 0, hud_ultimo_todos_rechazados_ = 0;
   uint64_t hud_ultimo_hueco_desde_ = 0, hud_ultimo_hueco_hasta_ = 0;
+  // Format-10 draws that entered Dibujar but were not emitted, by exit (the all-rejected HUD frames of the
+  // 2026-12-18 logs left no logged cause: Rechazar causes 13/40/41/60/61 never fired). 0 viz-kill, 1 cuenta 0,
+  // 2 invisibles, 3 sin destino, 4 resets, 5 encuadre vacio, 6 entrada/ps, 7 pase.
+  std::array<uint64_t, 8> hud_saltados_{};
+  std::array<uint64_t, 8> informe_hud_saltados_{};
   uint64_t informe_hud_dibujos_ = 0, informe_hud_fotogramas_ = 0, informe_hud_huecos_ = 0;
   uint64_t informe_hud_emitidos_ = 0, informe_hud_sin_intento_ = 0, informe_hud_todos_rechazados_ = 0;
   uint32_t hud_lineas_sin_intento_ = 0, hud_lineas_todos_rechazados_ = 0, hud_lineas_hueco_ = 0;
@@ -1293,12 +1298,25 @@ class RenderDk final : public DestinosNativos {
     float escala = 1.0f;
     uint32_t n = 0;
   };
-  static constexpr uint32_t kPatronesBandas = 4;
+  static constexpr uint32_t kPatronesBandas = 8;
   std::array<CadenaBandas, 2> ultima_banda_{}, union_copia_{};  // 0: color, 1: depth
-  std::array<std::array<CadenaBandas, kPatronesBandas>, 2> patron_{};  // up to 4 chains per lane (e.g. two depth targets -> 1DAC5000)
+  std::array<std::array<CadenaBandas, kPatronesBandas>, 2> patron_{};  // up to 8 chains per lane (e.g. two depth targets -> 1DAC5000)
   std::array<uint32_t, 2> patron_cursor_{0, 0};
   uint64_t copias_unidas_ = 0, informe_copias_unidas_ = 0;
   uint64_t copias_repetidas_ = 0, informe_copias_repetidas_ = 0;
+  // fh1_nativo_reintentar_swap_fotogramas: no_intercambiar_mascara is a heuristic learned once per resolved texture and
+  // resolve slot (a slot that needed a restore stopped swapping for good). Menus/loads set it on slots that gameplay
+  // later uses for different resolves, leaving them copying full-frame every frame; clearing it every N frames retries
+  // the zero-copy swap (a truly bad slot pays one restore copy per retry, bounded to one per N frames per slot).
+  uint64_t mask_reintento_fotograma_ = 0;
+  // Full-frame colour resolve census: how many were seen, swapped whole, or copied and why (blocking condition).
+  uint64_t res_completas_ = 0, res_completas_swap_ = 0, res_completas_lee_ = 0, res_completas_formato_ = 0;
+  uint64_t res_completas_mascara_ = 0, res_completas_sinborrado_ = 0, res_completas_otras_ = 0;
+  // P3 diagnostic: bounded log when RestaurarContenido learns a no_intercambiar_mascara bit (new bit or 600 frames).
+  uint64_t aviso_mascara_fotograma_ = UINT64_MAX;
+  uint64_t informe_res_completas_ = 0, informe_res_completas_swap_ = 0, informe_res_completas_lee_ = 0;
+  uint64_t informe_res_completas_formato_ = 0, informe_res_completas_mascara_ = 0, informe_res_completas_sinborrado_ = 0;
+  uint64_t informe_res_completas_otras_ = 0;
   // fh1_dk_vs_especializar / fh1_dk_stencil_inerte: draws whose vertex shader got the draw's constants, draws that fell back to the
   // generic variant while it compiled, and draws whose stencil test was a no-op (in total and at the last report).
   uint64_t vs_espec_ = 0, vs_espec_esperando_ = 0, stencil_inertes_ = 0, ps_espec_ = 0, ps_espec_esperando_ = 0;
@@ -1361,9 +1379,10 @@ class RenderDk final : public DestinosNativos {
   // that never ends is named. Only with fh1_dk_progreso_gpu.
   void MarcarTransferencia(uint32_t sitio, const ImagenDk* origen, const ImagenDk* destino, uint32_t ancho,
                            uint32_t alto);
-  // Two-level PS texture cache: 256-entry direct-mapped per-PS handle table validated by per-slot
-  // fetch_slot_gen_[32] (driven by PeticionDibujo::fetch_sucias_mask), backed by a 32-slot L1-hot
-  // per-slot texture/sampler cache so changing 1 diffuse slot never re-hashes the other 5 slots.
+  // Two-level PS texture cache: 4-way set-associative (64 sets x 4 ways) per-PS + active-fetch handle table
+  // validated by per-slot fetch_slot_gen_[32] (driven by PeticionDibujo::fetch_sucias_mask), backed by a 32-slot
+  // L1-hot per-slot texture/sampler cache so changing 1 diffuse slot never re-hashes the other 5 slots. Keyed by
+  // the PS pointer and a hash of its active fetch constants, with the exact fetch words stored and compared.
   struct EntradaTexturasPs {
     const EntradaShader* ps = nullptr;
     uint64_t trabajo = UINT64_MAX, generacion = 0, generacion_resueltas = 0, valido_hasta = 0;
@@ -1373,14 +1392,23 @@ class RenderDk final : public DestinosNativos {
     uint64_t peligro_ok_ranuras = 0;
     uint64_t peligro_reg_barrera = 0;
     uint64_t peligro_reg_ranuras = 0;
+    uint64_t clave_fetch = 0;      // hash of the active fetch constants (checked against exact words below)
     uint32_t mascara_ranuras = 0;  // bit r: texture/sampler fetch slot r (0..31) read by ps
     uint32_t n_texturas = 0;
     bool tiene_resuelta = false;
     uint64_t validado_entero = 0;  // frame in which every bound texture passed whole validation (HUD reuse proof)
     std::array<DkResHandle, 32> texturas{};
     std::array<uint32_t, 4> tex0{};
+    std::array<std::array<uint32_t, 6>, 32> fetch{};  // exact fetch words of active slots, compacted by bit order
   };
-  std::array<EntradaTexturasPs, 256> cache_texturas_ps_{};
+  static constexpr uint32_t kSetsTexturasPs = 64;
+  static constexpr uint32_t kViasTexturasPs = 4;
+  struct ConjuntoTexturasPs {
+    std::array<EntradaTexturasPs, kViasTexturasPs> vias{};
+    uint8_t victima = 0;
+  };
+  std::array<ConjuntoTexturasPs, kSetsTexturasPs> cache_texturas_ps_{};
+  EntradaTexturasPs* ultimo_tp_ps_ = nullptr;  // 1-entry MRU fast path before the 4-way probe
   uint64_t texturas_ps_version_ = 0;
   uint64_t peligros_pase_escrito_barrera_ = 0;
   uint64_t peligros_pase_escrito_serie_ = UINT64_MAX;
@@ -1431,6 +1459,28 @@ class RenderDk final : public DestinosNativos {
   // Dirty-group fixed-function state accumulator (drained from PeticionDibujo::estado_sucio_mask at Dibujar entry
   // so skipped/early-returned draws never lose a register write; cleared only after state sync).
   uint32_t estado_sucio_pendiente_ = kEstadoSucioTodo;
+  // Inline translation caches for the fixed-function state structs (pure functions of the raw guest registers, so
+  // they never need invalidation): (raw_color_mask, rm0..3) -> color/write/blend states and
+  // (raw_ds_flags, raw_ds_ctrl) -> depth/stencil state.
+  struct CacheEstadoColor {
+    uint32_t raw_color_mask = 0;
+    uint32_t rm[4] = {};
+    DkColorState color{};
+    DkColorWriteState mascaras{};
+    std::array<DkBlendState, 4> mezclas{};
+    uint32_t n_colores = 0;
+    bool valido = false;
+  };
+  static constexpr uint32_t kCacheEstadoColor = 32;
+  std::array<CacheEstadoColor, kCacheEstadoColor> cache_estado_color_{};
+  struct CacheEstadoProfundidad {
+    uint32_t raw_ds_flags = 0;
+    uint32_t raw_ds_ctrl = 0;
+    DkDepthStencilState estado{};
+    bool valido = false;
+  };
+  static constexpr uint32_t kCacheEstadoProfundidad = 16;
+  std::array<CacheEstadoProfundidad, kCacheEstadoProfundidad> cache_estado_profundidad_{};
   float sesgo_previo_[2] = {};
   bool sesgo_con_previo_ = false;
   bool sesgo_valido_ = false;

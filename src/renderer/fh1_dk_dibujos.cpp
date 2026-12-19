@@ -562,7 +562,25 @@ static_assert(EnRangos(kPalabraBooleanos, 8) && EnRangos(kPalabraUmbralAlfa, 1) 
                                     const uint64_t lee_const[4], bool const_dinamico, const uint64_t* lit_mask,
                                     uint64_t& empujes) {
   uint32_t empujados = 0;
-  uint32_t inicio = UINT32_MAX, fin = 0;  // strictly contiguous changed run [inicio, fin)
+  uint32_t inicio = UINT32_MAX, fin = 0;  // changed run [inicio, fin), gaps <= kHuecoMax merged
+  // A gap of 1-2 registers between changed runs is pushed too (the block gets the actual values, so it is
+  // harmless and the block shadow is updated). A literal slot in the gap stops the merge: its value in the
+  // block is the literal, not the register. 3 pushes of 4.8 registers a draw (log 2026-12-18) become one run
+  // for each shader's nearby writes without changing a texel.
+  constexpr uint32_t kHuecoMax = 2;
+  auto hueco_seguro = [&](uint32_t desde, uint32_t hasta) {
+    if (hasta - desde > kHuecoMax) {
+      return false;
+    }
+    if (lit_mask) {
+      for (uint32_t g = desde; g < hasta; ++g) {
+        if ((lit_mask[g >> 6] >> (g & 63)) & 1u) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
   auto empujar = [&] {
     if (inicio != UINT32_MAX) {
       const uint32_t bytes = (fin - inicio) * 16;
@@ -596,7 +614,15 @@ static_assert(EnRangos(kPalabraBooleanos, 8) && EnRangos(kPalabraUmbralAlfa, 1) 
         continue;
       }
       if (inicio != UINT32_MAX && r != fin) {
-        empujar();
+        if (hueco_seguro(fin, r)) {
+          // Push the gap's actual values as part of this run and retire their dirty bits (the block holds them).
+          for (uint32_t g = fin; g < r; ++g) {
+            ActualizarRegistro16(actual + g * 4, sombra + g * 4);
+            sucias[g >> 6] &= ~(uint64_t(1) << (g & 63));
+          }
+        } else {
+          empujar();
+        }
       }
       if (inicio == UINT32_MAX) {
         inicio = r;
@@ -631,6 +657,40 @@ inline uint64_t ClaveFetch(const uint32_t* f) {
   h = (h ^ (h >> 31) ^ b) * 0x94D049BB133111EBull;
   h = (h ^ (h >> 29) ^ c) * 0xBF58476D1CE4E5B9ull;
   return h ^ (h >> 32);
+}
+
+// PS texture-cache key over the shader's active fetch slots (bit order matches GuardarFetchPs/FetchPsIgual).
+inline uint64_t ClaveFetchPs(const uint32_t* r, uint32_t mascara) {
+  uint64_t h = 0x9E3779B97F4A7C15ull ^ uint64_t(mascara);
+  for (uint32_t bits = mascara; bits; bits &= bits - 1) {
+    const uint32_t reg = uint32_t(__builtin_ctz(bits));
+    h = (h ^ ClaveFetch(r + kRegFetch + reg * 6)) * 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 32;
+  }
+  return h;
+}
+
+inline bool FetchPsIgual(uint32_t mascara_guardada, const std::array<std::array<uint32_t, 6>, 32>& fetch,
+                         const uint32_t* r, uint32_t mascara) {
+  if (mascara_guardada != mascara) {
+    return false;
+  }
+  uint32_t k = 0;
+  for (uint32_t bits = mascara; bits; bits &= bits - 1, ++k) {
+    const uint32_t reg = uint32_t(__builtin_ctz(bits));
+    if (!FetchIgual24(fetch[k].data(), r + kRegFetch + reg * 6)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline void GuardarFetchPs(std::array<std::array<uint32_t, 6>, 32>& fetch, const uint32_t* r, uint32_t mascara) {
+  uint32_t k = 0;
+  for (uint32_t bits = mascara; bits; bits &= bits - 1, ++k) {
+    const uint32_t reg = uint32_t(__builtin_ctz(bits));
+    std::memcpy(fetch[k].data(), r + kRegFetch + reg * 6, 6 * sizeof(uint32_t));
+  }
 }
 
 // layout(early_fragment_tests) in the GLSL of a pixel shader: before its first declaration, after every preprocessor
@@ -2093,6 +2153,7 @@ void RenderDk::RefrescarCalientes() {
   if (es_hud) AnotarDibujoHud();
   // Xenos PA_SC_VIZ_QUERY.kill_pix_post_hi_z (bit 7): pixels never reach PS or render targets (FH1RE 0013).
   if (r[gr::XE_GPU_REG_PA_SC_VIZ_QUERY] & 0x80u) [[unlikely]] {
+    if (es_hud) ++hud_saltados_[0];
     return true;
   }
   // The stage times and the recording time are read for one draw in eight (the counter reads and the waits' reads were
@@ -2117,9 +2178,11 @@ void RenderDk::RefrescarCalientes() {
   // Mode 5 (depth only): the Xenos does not run the pixel shader.
   const EntradaShader* ps = modo_edram == uint32_t(xenos::EdramMode::kColorDepth) ? p.ps : nullptr;
   if (!ps && modo_edram == uint32_t(xenos::EdramMode::kColorDepth)) {
+    if (es_hud) ++hud_saltados_[6];
     return false;
   }
   if (ps && !ps->shader) {
+    if (es_hud) ++hud_saltados_[6];
     return false;
   }
   const uint32_t iniciador = r[gr::XE_GPU_REG_VGT_DRAW_INITIATOR];
@@ -2128,6 +2191,7 @@ void RenderDk::RefrescarCalientes() {
   const bool indices32 = (iniciador >> 11) & 0x1;
   const uint32_t cuenta = iniciador >> 16;
   if (!cuenta) {
+    if (es_hud) ++hud_saltados_[1];
     return true;
   }
   DkPrimitive primitiva;
@@ -2181,6 +2245,7 @@ void RenderDk::RefrescarCalientes() {
   }
   const EntradaVerticesDk* entrada = EntradaDe(p);
   if (!entrada) {
+    if (es_hud) ++hud_saltados_[6];
     return false;
   }
   const bool anticipar = hot_.anticipar_geometria != 0;
@@ -2297,6 +2362,7 @@ void RenderDk::RefrescarCalientes() {
           !alfa_nunca && ((((control_profundidad >> 1) & 0x1) && ((control_profundidad >> 2) & 0x1)) ||
                           (control_profundidad & 0x1));
       if (!deja_rastro && (!en_oclusion || alfa_nunca)) {
+        if (es_hud) ++hud_saltados_[2];
         return true;
       }
     }
@@ -2359,6 +2425,7 @@ void RenderDk::RefrescarCalientes() {
       hay_destino = true;
     }
     if (!hay_destino || !pitch) {
+      if (es_hud) ++hud_saltados_[3];
       return true;  // writes nothing visible
     }
     // fh1_msaa: the pass's samples go into the keys (bits 14-15), so a pass at another count is another pass. The 4x
@@ -2540,6 +2607,7 @@ void RenderDk::RefrescarCalientes() {
                          vmax);
     }
     if (vmin > vmax) {
+      if (es_hud) ++hud_saltados_[4];
       return true;  // resets only
     }
     con_indices = true;
@@ -2613,38 +2681,75 @@ void RenderDk::RefrescarCalientes() {
   uint32_t tex0_ancho = 0, tex0_alto = 0, tex0_formato = 0, tex0_sampler = 0;  // for the GPU profile
   EntradaTexturasPs* tp_ps = nullptr;
   if (info_ps) {
-    const uint32_t idx_ps = uint32_t((uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull) >> 56);
-    EntradaTexturasPs& tp = cache_texturas_ps_[idx_ps];
-    bool reusado = false;
-    if (!usar_txq_guest && tp.ps == ps && tp.trabajo == trabajo_ && tp.generacion == generacion_texturas_ &&
-        (!tp.tiene_resuelta || tp.generacion_resueltas == generacion_resueltas_) &&
-        fotograma_ <= tp.valido_hasta && FrescuraSuficiente(tp.validado_entero, fotograma_, exigir_frescas_)) {
-      if (tp.epoca_guardada == fetch_epoca_) {
-        reusado = true;
-      } else {
-        reusado = true;
-        for (uint32_t bits = tp.mascara_ranuras; bits; bits &= bits - 1) {
-          const uint32_t reg = uint32_t(__builtin_ctz(bits));
-          if (fetch_slot_gen_[reg] > tp.epoca_guardada) {
-            reusado = false;
-            break;
+    const uint32_t mascara_ps_info = info_ps->mascara_ranuras_tex;
+    uint64_t clave_fetch = 0;
+    ConjuntoTexturasPs* conjunto = nullptr;
+    EntradaTexturasPs* tp = nullptr;
+    if (!usar_txq_guest) {
+      // 1-entry MRU fast path: consecutive draws with the same PS and unchanged active fetch slots skip
+      // ClaveFetchPs, the 4-way probe and FetchPsIgual. Freshness, generations and fetch slot epochs are
+      // checked exactly as the full lookup does, plus the per-slot fetch generations since the entry was stored.
+      EntradaTexturasPs* const mru = ultimo_tp_ps_;
+      if (mru && mru->ps == ps && mru->mascara_ranuras == mascara_ps_info && mru->trabajo == trabajo_ &&
+          mru->generacion == generacion_texturas_ &&
+          (!mru->tiene_resuelta || mru->generacion_resueltas == generacion_resueltas_) &&
+          fotograma_ <= mru->valido_hasta &&
+          FrescuraSuficiente(mru->validado_entero, fotograma_, exigir_frescas_)) {
+        bool fetch_fresco = true;
+        if (fetch_epoca_ != mru->epoca_guardada) {
+          for (uint32_t m = mascara_ps_info; m; m &= m - 1) {
+            const uint32_t s = uint32_t(__builtin_ctz(m));
+            if (fetch_slot_gen_[s] > mru->epoca_guardada) {
+              fetch_fresco = false;
+              break;
+            }
           }
         }
-        if (reusado) {
-          tp.epoca_guardada = fetch_epoca_;
+        if (fetch_fresco) {
+          mru->epoca_guardada = fetch_epoca_;
+          texturas_ptr = mru->texturas.data();
+          n_texturas = mru->n_texturas;
+          tex0_ancho = mru->tex0[0];
+          tex0_alto = mru->tex0[1];
+          tex0_formato = mru->tex0[2];
+          tex0_sampler = mru->tex0[3];
+          tp_ps = mru;
+          ++texturas_reusadas_;
+        }
+      }
+      if (!tp_ps) {
+        clave_fetch = ClaveFetchPs(r, mascara_ps_info);
+        const uint64_t mezcla = uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull ^
+                                clave_fetch * 0xBF58476D1CE4E5B9ull;
+        conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 58)];
+        for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
+          EntradaTexturasPs& cand = conjunto->vias[via];
+          if (cand.ps != ps || cand.clave_fetch != clave_fetch ||
+              !FetchPsIgual(cand.mascara_ranuras, cand.fetch, r, mascara_ps_info)) {
+            continue;
+          }
+          tp = &cand;
+          if (cand.trabajo == trabajo_ && cand.generacion == generacion_texturas_ &&
+              (!cand.tiene_resuelta || cand.generacion_resueltas == generacion_resueltas_) &&
+              fotograma_ <= cand.valido_hasta &&
+              FrescuraSuficiente(cand.validado_entero, fotograma_, exigir_frescas_)) {
+            // FetchPsIgual already verified all active 24-byte fetch words match bit-for-bit, so A/B material
+            // alternation across ways reuses without being rejected by fetch_slot_gen_.
+            cand.epoca_guardada = fetch_epoca_;
+            texturas_ptr = cand.texturas.data();
+            n_texturas = cand.n_texturas;
+            tex0_ancho = cand.tex0[0];
+            tex0_alto = cand.tex0[1];
+            tex0_formato = cand.tex0[2];
+            tex0_sampler = cand.tex0[3];
+            tp_ps = &cand;
+            ++texturas_reusadas_;
+          }
+          break;
         }
       }
     }
-    if (reusado) {
-      texturas_ptr = tp.texturas.data();
-      n_texturas = tp.n_texturas;
-      tex0_ancho = tp.tex0[0];
-      tex0_alto = tp.tex0[1];
-      tex0_formato = tp.tex0[2];
-      tex0_sampler = tp.tex0[3];
-      tp_ps = &tp;
-      ++texturas_reusadas_;
-    } else {
+    if (!tp_ps) {
       const uint64_t gen_antes = generacion_texturas_;
       const uint64_t gen_res_antes = generacion_resueltas_;
       uint64_t valido_hasta_ps = UINT64_MAX;
@@ -2656,30 +2761,53 @@ void RenderDk::RefrescarCalientes() {
                       exigir_frescas_, &frescas_ps);
       if (!usar_txq_guest && generacion_texturas_ == gen_antes &&
           (!tiene_resuelta_ps || generacion_resueltas_ == gen_res_antes)) {
-        tp.ps = ps;
-        tp.trabajo = trabajo_;
-        tp.generacion = generacion_texturas_;
-        tp.generacion_resueltas = generacion_resueltas_;
-        tp.tiene_resuelta = tiene_resuelta_ps;
-        tp.valido_hasta = valido_hasta_ps;
-        tp.validado_entero = PruebaDeFrescura(frescas_ps, fotograma_);
-        tp.epoca_guardada = fetch_epoca_;
-        tp.version = ++texturas_ps_version_;
-        tp.peligro_ok_escritura = 0;
-        tp.peligro_ok_ranuras = 0;
-        tp.peligro_reg_barrera = 0;
-        tp.peligro_reg_ranuras = 0;
-        tp.mascara_ranuras = mascara_ps;
-        tp.n_texturas = n_texturas;
-        if (n_texturas) {
-          std::memcpy(tp.texturas.data(), texturas_local.data(), n_texturas * sizeof(DkResHandle));
+        if (!tp) {
+          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
+            if (conjunto->vias[via].ps == nullptr) {
+              tp = &conjunto->vias[via];
+              break;
+            }
+          }
         }
-        tp.tex0 = {tex0_ancho, tex0_alto, tex0_formato, tex0_sampler};
-        tp_ps = &tp;
-      } else {
-        tp.ps = nullptr;
+        if (!tp) {
+          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
+            if (conjunto->vias[via].trabajo != trabajo_) {
+              tp = &conjunto->vias[via];
+              break;
+            }
+          }
+        }
+        if (!tp) {
+          tp = &conjunto->vias[conjunto->victima];
+          conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
+        }
+        tp->ps = ps;
+        tp->clave_fetch = clave_fetch;
+        tp->trabajo = trabajo_;
+        tp->generacion = generacion_texturas_;
+        tp->generacion_resueltas = generacion_resueltas_;
+        tp->tiene_resuelta = tiene_resuelta_ps;
+        tp->valido_hasta = valido_hasta_ps;
+        tp->validado_entero = PruebaDeFrescura(frescas_ps, fotograma_);
+        tp->epoca_guardada = fetch_epoca_;
+        tp->version = ++texturas_ps_version_;
+        tp->peligro_ok_escritura = 0;
+        tp->peligro_ok_ranuras = 0;
+        tp->peligro_reg_barrera = 0;
+        tp->peligro_reg_ranuras = 0;
+        tp->mascara_ranuras = mascara_ps;
+        tp->n_texturas = n_texturas;
+        if (n_texturas) {
+          std::memcpy(tp->texturas.data(), texturas_local.data(), n_texturas * sizeof(DkResHandle));
+        }
+        tp->tex0 = {tex0_ancho, tex0_alto, tex0_formato, tex0_sampler};
+        GuardarFetchPs(tp->fetch, r, mascara_ps);
+        tp_ps = tp;
+      } else if (tp) {
+        tp->ps = nullptr;
       }
     }
+    ultimo_tp_ps_ = tp_ps;
   }
   if (!info_vs.uso.texturas.empty()) {
     EnlazarTexturas(r, info_vs, texturas_vs, n_texturas_vs, nullptr, nullptr, nullptr, nullptr, tex0_ancho, tex0_alto,
@@ -2757,6 +2885,7 @@ void RenderDk::RefrescarCalientes() {
   // Check !g_.pase_valido too in case CambiarDeRanura/CortarTrabajoSiToca/EnviarParcialSiToca reset g_.
   if (!g_.pase_valido || cambio_pase) {
     if (!EmpezarPase(claves, pitch, texturas_ptr, n_texturas, texturas_vs.data(), n_texturas_vs)) {
+      if (es_hud) ++hud_saltados_[7];
       return false;
     }
     pase_escala_ = escala_muestras;
@@ -2795,6 +2924,7 @@ void RenderDk::RefrescarCalientes() {
     encuadre_pase_serie_ = g_.pase_serie;
   }
   if (encuadre_vacio_) {
+    if (es_hud) ++hud_saltados_[5];
     return true;  // empty viewport or scissor
   }
   const float* viewport = encuadre_viewport_;
@@ -3482,39 +3612,58 @@ void RenderDk::RefrescarCalientes() {
       if (!g_.valido || raw_color_mask != g_.raw_color_mask ||
           rm0 != g_.raw_mezclas[0] || rm1 != g_.raw_mezclas[1] ||
           rm2 != g_.raw_mezclas[2] || rm3 != g_.raw_mezclas[3]) {
-        DkColorState cs = Ceros<DkColorState>();
-        dkColorStateDefaults(&cs);
-        DkColorWriteState cw = Ceros<DkColorWriteState>();
-        cw.masks = 0;
-        std::array<DkBlendState, 4> mezclas{};
-        const uint32_t rms[4] = {rm0, rm1, rm2, rm3};
-        uint32_t n_colores = 0;
-        for (uint32_t i = 0; i < 4; ++i) {
-          if (!claves[i]) {
-            continue;
+        const uint64_t kc_base = (uint64_t(raw_color_mask) << 32) ^ uint64_t(rm0);
+        uint64_t kc = (kc_base * 0x9E3779B97F4A7C15ull) ^ uint64_t(rm1);
+        kc = (kc * 0xBF58476D1CE4E5B9ull) ^ uint64_t(rm2);
+        kc = (kc * 0x94D049BB133111EBull) ^ uint64_t(rm3);
+        CacheEstadoColor& cc = cache_estado_color_[uint32_t(kc ^ (kc >> 32)) & (kCacheEstadoColor - 1)];
+        if (!cc.valido || cc.raw_color_mask != raw_color_mask || cc.rm[0] != rm0 || cc.rm[1] != rm1 ||
+            cc.rm[2] != rm2 || cc.rm[3] != rm3) {
+          cc.color = Ceros<DkColorState>();
+          dkColorStateDefaults(&cc.color);
+          cc.mascaras = Ceros<DkColorWriteState>();
+          cc.mascaras.masks = 0;
+          cc.mezclas = {};
+          const uint32_t rms[4] = {rm0, rm1, rm2, rm3};
+          uint32_t n = 0;
+          for (uint32_t i = 0; i < 4; ++i) {
+            if (!claves[i]) {
+              continue;
+            }
+            const uint32_t m = rms[i];
+            const uint32_t mascara = (mascaras >> (i * 4)) & 0xF;
+            const uint32_t fuente_c = m & 0x1F, op = (m >> 5) & 0x7, destino_c = (m >> 8) & 0x1F;
+            const uint32_t fuente_a = (m >> 16) & 0x1F, op_a = (m >> 21) & 0x7, destino_a = (m >> 24) & 0x1F;
+            // Blending only where it changes a written channel (the Vulkan backend's criterion).
+            const bool color_directo = fuente_c == 1 && destino_c == 0 && op == 0;
+            const bool alfa_directo = fuente_a == 1 && destino_a == 0 && op_a == 0;
+            const bool mezcla = ((mascara & 0x7) && !color_directo) || ((mascara & 0x8) && !alfa_directo);
+            dkColorStateSetBlendEnable(&cc.color, n, mezcla);
+            dkColorWriteStateSetMask(&cc.mascaras, n, mascara);
+            DkBlendState& b = cc.mezclas[n];
+            b = Ceros<DkBlendState>();
+            if (mezcla) {
+              b.colorBlendOp = OperacionDe(op);
+              b.srcColorBlendFactor = FactorDe(fuente_c);
+              b.dstColorBlendFactor = FactorDe(destino_c);
+              b.alphaBlendOp = OperacionDe(op_a);
+              b.srcAlphaBlendFactor = FactorDe(fuente_a);
+              b.dstAlphaBlendFactor = FactorDe(destino_a);
+            }
+            ++n;
           }
-          const uint32_t m = rms[i];
-          const uint32_t mascara = (mascaras >> (i * 4)) & 0xF;
-          const uint32_t fuente_c = m & 0x1F, op = (m >> 5) & 0x7, destino_c = (m >> 8) & 0x1F;
-          const uint32_t fuente_a = (m >> 16) & 0x1F, op_a = (m >> 21) & 0x7, destino_a = (m >> 24) & 0x1F;
-          // Blending only where it changes a written channel (the Vulkan backend's criterion).
-          const bool color_directo = fuente_c == 1 && destino_c == 0 && op == 0;
-          const bool alfa_directo = fuente_a == 1 && destino_a == 0 && op_a == 0;
-          const bool mezcla = ((mascara & 0x7) && !color_directo) || ((mascara & 0x8) && !alfa_directo);
-          dkColorStateSetBlendEnable(&cs, n_colores, mezcla);
-          dkColorWriteStateSetMask(&cw, n_colores, mascara);
-          DkBlendState& b = mezclas[n_colores];
-          b = Ceros<DkBlendState>();
-          if (mezcla) {
-            b.colorBlendOp = OperacionDe(op);
-            b.srcColorBlendFactor = FactorDe(fuente_c);
-            b.dstColorBlendFactor = FactorDe(destino_c);
-            b.alphaBlendOp = OperacionDe(op_a);
-            b.srcAlphaBlendFactor = FactorDe(fuente_a);
-            b.dstAlphaBlendFactor = FactorDe(destino_a);
-          }
-          ++n_colores;
+          cc.n_colores = n;
+          cc.raw_color_mask = raw_color_mask;
+          cc.rm[0] = rm0;
+          cc.rm[1] = rm1;
+          cc.rm[2] = rm2;
+          cc.rm[3] = rm3;
+          cc.valido = true;
         }
+        const DkColorState& cs = cc.color;
+        const DkColorWriteState& cw = cc.mascaras;
+        const std::array<DkBlendState, 4>& mezclas = cc.mezclas;
+        const uint32_t n_colores = cc.n_colores;
         if (!g_.valido || !Iguales(cs, g_.color)) {
           dkCmdBufBindColorState(cmd, &cs);
           g_.color = cs;
@@ -3541,34 +3690,47 @@ void RenderDk::RefrescarCalientes() {
     if (!g_.valido || (estado_sucio_pendiente_ & kEstadoSucioProfundidad) || raw_ds_flags != g_.raw_ds_flags) {
       const uint32_t raw_ds_ctrl = con_z ? control_profundidad : 0u;
       if (!g_.valido || raw_ds_flags != g_.raw_ds_flags || raw_ds_ctrl != g_.raw_ds_ctrl) {
-        DkDepthStencilState ds = Ceros<DkDepthStencilState>();
-        ds.depthCompareOp = DkCompareOp_Always;
-        ds.stencilFrontFailOp = ds.stencilFrontPassOp = ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
-        ds.stencilBackFailOp = ds.stencilBackPassOp = ds.stencilBackDepthFailOp = DkStencilOp_Keep;
-        ds.stencilFrontCompareOp = ds.stencilBackCompareOp = DkCompareOp_Always;
-        if (con_z) {
-          const uint32_t d = control_profundidad;
-          ds.depthTestEnable = (d >> 1) & 0x1;
-          ds.depthWriteEnable = ((d >> 1) & 0x1) && ((d >> 2) & 0x1);
-          ds.depthCompareOp = DkCompareOp(((d >> 4) & 0x7) + 1);  // the Xenos functions in deko3d's order, from 1
-          ds.stencilTestEnable = (d & 0x1) && !stencil_inerte;
-          ds.stencilFrontFailOp = DkStencilOp(((d >> 11) & 0x7) + 1);
-          ds.stencilFrontPassOp = DkStencilOp(((d >> 14) & 0x7) + 1);
-          ds.stencilFrontDepthFailOp = DkStencilOp(((d >> 17) & 0x7) + 1);
-          ds.stencilFrontCompareOp = DkCompareOp(((d >> 8) & 0x7) + 1);
-          if (((d >> 7) & 0x1) && poligonal) {
-            ds.stencilBackCompareOp = DkCompareOp(((d >> 20) & 0x7) + 1);
-            ds.stencilBackFailOp = DkStencilOp(((d >> 23) & 0x7) + 1);
-            ds.stencilBackPassOp = DkStencilOp(((d >> 26) & 0x7) + 1);
-            ds.stencilBackDepthFailOp = DkStencilOp(((d >> 29) & 0x7) + 1);
-          } else {
-            ds.stencilBackCompareOp = ds.stencilFrontCompareOp;
-            ds.stencilBackFailOp = ds.stencilFrontFailOp;
-            ds.stencilBackPassOp = ds.stencilFrontPassOp;
-            ds.stencilBackDepthFailOp = ds.stencilFrontDepthFailOp;
+        const uint32_t hds = (raw_ds_flags * 0x9E3779B1u) ^ (raw_ds_ctrl * 0x85EBCA77u);
+        CacheEstadoProfundidad& cdp =
+            cache_estado_profundidad_[(hds ^ (hds >> 15)) & (kCacheEstadoProfundidad - 1)];
+        if (!cdp.valido || cdp.raw_ds_flags != raw_ds_flags || cdp.raw_ds_ctrl != raw_ds_ctrl) {
+          DkDepthStencilState& ds = cdp.estado;
+          ds = Ceros<DkDepthStencilState>();
+          ds.depthCompareOp = DkCompareOp_Always;
+          ds.stencilFrontFailOp = ds.stencilFrontPassOp = ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
+          ds.stencilBackFailOp = ds.stencilBackPassOp = ds.stencilBackDepthFailOp = DkStencilOp_Keep;
+          ds.stencilFrontCompareOp = ds.stencilBackCompareOp = DkCompareOp_Always;
+          if (con_z) {
+            const uint32_t d = control_profundidad;
+            ds.depthTestEnable = (d >> 1) & 0x1;
+            ds.depthWriteEnable = ((d >> 1) & 0x1) && ((d >> 2) & 0x1);
+            ds.depthCompareOp = DkCompareOp(((d >> 4) & 0x7) + 1);  // the Xenos functions in deko3d's order, from 1
+            ds.stencilTestEnable = (d & 0x1) && !stencil_inerte;
+            ds.stencilFrontFailOp = DkStencilOp(((d >> 11) & 0x7) + 1);
+            ds.stencilFrontPassOp = DkStencilOp(((d >> 14) & 0x7) + 1);
+            ds.stencilFrontDepthFailOp = DkStencilOp(((d >> 17) & 0x7) + 1);
+            ds.stencilFrontCompareOp = DkCompareOp(((d >> 8) & 0x7) + 1);
+            if (((d >> 7) & 0x1) && poligonal) {
+              ds.stencilBackCompareOp = DkCompareOp(((d >> 20) & 0x7) + 1);
+              ds.stencilBackFailOp = DkStencilOp(((d >> 23) & 0x7) + 1);
+              ds.stencilBackPassOp = DkStencilOp(((d >> 26) & 0x7) + 1);
+              ds.stencilBackDepthFailOp = DkStencilOp(((d >> 29) & 0x7) + 1);
+            } else {
+              ds.stencilBackCompareOp = ds.stencilFrontCompareOp;
+              ds.stencilBackFailOp = ds.stencilFrontFailOp;
+              ds.stencilBackPassOp = ds.stencilFrontPassOp;
+              ds.stencilBackDepthFailOp = ds.stencilFrontDepthFailOp;
+            }
           }
+          cdp.raw_ds_flags = raw_ds_flags;
+          cdp.raw_ds_ctrl = raw_ds_ctrl;
+          cdp.valido = true;
+        }
+        const DkDepthStencilState& ds = cdp.estado;
+        if (con_z) {
           const uint32_t frente = r[gr::XE_GPU_REG_RB_STENCILREFMASK];
-          const uint32_t dorso = ((d >> 7) & 0x1) && poligonal ? r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] : frente;
+          const uint32_t dorso =
+              ((control_profundidad >> 7) & 0x1) && poligonal ? r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] : frente;
           if (ds.stencilTestEnable && (!g_.valido || frente != g_.stencil[0] || dorso != g_.stencil[1])) {
             if (frente == dorso) {
               dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, uint8_t(frente >> 16), uint8_t(frente),

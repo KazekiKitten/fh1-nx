@@ -219,11 +219,19 @@ static void ProbarDesbordamientoConservador() {
       }
     }
     CHECK(!c.Desbordado());
-    CHECK(!c.RequiereBarreraCopia(7777, 9000, 0, 0, 8, 8, true) ||
-          c.RequiereBarreraCopia(7777, 9000, 0, 0, 8, 8, true));  // query only; exactness checked below
+    // Every recorded slice rect overlaps itself, so a second copy into any (face, mip) slice hazards.
+    for (uint32_t s = 0; s < 9; ++s) {
+      for (uint32_t cara = 0; cara < 6; ++cara) {
+        CHECK(c.RequiereBarreraCopia(7777, 9000, int(cara * 32u + s), 0, 1, 1, true));
+      }
+    }
+    // Distinct slices (all 54) are disjoint: a fresh copy into any unused slice needs no barrier.
+    for (uint32_t s = 0; s < 9; ++s) {
+      CHECK(!c.RequiereBarreraCopia(7777, 9000, int(200 + s), 0, 1, 1, true));
+    }
     // A disjoint rect into the same destination after the refresh needs no barrier.
     CHECK(!c.RequiereBarreraCopia(7777, 9000, 1000, 0, 8, 8, true));
-    // An overlapping rect (same slice) still hazards.
+    // A rect overlapping a recorded slice still hazards.
     CHECK(c.RequiereBarreraCopia(7777, 9000, 0, 0, 1, 1, true));
     // RAW: reading a slice source written by a copy still hazards.
     CHECK(c.RequiereBarreraLectura(9000));
