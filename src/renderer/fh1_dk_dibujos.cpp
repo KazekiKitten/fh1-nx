@@ -1776,7 +1776,9 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
   // collects it (RecogerCompilaciones), instead of stopping the ring thread for 0.1-1 s a shader (the first race
   // compiled ~80 in its first minute). Nothing goes into cargados_ meanwhile, so the next draw looks again. A shader
   // that does not compile stays queued in en_fondo_ and is never drawn, as one that fails on the spot.
-  if (hot_.compilar_en_fondo) {
+  // Not so for the shaders that draw a car's lighting cubes (CorregirIndiceCuboEnBucle's): the game draws those faces
+  // once, on a loading screen, and a skipped one leaves the car wrongly lit until the place is entered again.
+  if (hot_.compilar_en_fondo && (entrada.vertices || texto.find(") & 1u]") == std::string::npos)) {
     esperando_compilacion_.emplace(clave, clave_cache.huella);
     if (en_fondo_.emplace(clave_cache.huella, true).second) {
       ++compilaciones_encoladas_;
@@ -2315,7 +2317,9 @@ void RenderDk::RefrescarCalientes() {
       }
     } else if (!en_oclusion && hot_.ps_solo_alfa &&
                !(pitch == 1280 && (r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0xFFF) == 0)) {
-      if (hot_.sombras_sin_veg) {
+      // A draw with the stencil on is no shadow caster: the menus' text masks look the same otherwise, and without them
+      // the text they clip (the workshop's descriptions, the dialogs) never passes its stencil test.
+      if (hot_.sombras_sin_veg && !(control_profundidad & 0x1)) {
         // Only the alpha test is left (vegetation in shadow maps; never skip the scene depth pre-pass at Z=000,
         // which feeds the screen-space shadow mask).
         return true;

@@ -34,6 +34,7 @@
 #endif
 #include "fh1_dk_readback_tile.h"
 #include "fh1_dk_render.h"
+#include "fh1_dk_texturas_conv.h"
 #include "fh1_nativo_shaders.h"
 #ifndef FH1_REPLAY
 #include "live/readback_wait.h"
@@ -3319,11 +3320,16 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
     } else {
       pitch_destino = reg.rb_copy_dest_pitch & 0x3FFF;
       alto_destino = (reg.rb_copy_dest_pitch >> 16) & 0x3FFF;
-      // 4 bytes per texel: the base in multiples of 32 texels (GetResolveInfo).
+      // The base in multiples of 32 texels (GetResolveInfo), 4 or 8 bytes each.
+      const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
+      const auto Log2Texel = [](DkImageFormat f) -> uint32_t {
+        return f == DkImageFormat_RGBA16_Float || f == DkImageFormat_RGBA16_Unorm ? 3 : 2;
+      };
+      const uint32_t log2_texel = Log2Texel(fmt_destino);
       const uint32_t base_x = uint32_t(x0) & ~uint32_t(31);
       const uint32_t base_y = uint32_t(y0) & ~uint32_t(31);
       const uint32_t base = reg.rb_copy_dest_base + uint32_t(DesplazamientoMosaico2D(int32_t(base_x), int32_t(base_y),
-                                                                                     pitch_destino, 2));
+                                                                                     pitch_destino, log2_texel));
       dx = uint32_t(x0) - base_x;
       dy = uint32_t(y0) - base_y;
       base_resuelta = base & 0x1FFFFFFF;
@@ -3348,9 +3354,13 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
           if (direccion >= base_textura || im.profundidad || im.ancho != ancho_textura || im.alto != alto_destino) {
             continue;
           }
+          // By guest format: a biased 8888 has a float image, but 4-byte guest texels.
+          if (Log2Texel(FormatoResuelta(otra.formato_guest)) != log2_texel) {
+            continue;
+          }
           const uint32_t distancia = base_textura - direccion;
           for (uint32_t fila = 32; fila < im.alto; fila += 32) {
-            if (uint32_t(DesplazamientoMosaico2D(0, int32_t(fila), pitch_destino, 2)) == distancia) {
+            if (uint32_t(DesplazamientoMosaico2D(0, int32_t(fila), pitch_destino, log2_texel)) == distancia) {
               base_textura = direccion;
               // Untiled, the rectangle is in screen rows already: they are the whole texture's rows (the tile's
               // RB_COPY_DEST_BASE may be another tile's, as its registers come from the last tile's packets).
@@ -3366,7 +3376,6 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         }
       }
       const uint32_t num_destino = (info_destino >> 13) & 0x7;
-      const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
       const bool destino_flotante = fmt_destino == DkImageFormat_RGBA16_Float ||
                                     fmt_destino == DkImageFormat_RG16_Float ||
                                     fmt_destino == DkImageFormat_R32_Float;
@@ -3384,9 +3393,19 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         espera_lectura = forza::readback_wait::MatchesColor(base_resuelta, bytes_resuelta) ||
                          (base_resuelta != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
                           forza::readback_wait::MatchesColor(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_resuelta));
-        if (espera_lectura) {
-          escala_destino = 1.0f;
+      } else if (fmt_destino == DkImageFormat_RGBA16_Float && pitch_destino == 256 && alto_destino == 128) {
+        // The spherical map of a car's surroundings (sub_82DC8970): the game's CPU locks it, projects it to the car's
+        // ambient light (sub_82DC8B30, VS c37-c39) and keeps the result. Never read back, that light was zero and the
+        // paint in the workshop had no reflections. A run of them waits until one frame is read; one made over and over does not.
+        CapturaPequena& c = capturas_pequenas_[base_resuelta];
+        if (fotograma_ + 1 - c.ultimo > 120) {
+          c.leido = 0;
         }
+        c.ultimo = fotograma_ + 1;
+        espera_lectura = !c.leido || c.leido == c.ultimo;
+      }
+      if (espera_lectura) {
+        escala_destino = 1.0f;
       }
 #endif
       resuelta = ObtenerResuelta(base_textura, ancho_textura, alto_destino, formato_destino,
@@ -4889,14 +4908,20 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
   if (!memoria_ || !ancho || !alto) {
     return;
   }
-  if (imagen.formato != DkImageFormat_RGBA8_Unorm && imagen.formato != DkImageFormat_RGB10A2_Unorm) {
+  const bool medio = imagen.formato == DkImageFormat_RGBA16_Float;
+  if (!medio && imagen.formato != DkImageFormat_RGBA8_Unorm && imagen.formato != DkImageFormat_RGB10A2_Unorm) {
+    return;
+  }
+  // A biased 8888 or 2101010 resolve lives in a float image too (ObtenerResuelta): its guest texels are 4 bytes.
+  if (medio && FormatoResuelta((reg.rb_copy_dest_info >> 7) & 0x3F) != DkImageFormat_RGBA16_Float) {
     return;
   }
   const DkImageRect rect = RectoH(imagen, dx, dy, ancho, alto);
   if (!rect.width || !rect.height) {
     return;
   }
-  const uint32_t bytes = rect.width * rect.height * 4u;
+  const uint32_t bytes_fila = rect.width * (medio ? 8u : 4u);
+  const uint32_t bytes = bytes_fila * rect.height;
   DkGpuAddr gpu_addr = 0;
   uint8_t* const cpu = AsegurarBloqueLecturaSincrona(bytes, gpu_addr);
   if (!cpu) {
@@ -4904,7 +4929,7 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
   }
   dkMemBlockFlushCpuCache(lectura_sincrona_bloque_, 0, bytes);
   const DkImageView vista = VistaCompleta(imagen.imagen);
-  const DkCopyBuf destino = {gpu_addr, rect.width * 4u, bytes};
+  const DkCopyBuf destino = {gpu_addr, bytes_fila, bytes};
   AntesDeTransferir();
   dkCmdBufCopyImageToBuffer(nucleo_.comandos(), &vista, &rect, &destino, 0);
   transferencia_sin_barrera_ = true;
@@ -4916,7 +4941,35 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
   const auto& tabla = TablaMosaico2DTexel4();
   const uint32_t copy_w = std::min(ancho, rect.width);
   const uint32_t copy_h = std::min(alto, rect.height);
-  if (imagen.formato == DkImageFormat_RGB10A2_Unorm) {
+  if (medio) {
+    // The image holds the values before the resolve's exponent bias (ImagenDk::sesgo): the game's memory has it applied.
+    if (const int32_t sesgo = SesgoDeCopia(reg.rb_copy_dest_info)) {
+      EscalarHalfEnSitio(cpu, bytes, std::ldexp(1.0f, sesgo));
+    }
+    const bool intercambio = (reg.rb_copy_dest_info >> 24) & 0x1;
+    for (uint32_t y = 0; y < copy_h; ++y) {
+      for (uint32_t x = 0; x < copy_w; ++x) {
+        uint16_t h[4];
+        std::memcpy(h, cpu + size_t(y) * bytes_fila + size_t(x) * 8, 8);
+        if (intercambio) {
+          std::swap(h[0], h[2]);
+        }
+        uint32_t palabras[2];
+        std::memcpy(palabras, h, 8);
+        for (uint32_t& p : palabras) {
+          p = fh1::readback::SwapWordEndian(p, reg.rb_copy_dest_info & 0x3);
+        }
+        const uint64_t a = uint64_t(base_resuelta) +
+                           uint32_t(DesplazamientoMosaico2D(int32_t(dx + x), int32_t(dy + y), pitch_destino, 3));
+        if (a + 8 <= 0x20000000u) {
+          std::memcpy(fisica + a, palabras, 8);
+        }
+      }
+    }
+    if (const auto it = capturas_pequenas_.find(base_resuelta); it != capturas_pequenas_.end()) {
+      it->second.leido = fotograma_ + 1;
+    }
+  } else if (imagen.formato == DkImageFormat_RGB10A2_Unorm) {
     fh1::readback::WriteTiledRGB10A2ToGuest(cpu, rect.width * 4u, fisica, 0x20000000u, base_resuelta, dx, dy, copy_w,
                                             copy_h, pitch_destino, alto_destino, reg.rb_copy_dest_info, tabla.data());
   } else {

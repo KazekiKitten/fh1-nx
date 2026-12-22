@@ -815,6 +815,11 @@ class RenderDk final : public DestinosNativos {
   DkGpuAddr lectura_sincrona_gpu_ = 0;
   uint32_t lectura_sincrona_bytes_ = 0;
   uint64_t lecturas_sincronas_ = 0;
+  struct CapturaPequena {
+    uint64_t ultimo = 0;      // the last frame that resolved it, plus 1
+    uint64_t leido = 0;       // the frame of this run that was read back, plus 1; 0: none yet
+  };
+  std::unordered_map<uint32_t, CapturaPequena> capturas_pequenas_;  // per base address
   uint64_t lecturas_hechas_ = 0, lecturas_escritas_ = 0, lecturas_sin_sitio_ = 0;
   std::unordered_map<uint32_t, float> media_lectura_;  // per RB_COPY_DEST_BASE: the mean byte of its last read-back written to the game
   uint32_t lecturas_registradas_ = 0;                    // frozen read-backs logged (capped)
