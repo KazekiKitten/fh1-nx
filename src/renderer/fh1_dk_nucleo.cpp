@@ -659,7 +659,10 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
     const uint64_t libre_malloc = uint64_t(mi.fordblks);
     Registro("[dk] heap before image chunk %zu (%u KiB): %llu MB at the top, %llu MB free in malloc's pieces (largest unknown)", sitio,
              bytes >> 10, (unsigned long long)(sitio_heap >> 20), (unsigned long long)(libre_malloc >> 20));
-    if (sitio_heap + libre_malloc < uint64_t(bytes) + (uint64_t(24) << 20)) {
+    // The sum says nothing about one piece long enough: the same memalign as deko3d's is tried first and given back.
+    void* const prueba = memalign(DK_MEMBLOCK_ALIGNMENT, bytes);
+    std::free(prueba);
+    if (!prueba || sitio_heap + libre_malloc < uint64_t(bytes) + (uint64_t(24) << 20)) {
       static bool avisado_heap = false;
       if (!avisado_heap) {
         avisado_heap = true;
@@ -738,9 +741,15 @@ BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion, bool de
     return {};
   };
   const size_t desde = destino ? 0 : trozos_destinos_;
+  const uint32_t trozo_nuevo =
+      std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT));
   BloqueImagen b = buscar(desde);
-  if (!b &&
-      AnadirTrozo(std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT)))) {
+  if (!b && desde && SitioEnElHeap() < uint64_t(trozo_nuevo) + (uint64_t(64) << 20)) {
+    // The heap's top is nearly gone: AnadirTrozo then goes by malloc's free pieces, which may be too small one by one, and
+    // deko3d ends the process. A texture takes the targets' room before that.
+    b = buscar(0);
+  }
+  if (!b && AnadirTrozo(trozo_nuevo)) {
     b = buscar(desde);
   }
   if (!b && desde) {

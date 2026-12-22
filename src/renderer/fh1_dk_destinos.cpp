@@ -2380,8 +2380,9 @@ bool RenderDk::CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat for
   const bool destino = (flags & DkImageFlags_UsageRender) != 0;
   imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion), destino);
   if (!imagen.memoria && !resueltas_aparcadas_.empty()) {
-    // Reclaim parked resolved textures (e.g. previous DR scale when switching to MSAA) before failing softly. Only idle
-    // ones: FH1's shadow map is parked and taken back every few frames, and freeing it made all shadows flicker.
+    // Free parked resolved textures (e.g. previous DR scale when switching to MSAA) for the next requests: their memory
+    // comes back after the fence of this slot, so there is no retry here. Only idle ones: FH1's shadow map is parked and
+    // taken back every few frames, and freeing it made all shadows flicker.
     constexpr uint64_t kFotogramasAparcada = 30;
     for (auto it = resueltas_aparcadas_.begin(); it != resueltas_aparcadas_.end();) {
       ImagenDk& aparcada = it->second.imagen;
@@ -2393,7 +2394,6 @@ bool RenderDk::CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat for
         ++it;
       }
     }
-    imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion), destino);
   }
   if (!imagen.memoria) {
     Avisar(65, "an image was not made: the image heap has no room (fh1_dk_imagenes_max_mb); logged once, counted in rejections");
