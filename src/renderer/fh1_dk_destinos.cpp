@@ -3322,8 +3322,10 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       alto_destino = (reg.rb_copy_dest_pitch >> 16) & 0x3FFF;
       // The base in multiples of 32 texels (GetResolveInfo), 4 or 8 bytes each.
       const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
-      const uint32_t log2_texel =
-          fmt_destino == DkImageFormat_RGBA16_Float || fmt_destino == DkImageFormat_RGBA16_Unorm ? 3 : 2;
+      const auto Log2Texel = [](DkImageFormat f) -> uint32_t {
+        return f == DkImageFormat_RGBA16_Float || f == DkImageFormat_RGBA16_Unorm ? 3 : 2;
+      };
+      const uint32_t log2_texel = Log2Texel(fmt_destino);
       const uint32_t base_x = uint32_t(x0) & ~uint32_t(31);
       const uint32_t base_y = uint32_t(y0) & ~uint32_t(31);
       const uint32_t base = reg.rb_copy_dest_base + uint32_t(DesplazamientoMosaico2D(int32_t(base_x), int32_t(base_y),
@@ -3350,6 +3352,10 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         for (const auto& [direccion, otra] : resueltas_) {
           const ImagenDk& im = otra.imagen;
           if (direccion >= base_textura || im.profundidad || im.ancho != ancho_textura || im.alto != alto_destino) {
+            continue;
+          }
+          // By guest format: a biased 8888 has a float image, but 4-byte guest texels.
+          if (Log2Texel(FormatoResuelta(otra.formato_guest)) != log2_texel) {
             continue;
           }
           const uint32_t distancia = base_textura - direccion;
