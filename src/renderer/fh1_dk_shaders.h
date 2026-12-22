@@ -89,6 +89,12 @@ uint64_t Fnv1a64(std::string_view texto);
 // if `glsl` was patched (which also produces a distinct FNV-1a DKSH cache key automatically).
 bool CorregirVfetchMiniSobrescrito(std::string& glsl);
 
+// Fixes the XenosRecomp cube-map index in a loop: its cube() stores each direction in cubeDirections[cubeIndex++], an
+// array of two, so from the third iteration on a loop's fetches read past the array. FH1's two environment prefilters
+// (4096 fetches a texel) make the workshop's light and glossy cube maps that way. The index wraps around the array.
+// Returns true if `glsl` was patched (a distinct DKSH cache key, as above).
+bool CorregirIndiceCuboEnBucle(std::string& glsl);
+
 // ---- Vertex inputs as the draw's fetches deliver them
 //
 // A translated vertex shader reads each input with its container's fetch swizzle, as if Renut's input layout had

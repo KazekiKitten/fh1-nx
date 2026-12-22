@@ -123,8 +123,41 @@ std::string PaqueteGlsl::Glsl(const Entrada& e) const {
   }
   if (e.vertices()) {
     CorregirVfetchMiniSobrescrito(texto);
+  } else {
+    CorregirIndiceCuboEnBucle(texto);
   }
   return texto;
+}
+
+bool CorregirIndiceCuboEnBucle(std::string& glsl) {
+  constexpr std::string_view kInicio = "[2] = vec3[](";
+  const size_t decl = glsl.find(kInicio);
+  if (decl == std::string::npos || glsl.find("for (") == std::string::npos) {
+    return false;
+  }
+  const size_t antes = glsl.find_last_of(' ', decl);
+  if (antes == std::string::npos) {
+    return false;
+  }
+  const std::string acceso = glsl.substr(antes + 1, decl - antes - 1) + "[";
+  bool cambiado = false;
+  for (size_t p = glsl.find(acceso, decl + kInicio.size()); p != std::string::npos; p = glsl.find(acceso, p)) {
+    const size_t ini = p + acceso.size();
+    const size_t fin = glsl.find(']', ini);
+    if (fin == std::string::npos) {
+      break;
+    }
+    const std::string indice = glsl.substr(ini, fin - ini);
+    if (indice.find_first_not_of("0123456789u") == std::string::npos) {
+      p = fin;  // a literal index is inside the array
+      continue;
+    }
+    const std::string nuevo = "(" + indice + ") & 1u";
+    glsl.replace(ini, indice.size(), nuevo);
+    p = ini + nuevo.size();
+    cambiado = true;
+  }
+  return cambiado;
 }
 
 bool CorregirVfetchMiniSobrescrito(std::string& glsl) {
