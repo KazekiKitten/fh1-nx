@@ -768,6 +768,7 @@ class RenderDk final : public DestinosNativos {
   uint64_t siguiente_intento_descriptores_ = 0;
   uint64_t siguiente_recorte_destinos_ = 0;
   size_t cubeta_texturas_ = 0;  // incremental bucket cursor for smooth texture eviction
+  bool poco_sitio_imagenes_ = false;  // the image heap runs low: idle textures go, whatever their own limit
 
   deko::BaseDeko3d& proveedor_;
   const fh1::deko::PaqueteGlsl& paquete_;

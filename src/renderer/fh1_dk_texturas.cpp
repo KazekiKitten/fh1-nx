@@ -988,6 +988,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       uint32_t n_sucias = 0;
       const bool refrescar = cubo_resuelto.fotograma != fotograma_;
       cubo_resuelto.fotograma = fotograma_;
+      cubo_resuelto.ultimo_uso = fotograma_;  // or the eviction takes the reflection cube in use as idle
       const bool usar_3d = fs_copia_color_valido_ && vs_salida_valido_;
       for (uint32_t s = 0; refrescar && s < niveles; ++s) {
         const uint32_t w = std::max(ancho >> s, 1u), h = std::max(alto >> s, 1u);
@@ -1574,7 +1575,12 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
   const uint32_t desc_ahora = descriptores_en_uso();
   const bool duro_mem = bytes_texturas_ > limite;
   const bool duro_desc = desc_ahora > tabla / 8 * 7 && fotograma_ >= siguiente_intento_descriptores_;
-  const bool suave_mem = bytes_texturas_ > limite / 8 * 7;
+  // The render targets share the image heap (fh1_dk_imagenes_max_mb) with the textures. A long drive can fill it while
+  // the textures are still under their own limit; targets and resolves are then refused. So idle textures also go when
+  // the heap runs low: from 128 MB of room until there are 176.
+  const uint64_t holgura = nucleo_.HolguraImagenes();
+  poco_sitio_imagenes_ = holgura < (uint64_t(poco_sitio_imagenes_ ? 176 : 128) << 20);
+  const bool suave_mem = poco_sitio_imagenes_ || bytes_texturas_ > limite / 8 * 7;
   const bool suave_desc = desc_ahora > tabla / 5 * 4 && fotograma_ >= siguiente_intento_descriptores_;
   if (!duro_mem && !duro_desc && !suave_mem && !suave_desc) {
     return;
@@ -1584,7 +1590,7 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
     return;
   }
   const bool duro = duro_mem || duro_desc;
-  const uint64_t objetivo_mem = duro ? (limite / 16 * 15) : (limite / 16 * 13);
+  const uint64_t objetivo_mem = duro ? (limite / 16 * 15) : poco_sitio_imagenes_ ? 0 : (limite / 16 * 13);
   const uint32_t objetivo_desc = duro ? (tabla / 16 * 13) : (tabla / 4 * 3);
   // Per-frame budget in soft mode: small enough to cost < 0.3 ms while staying ahead of city streaming (~0.5 MB/s).
   const size_t max_cubetas = duro ? n_cubetas : std::min<size_t>(n_cubetas, 256);
