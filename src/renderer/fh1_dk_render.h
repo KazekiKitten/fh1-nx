@@ -817,7 +817,7 @@ class RenderDk final : public DestinosNativos {
   uint64_t lecturas_sincronas_ = 0;
   struct CapturaPequena {
     uint64_t ultimo = 0;      // the last frame that resolved it, plus 1
-    bool esperar = false;     // its read-back waits for the GPU in this frame
+    uint64_t leido = 0;       // the frame of this run that was read back, plus 1; 0: none yet
   };
   std::unordered_map<uint32_t, CapturaPequena> capturas_pequenas_;  // per base address
   uint64_t lecturas_hechas_ = 0, lecturas_escritas_ = 0, lecturas_sin_sitio_ = 0;

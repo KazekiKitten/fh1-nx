@@ -3320,11 +3320,14 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
     } else {
       pitch_destino = reg.rb_copy_dest_pitch & 0x3FFF;
       alto_destino = (reg.rb_copy_dest_pitch >> 16) & 0x3FFF;
-      // 4 bytes per texel: the base in multiples of 32 texels (GetResolveInfo).
+      // The base in multiples of 32 texels (GetResolveInfo), 4 or 8 bytes each.
+      const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
+      const uint32_t log2_texel =
+          fmt_destino == DkImageFormat_RGBA16_Float || fmt_destino == DkImageFormat_RGBA16_Unorm ? 3 : 2;
       const uint32_t base_x = uint32_t(x0) & ~uint32_t(31);
       const uint32_t base_y = uint32_t(y0) & ~uint32_t(31);
       const uint32_t base = reg.rb_copy_dest_base + uint32_t(DesplazamientoMosaico2D(int32_t(base_x), int32_t(base_y),
-                                                                                     pitch_destino, 2));
+                                                                                     pitch_destino, log2_texel));
       dx = uint32_t(x0) - base_x;
       dy = uint32_t(y0) - base_y;
       base_resuelta = base & 0x1FFFFFFF;
@@ -3351,7 +3354,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
           }
           const uint32_t distancia = base_textura - direccion;
           for (uint32_t fila = 32; fila < im.alto; fila += 32) {
-            if (uint32_t(DesplazamientoMosaico2D(0, int32_t(fila), pitch_destino, 2)) == distancia) {
+            if (uint32_t(DesplazamientoMosaico2D(0, int32_t(fila), pitch_destino, log2_texel)) == distancia) {
               base_textura = direccion;
               // Untiled, the rectangle is in screen rows already: they are the whole texture's rows (the tile's
               // RB_COPY_DEST_BASE may be another tile's, as its registers come from the last tile's packets).
@@ -3367,7 +3370,6 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         }
       }
       const uint32_t num_destino = (info_destino >> 13) & 0x7;
-      const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
       const bool destino_flotante = fmt_destino == DkImageFormat_RGBA16_Float ||
                                     fmt_destino == DkImageFormat_RG16_Float ||
                                     fmt_destino == DkImageFormat_R32_Float;
@@ -3388,13 +3390,13 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       } else if (fmt_destino == DkImageFormat_RGBA16_Float && pitch_destino == 256 && alto_destino == 128) {
         // The spherical map of a car's surroundings (sub_82DC8970): the game's CPU locks it, projects it to the car's
         // ambient light (sub_82DC8B30, VS c37-c39) and keeps the result. Never read back, that light was zero and the
-        // paint in the workshop had no reflections. The first frame of a run waits; one made over and over does not.
+        // paint in the workshop had no reflections. A run of them waits until one frame is read; one made over and over does not.
         CapturaPequena& c = capturas_pequenas_[base_resuelta];
-        if (c.ultimo != fotograma_ + 1) {
-          c.esperar = !c.ultimo || fotograma_ + 1 - c.ultimo > 120;
-          c.ultimo = fotograma_ + 1;
+        if (fotograma_ + 1 - c.ultimo > 120) {
+          c.leido = 0;
         }
-        espera_lectura = c.esperar;
+        c.ultimo = fotograma_ + 1;
+        espera_lectura = !c.leido || c.leido == c.ultimo;
       }
       if (espera_lectura) {
         escala_destino = 1.0f;
@@ -4904,6 +4906,10 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
   if (!medio && imagen.formato != DkImageFormat_RGBA8_Unorm && imagen.formato != DkImageFormat_RGB10A2_Unorm) {
     return;
   }
+  // A biased 8888 or 2101010 resolve lives in a float image too (ObtenerResuelta): its guest texels are 4 bytes.
+  if (medio && FormatoResuelta((reg.rb_copy_dest_info >> 7) & 0x3F) != DkImageFormat_RGBA16_Float) {
+    return;
+  }
   const DkImageRect rect = RectoH(imagen, dx, dy, ancho, alto);
   if (!rect.width || !rect.height) {
     return;
@@ -4953,6 +4959,9 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
           std::memcpy(fisica + a, palabras, 8);
         }
       }
+    }
+    if (const auto it = capturas_pequenas_.find(base_resuelta); it != capturas_pequenas_.end()) {
+      it->second.leido = fotograma_ + 1;
     }
   } else if (imagen.formato == DkImageFormat_RGB10A2_Unorm) {
     fh1::readback::WriteTiledRGB10A2ToGuest(cpu, rect.width * 4u, fisica, 0x20000000u, base_resuelta, dx, dy, copy_w,

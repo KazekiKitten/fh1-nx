@@ -41,7 +41,9 @@ int main(int argc, char** argv) {
     std::ifstream in(f.path(), std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
-    const std::string texto = ss.str();
+    std::string texto = ss.str();
+    // PaqueteGlsl::Glsl corrects the packaged text as it reads it.
+    m[1] == "vs" ? CorregirVfetchMiniSobrescrito(texto) : CorregirIndiceCuboEnBucle(texto);
     const PaqueteGlsl::Entrada* e = paquete.Buscar(std::stoull(m[2].str(), nullptr, 16));
     // The package adds a "// fh1-bound=" line to vertex shaders with bound inputs (tools/deko3d_shader_package.py).
     std::string empaquetado = e ? paquete.Glsl(*e) : std::string();
