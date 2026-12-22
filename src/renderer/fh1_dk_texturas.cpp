@@ -76,6 +76,9 @@ constexpr uint16_t kSwizzleRGGG = (1 << 3) | (1 << 6) | (1 << 9);
 constexpr uint16_t kSwizzleRGBA = (1 << 3) | (2 << 6) | (3 << 9);
 constexpr uint16_t kSwizzleBGRA = 2 | (1 << 3) | (0 << 6) | (3 << 9);
 constexpr uint64_t kFotogramasSinUsoParaSoltar = 120;
+// A cached binding asks again at least this often, or the eviction takes a texture in use as idle (its next check can be
+// 512 frames away). The answer is the fast hit: no fingerprint.
+constexpr uint64_t kFotogramasEnlaceMax = kFotogramasSinUsoParaSoltar / 2;
 constexpr uint32_t kDescriptoresReservados = 8;  // 0-2 empty textures, the rest free for the renderer
 
 // The sampler's type in the constant table (D3DXPARAMETER_TYPE): what the translator declared the texture as.
@@ -763,7 +766,9 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       ancho_out = rapida->imagen.ancho;
       alto_out = rapida->imagen.alto;
       valido_hasta = forzar ? fotograma_
-                            : (rapida->siguiente > fotograma_ ? rapida->siguiente - 1 : fotograma_);
+                            : (rapida->siguiente > fotograma_
+                                   ? std::min(rapida->siguiente - 1, fotograma_ + kFotogramasEnlaceMax)
+                                   : fotograma_);
       prueba(rapida->validado_entero_fotograma == fotograma_);
       return VistaDe(rapida->imagen, swizzle, rapida->swizzle_host);
     }
@@ -1226,7 +1231,8 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
   const uint32_t ranura = VistaDe(textura.imagen, swizzle, tf_host.swizzle_host);
   // Until its next check nothing about it changes: the draws' per-fetch cache keeps the answer that long.
   auto listo = [&]() {
-    valido_hasta = textura.siguiente > fotograma_ ? textura.siguiente - 1 : fotograma_;
+    valido_hasta = textura.siguiente > fotograma_ ? std::min(textura.siguiente - 1, fotograma_ + kFotogramasEnlaceMax)
+                                                  : fotograma_;
     return ranura;
   };
   ancho_out = textura.imagen.ancho;
@@ -1604,6 +1610,16 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
   // Cap eviction age at 180 frames (~6 s): eviction bumps generacion_texturas_, invalidating all cached valido_hasta.
   const uint64_t umbral_inactivo =
       std::min<uint64_t>(std::max<uint64_t>(kFotogramasSinUsoParaSoltar, uint64_t(intervalo_max_huellas_) + 32u), 180u);
+  // A direct resolve leaves the face's pixels in the cube alone: such a cube stays until a 2D resolve replaces them.
+  const auto tiene_caras_directas = [&](const TexturaDk& t) {
+    return std::any_of(caras_cubo_directo_.begin(), caras_cubo_directo_.end(), [&](const auto& cara) {
+      if (cara.second.serie_cubo != t.imagen.serie) {
+        return false;
+      }
+      const auto it_res = resueltas_.find(cara.first);
+      return it_res != resueltas_.end() && it_res->second.en_cubo_directo;
+    });
+  };
   for (size_t paso = 0; paso < max_cubetas; ++paso) {
     const bool falta_mem = bytes_texturas_ > objetivo_mem;
     const bool falta_desc = (duro_desc || suave_desc) && descriptores_en_uso() - soltadas > objetivo_desc;
@@ -1617,7 +1633,7 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
     size_t n_borrar = 0;
     for (auto it = texturas_.begin(b); it != texturas_.end(b); ++it) {
       const TexturaDk& t = it->second;
-      if (t.fotograma != UINT64_MAX && t.ultimo_uso + umbral_inactivo < fotograma_) {
+      if (t.fotograma != UINT64_MAX && t.ultimo_uso + umbral_inactivo < fotograma_ && !tiene_caras_directas(t)) {
         a_borrar[n_borrar++] = it->first;
         if (n_borrar == std::size(a_borrar)) {
           break;
