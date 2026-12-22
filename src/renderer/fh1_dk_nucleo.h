@@ -208,7 +208,8 @@ class Nucleo {
   // FH1-nx: the block holding every slot's upload ring, which the memory window (SSBO 15) is bound over.
   DkGpuAddr subida_gpu() const { return subida_gpu_; }
   uint32_t subida_bytes() const { return config_.ranuras * (config_.mb_subida << 20); }
-  BloqueImagen ReservarImagen(uint32_t bytes, uint32_t alineacion);
+  // `destino`: a render target or resolved texture, which may use the chunks kept free of textures (trozos_destinos_).
+  BloqueImagen ReservarImagen(uint32_t bytes, uint32_t alineacion, bool destino = false);
   // Returns it to the heap once the GPU has finished the slot being recorded now.
   void LiberarImagenLuego(const BloqueImagen& bloque);
   // GPU memory the CPU reads back (CPU-cached, GPU-uncached): flush its CPU cache (dkMemBlockFlushCpuCache)
@@ -309,6 +310,9 @@ class Nucleo {
   bool codigo_aviso_ = false;  // the 85 % warning was logged
   bool codigo_nuevo_ = false;
   std::vector<Trozo> trozos_;
+  // The first chunks, which textures only enter when nothing else is left: thousands of small textures cut every chunk
+  // into pieces, and after 38 minutes a 1280x720 target found no run with 130 MB free.
+  size_t trozos_destinos_ = 0;
   uint64_t comandos_este_trabajo_ = 0;
   EstadisticasNucleo estadisticas_;
 };

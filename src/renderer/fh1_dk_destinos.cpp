@@ -2377,15 +2377,23 @@ bool RenderDk::CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat for
   if (bytes >= (1ull << 31)) {
     return false;
   }
-  imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion));
+  const bool destino = (flags & DkImageFlags_UsageRender) != 0;
+  imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion), destino);
   if (!imagen.memoria && !resueltas_aparcadas_.empty()) {
-    // Reclaim parked resolved textures (e.g. previous DR scale when switching to MSAA) before failing softly.
-    for (auto& [clave_ap, r_ap] : resueltas_aparcadas_) {
-      OlvidarBandasDe(&r_ap.imagen);
-      DestruirImagen(r_ap.imagen);
+    // Reclaim parked resolved textures (e.g. previous DR scale when switching to MSAA) before failing softly. Only idle
+    // ones: FH1's shadow map is parked and taken back every few frames, and freeing it made all shadows flicker.
+    constexpr uint64_t kFotogramasAparcada = 30;
+    for (auto it = resueltas_aparcadas_.begin(); it != resueltas_aparcadas_.end();) {
+      ImagenDk& aparcada = it->second.imagen;
+      if (aparcada.ultimo_uso_fotograma + kFotogramasAparcada < fotograma_) {
+        OlvidarBandasDe(&aparcada);
+        DestruirImagen(aparcada);
+        it = resueltas_aparcadas_.erase(it);
+      } else {
+        ++it;
+      }
     }
-    resueltas_aparcadas_.clear();
-    imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion));
+    imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion), destino);
   }
   if (!imagen.memoria) {
     Avisar(65, "an image was not made: the image heap has no room (fh1_dk_imagenes_max_mb); logged once, counted in rejections");
@@ -2817,6 +2825,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
     // SoltarDestinosEscalados frees the parked ones of the scales left behind.
     if (conservar) {
       r.escrita = false;
+      r.imagen.ultimo_uso_fotograma = fotograma_;
       auto aparcada = resueltas_aparcadas_.emplace(base, std::move(r));
       if (puede_arrastrar) {
         // std::unordered_multimap guarantees reference stability across subsequent erases of other elements.

@@ -317,6 +317,8 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
         break;
       }
     }
+    // 256 MiB: the targets and resolved textures took 165 to 251 MB in a 48 minute drive.
+    trozos_destinos_ = trozos_.size() > 8 ? 8 : trozos_.size() / 2;
   }
   Registro("[dk] core ready: %u slots; per slot %u MiB of upload, %u KiB of commands and %u KiB of pre-list; "
            "%u MiB of code; %zu image chunks preallocated",
@@ -717,11 +719,11 @@ void Nucleo::DevolverAlTrozo(Trozo& t, uint32_t offset, uint32_t bytes) {
   }
 }
 
-BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion) {
+BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion, bool destino) {
   alineacion = std::max<uint32_t>(alineacion, 256);
   bytes = Alinear(bytes, 256);
-  for (int pasada = 0; pasada < 2; ++pasada) {
-    for (size_t i = 0; i < trozos_.size(); ++i) {
+  const auto buscar = [&](size_t desde) -> BloqueImagen {
+    for (size_t i = desde; i < trozos_.size(); ++i) {
       Trozo& t = trozos_[i];
       if (!t.bloque || t.max_libre < bytes) {
         continue;
@@ -733,11 +735,18 @@ BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion) {
         return {t.bloque, at, bytes, int32_t(i)};
       }
     }
-    if (!AnadirTrozo(std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT)))) {
-      break;
-    }
+    return {};
+  };
+  const size_t desde = destino ? 0 : trozos_destinos_;
+  BloqueImagen b = buscar(desde);
+  if (!b &&
+      AnadirTrozo(std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT)))) {
+    b = buscar(desde);
   }
-  return {};  // no room: the image is not made (the caller checks)
+  if (!b && desde) {
+    b = buscar(0);  // no new chunk: a texture takes the targets' room rather than not being made
+  }
+  return b;  // empty with no room: the image is not made (the caller checks)
 }
 
 void Nucleo::LiberarImagenLuego(const BloqueImagen& bloque) {
