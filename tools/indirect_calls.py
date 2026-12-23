@@ -63,7 +63,13 @@ extern "C" void RexIndirectCensus(unsigned function, unsigned site, unsigned tar
   } while (0)
 #define REX_PROMOTED_CALL(target, function) ((void)0)
 #else
-#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) REX_CALL_INDIRECT_FUNC(x)
+// The empty asm stands where the census call was in the profiled build: GCC ends a block at both, so the flow graph
+// is the same and the counts of a function with indirect calls are found (without it GCC drops them, silently).
+#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) \\
+  do { \\
+    __asm__ __volatile__(""); \\
+    REX_CALL_INDIRECT_FUNC(x); \\
+  } while (0)
 #define REX_PROMOTED_CALL(target, function) ((void)0)
 #endif
 #endif
