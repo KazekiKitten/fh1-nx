@@ -402,6 +402,7 @@ set(FH1_BASE_ONLY_SOURCES
     src/fh1_d3d_constantes_nativo.cpp
     src/fh1_d3d_registros_nativo.cpp
     src/fh1_copia_nativa.cpp
+    src/fh1_marco_nativo.cpp
     src/fh1_frecuencia_mezcla.cpp
     src/fh1_fisica_nativo.cpp
     src/fh1_fisica_nativo2.cpp
@@ -456,7 +457,7 @@ if(NOT FH1_TITLE_UPDATE_V4)
     set_source_files_properties(src/fh1_reverb_nativo.cpp PROPERTIES COMPILE_OPTIONS "${_fh1_reverb_opts}")
     set_source_files_properties(src/fh1_dsp_grafo_nativo.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-threadsafe-statics")
-    set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp
+    set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp src/fh1_marco_nativo.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     set(_fh1_fisica_opts "-ffp-contract=off")
     if(FH1_GEN_VMX_FAST_ESTIMATES)
@@ -594,6 +595,12 @@ elseif(FH1_PGO STREQUAL "use")
     set(_fh1_pgo "-fprofile-use=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}" -fprofile-correction
                  -fno-profile-values -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch
                  --param=max-inline-insns-auto=64 --param=inline-unit-growth=12)
+    # The instrumented build calls RexIndirectCensus at every indirect call site, which ends a basic block: without the
+    # same call here GCC drops the profile of the 5,837 functions that have one (29 % of the counts). LTO inlines its
+    # empty body away (src/fh1_pgo.cpp).
+    if(FH1_LTO)
+        target_compile_definitions(fh1nx_recomp PRIVATE FH1_PGO_GENERATE=1)
+    endif()
 elseif(FH1_PGO)
     message(FATAL_ERROR "FH1_PGO must be empty, generate or use (got ${FH1_PGO})")
 endif()
