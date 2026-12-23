@@ -6862,15 +6862,19 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
-// FH1-nx (2026-12-24, uam patches 21 to 24): the same bits with fewer or cheaper instructions, after the last select pass.
+// FH1-nx (2026-12-24, uam patches 21 to 25): the same bits with fewer or cheaper instructions, after the last select pass.
 class ExactForms : public Pass
 {
+public:
+   bool early = false;  // only neverTrue (before SelectArms, which folds selects with a constant mask)
+
 private:
    virtual bool visit(BasicBlock *);
    bool selectTest(Instruction *);
    bool sharedNegative(Instruction *);
    void clampTop(Instruction *);
    void query(Instruction *);
+   void neverTrue(Instruction *);
 
    BuildUtil bld;
 };
@@ -7059,9 +7063,37 @@ ExactForms::query(Instruction *i)
       i->def(0).replace(f->getSrc(0), false);
 }
 
+// Patch 25. 0 < -|x| is false for every x, NaN too.
+void
+ExactForms::neverTrue(Instruction *set)
+{
+   ImmediateValue zero;
+   if (set->getPredicate() || set->defCount() != 1 || set->srcCount() != 2 || set->subOp || set->fixed ||
+       set->flagsDef >= 0 || set->flagsSrc >= 0 || set->def(0).getFile() != FILE_GPR || set->sType != TYPE_F32 ||
+       set->asCmp()->setCond != CC_LT || !set->src(0).getImmediate(zero) || zero.reg.data.u32 << 1 ||
+       set->src(1).mod != Modifier(NV50_IR_MOD_NEG | NV50_IR_MOD_ABS))
+      return;
+   bld.setPosition(set, false);
+   Value *const no = bld.loadImm(NULL, uint32_t(0));
+   for (Value *v = set->getDef(0); !v->uses.empty();) {
+      ValueRef *ref = *v->uses.begin();
+      Instruction *u = ref->getInsn();
+      if (u->op == OP_MOV && !ref->mod)
+         u->setSrc(0, bld.mkImm(uint32_t(0)));
+      else
+         ref->set(no);
+   }
+}
+
 bool
 ExactForms::visit(BasicBlock *bb)
 {
+   if (early) {
+      for (Instruction *i = bb->getEntry(); i; i = i->next)
+         if (i->op == OP_SET)
+            neverTrue(i);
+      return true;
+   }
    for (Instruction *i = bb->getEntry(), *next; i; i = next) {
       next = i->next;
       if (i->op == OP_SET) {
@@ -7150,6 +7182,12 @@ Program::optimizeSSA(int level)
       static const bool dump = getenv("UAM_PRESSURE_DUMP") != nullptr;  // once (the PC tool)
       if (dump)
          fprintf(stderr, "REMAT %u\n", remat.cloned);
+   }
+   if (level >= 2 && getTarget()->getChipset() >= NVISA_GM107_CHIPSET) {  // FH1-nx (uam patch 25)
+      ExactForms never;
+      never.early = true;
+      if (!never.run(this, false, true))
+         return false;
    }
    if (level >= 2 && !(banjoFlags & 33554432)) {  // Port 539, pgr3-nx (2026-12-03): select arms (on unless the flag is set)
       SelectArms arms;
