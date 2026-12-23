@@ -110,7 +110,12 @@ double timeDraw(DkShader& vs, DkShader& fs, const Pass& p, int n = 15) {
     if (p.clear) dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
     dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache | DkInvalidateFlags_Zcull);
     dkCmdBufReportCounter(cmd, DkCounter_Timestamp, gpu(kTs + i * 32));
-    dkCmdBufDraw(cmd, DkPrimitive_Triangles, p.verts, 1, 0, p.verts == 48 ? 0 : 1);
+    if (p.verts) {
+      dkCmdBufDraw(cmd, DkPrimitive_Triangles, p.verts, 1, 0, p.verts == 48 ? 0 : 1);
+    } else {  // the same fill as a clear
+      if (p.t0) dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, 0, 0, 0, 0);
+      if (p.zb) dkCmdBufClearDepthStencil(cmd, true, 0.5f, 0, 0);
+    }
     dkCmdBufBarrier(cmd, DkBarrier_Full, 0);
     dkCmdBufReportCounter(cmd, DkCounter_Timestamp, gpu(kTs + i * 32 + 16));
   }
@@ -174,6 +179,9 @@ int main() {
   { DkImageView v; dkImageViewDefaults(&v, &raw.i); dkImageDescriptorInitialize(reinterpret_cast<DkImageDescriptor*>(cpu()) + 9, &v, false, false); }
   Img ramp2 = image(DkImageFormat_RG8_Unorm, 256, 256, P), zfloat = image(DkImageFormat_R32_Float, W, H, F);
   { DkImageView v; dkImageViewDefaults(&v, &ramp2.i); dkImageDescriptorInitialize(reinterpret_cast<DkImageDescriptor*>(cpu()) + 10, &v, false, false); }
+  Img zall = image(DkImageFormat_Z24S8, W, H, F);
+  { DkImageView v; dkImageViewDefaults(&v, &depth2.i); dkImageDescriptorInitialize(reinterpret_cast<DkImageDescriptor*>(cpu()) + 11, &v, false, false);
+    dkImageViewDefaults(&v, &zall.i); dkImageDescriptorInitialize(reinterpret_cast<DkImageDescriptor*>(cpu()) + 12, &v, false, false); }
   load(ramp2, "romfs:/ramp2.rg", 2); load(raw, "romfs:/picture.rgba", 4); load(area, "romfs:/area.rg", 2); load(search, "romfs:/search.r", 1); load(ramp, "romfs:/ramp.rgba", 4);
 
   DkShader vs, s;
@@ -183,12 +191,23 @@ int main() {
   auto smaaUbo = [&] { u0[0] = u0[4] = 1.0f / W; u0[1] = u0[5] = 1.0f / H; u0[2] = W; u0[3] = H; u0[6] = u0[7] = 0; };
   copyUbo();
   const Pass prep[] = {{"", "copia_color", &picture, nullptr, nullptr, 0, 0, {9}, 4, 6, false}, {"", "copia_color", &hdr, nullptr, nullptr, 0, 0, {9}, 8, 6, false},
-                       {"", "copia_z", nullptr, nullptr, &depth, 1, 0, {9}, 0, 6, false}, {"", "copia_z", nullptr, nullptr, &shadow, 1, 0, {9}, 0, 6, false}};
+                       {"", "copia_z", nullptr, nullptr, &depth, 1, 0, {9}, 0, 6, false}, {"", "copia_z", nullptr, nullptr, &shadow, 1, 0, {9}, 0, 6, false},
+                       {"", "rampa_z", nullptr, nullptr, &zall, 1, 0, {9}, 0, 6, false}};
   for (const Pass& p : prep) { if (!shader(s, p.fs)) return 1; timeDraw(vs, s, p, 1); }
   // Each group's fastest identical variant is not kept: a pass that feeds the next runs last with its own count.
   const Pass passes[] = {
       {"copy depth->Z24", "copia_z", nullptr, nullptr, &depth2, 1, 0, {DEPTH}, 0, 6, false},
       {"copy depth->R32F", "copia_color", &zfloat, nullptr, nullptr, 0, 0, {DEPTH}, 4, 6, false},
+      // fh1_dk_copias_z_r32f: one depth in 18 of the 2^24. The last two hashes must be equal: what a reader gets from
+      // the depth itself, and from its copy into Z24S8.
+      {"ramp depth->Z24", "copia_z", nullptr, nullptr, &depth2, 1, 0, {12}, 0, 6, false},
+      {"ramp depth read", "copia_color", &zfloat, nullptr, nullptr, 0, 0, {12}, 4, 6, false},
+      {"ramp Z24 copy read", "copia_color", &zfloat, nullptr, nullptr, 0, 0, {11}, 4, 6, false},
+      // fh1_dk_borrados_dibujados: a full-screen fill drawn, and the clear that replaces it.
+      {"fill Z draw", "plano", nullptr, nullptr, &depth2, 1, 0, {9}, 0, 6, false},
+      {"fill Z clear", "plano", nullptr, nullptr, &depth2, 1, 0, {9}, 0, 0, false},
+      {"fill HDR+Z draw", "plano", &outHdr, nullptr, &depth2, 1, 0, {9}, 8, 6, false},
+      {"fill HDR+Z clear", "plano", &outHdr, nullptr, &depth2, 1, 0, {9}, 8, 0, false},
       {"n1194 opaque", "n1194_w7", &outHdr, nullptr, nullptr, 0, 0, {0}, 8, 6, false},
       {"n1194 blend", "n1194_w7", &outHdr, nullptr, nullptr, 3, 0, {0}, 8, 6, false},
       {"n1194 bl+Z+S late", "n1194_w7", &outHdr, nullptr, &depth2, 4, 0, {0}, 8, 6, false},

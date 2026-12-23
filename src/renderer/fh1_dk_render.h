@@ -33,6 +33,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "fh1_dk_borrado_quad.h"
 #include "fh1_dk_copia.h"
 #include "fh1_dk_dr.h"
 #include "fh1_dk_entrada.h"
@@ -76,6 +77,8 @@ struct ImagenDk {
   uint32_t capas = 1;  // 6 for a cubemap, the slices of a 3D texture
   uint32_t niveles = 1;
   bool profundidad = false;
+  bool z_en_color = false;  // R32F: a depth resolve kept as color (CopiarProfundidad); read as depth, never a target
+  bool EsZ() const { return profundidad || z_en_color; }
   bool viva = false;
   // Hardware-compressed image (DkImageFlags_HwCompression or a block-compressed format): the copy engine must not
   // read or write it (it neither decodes nor respects compressed kinds; see docs/progress.md, ninth console run).
@@ -399,10 +402,13 @@ class RenderDk final : public DestinosNativos {
     uint64_t fotograma_resolucion = UINT64_MAX;
     uint8_t indice_resolucion_fotograma = 0;
     bool escrita = false;
+    bool sin_r32 = false;  // read as bytes once: its copies stay Z24S8 (the stencil)
     bool en_cubo_directo = false;  // latest content resolved directly into cubemap slice (caras_cubo_directo_)
   };
   Resuelta* ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato, bool intercambio_rb,
-                            bool profundidad, int32_t sesgo = 0, float escala = 1.0f);
+                            bool profundidad, int32_t sesgo = 0, float escala = 1.0f, bool z_en_color = false);
+  const ImagenDk* DevolverProfundidad(uint32_t base);
+  const ImagenDk* AparcadaR32(uint32_t base, const ImagenDk& como) const;
   bool CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat formato, uint32_t ancho, uint32_t alto,
                    uint32_t capas, uint32_t niveles, uint32_t flags, const char* que, uint32_t muestras = 1,
                    float escala = 1.0f);
@@ -424,6 +430,25 @@ class RenderDk final : public DestinosNativos {
   bool CopiaRepetida(const ImagenDk& origen, ImagenDk& destino, uint32_t x0, uint32_t y0, uint32_t ancho,
                      uint32_t alto, uint32_t dx, uint32_t dy, float escala, bool guardar);
   // A pending depth clear (ImagenDk::borrado_pendiente) recorded now on its own: before a copy or a swap reads it.
+  // The XDK's clears drawn as rectangles (fh1_dk_borrado_quad.h).
+  struct BorradoDibujado {
+    std::array<RectanguloBorrado, 4> rects;
+    uint32_t n = 0;
+    bool con_color = false, con_z = false, con_estencil = false;
+    uint8_t estencil = 0;
+  };
+  bool LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
+                           uint32_t cuenta, const float escala[2], const float desplazamiento[2], float pase,
+                           BorradoDibujado& b);
+  // Before the draw's pass begins: how much of its targets the clear overwrites, so EmpezarPase brings back nothing that
+  // a swap took from a target about to be cleared whole.
+  void PreverBorradoEntero(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
+                           uint32_t cuenta, float pase);
+  uint32_t borrado_entero_ancho_ = 0, borrado_entero_alto_ = 0;  // host pixels from 0,0; only for one EmpezarPase
+  bool borrado_entero_color_ = false, borrado_entero_z_ = false;
+  // True when the draw was given to the GPU as a clear.
+  bool BorradoPorRectangulos(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
+                             uint32_t cuenta, const float viewport[6], const EncuadreRenut& renut, const DkScissor& tijera);
   void HacerBorradoPendiente(ImagenDk& destino);
   // The rows of a clear: the useful area, if known.
   uint32_t AltoDeBorrado(const ImagenDk& destino) const;
@@ -1024,6 +1049,7 @@ class RenderDk final : public DestinosNativos {
     }
   }
   uint64_t borrados_saltados_ = 0;
+  uint64_t borrados_dibujados_ = 0;  // XDK clear rectangles given to the GPU as clears
   // Pixel shader variants in use (report): early depth, glow natural or soft.
   uint64_t dibujos_z_temprana_ = 0, dibujos_resplandor_ = 0;
   // fh1_dk_recorte_faros: headlight pool passes cut to their light, off screen, left full screen; pixels not drawn.
@@ -1457,7 +1483,7 @@ class RenderDk final : public DestinosNativos {
                       uint32_t dx, uint32_t dy, float escala = 1.0f, bool borrara = false,
                       bool puede_intercambiar = false, bool* intercambio = nullptr, uint32_t base_destino = 0,
                       bool puede_frontal = false, bool* frontal_diferido = nullptr,
-                      bool puede_intercambiar_sin_borrado = false);
+                      bool puede_intercambiar_sin_borrado = false, const ImagenDk* resto = nullptr);
   bool EsContinuacionIntercambioSinBorrado(const ImagenDk& origen, const ImagenDk& destino, uint32_t x0, uint32_t y0,
                                            uint32_t ancho, uint32_t alto, uint32_t dx, uint32_t dy, float escala,
                                            bool borrara) const;

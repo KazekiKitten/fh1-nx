@@ -1372,6 +1372,11 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch, const DkRes
   for (ImagenDk* imagen : imagenes) {
     if (imagen) {
       AntesDeCambiarDestino(imagen);  // the front buffer still painted from it gets its copy first
+      if ((borrado_entero_ancho_ >= imagen->ancho_h && borrado_entero_alto_ >= imagen->alto_h &&
+           (imagen->profundidad ? borrado_entero_z_ : borrado_entero_color_)) ||
+          (imagen->borrado_pendiente && AltoDeBorrado(*imagen) >= imagen->alto)) {
+        imagen->contenido_invalido = false;  // overwritten whole by this draw or by its pending clear
+      }
       RestaurarContenido(*imagen, false);
       series_pase[n_series_pase++] = imagen->serie;
     }
@@ -3236,7 +3241,12 @@ void RenderDk::RefrescarCalientes() {
   // A change of scale is a new pass too: the framing cache keys on the pass.
   // Check !g_.pase_valido too in case CambiarDeRanura/CortarTrabajoSiToca/EnviarParcialSiToca reset g_.
   if (!es_cubo_mip_directo && (!g_.pase_valido || cambio_pase)) {
-    if (!EmpezarPase(claves, pitch, texturas_ptr, n_texturas, texturas_vs.data(), n_texturas_vs)) {
+    if (tipo == 8 && !con_indices && desplazamiento == 0 && muestras_pase == 1 && !info_vs.saltar_vs) {
+      PreverBorradoEntero(p, ps ? ps->shader->huella : 0, claves, mascaras, cuenta, escala_muestras);
+    }
+    const bool empezado = EmpezarPase(claves, pitch, texturas_ptr, n_texturas, texturas_vs.data(), n_texturas_vs);
+    borrado_entero_ancho_ = borrado_entero_alto_ = 0;
+    if (!empezado) {
       if (es_hud) ++hud_saltados_[7];
       return false;
     }
@@ -4998,6 +5008,10 @@ void RenderDk::RefrescarCalientes() {
     cielo_pendiente_ = true;
     cielo_.hud = es_hud;
     ++cielo_aplazados_;
+  } else if (tipo == 8 && !con_indices && !con_sesgo && !en_oclusion && muestras_pase == 1 && desplazamiento == 0 &&
+             !info_vs.saltar_vs && !es_cubo_mip_directo &&
+             BorradoPorRectangulos(p, huella_ps, claves, mascaras, cuenta, viewport, renut, tijera)) [[unlikely]] {
+    ++dibujos_en_pase_;
   } else if (!perfilando_ && !info_vs.saltar_vs && !progreso_bloque_) [[likely]] {
     MarcarPasoBarrera(18);
     if (con_indices) {
