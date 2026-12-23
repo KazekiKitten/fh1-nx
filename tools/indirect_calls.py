@@ -63,7 +63,36 @@ extern "C" void RexIndirectCensus(unsigned function, unsigned site, unsigned tar
   } while (0)
 #define REX_PROMOTED_CALL(target, function) ((void)0)
 #else
-#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) REX_CALL_INDIRECT_FUNC(x)
+// The empty asm stands where the census call was in the profiled build: GCC ends a block at both, so the flow graph
+// is the same and the counts of a function with indirect calls are found (without it GCC drops them, silently).
+#if REX_PLATFORM_SWITCH
+// renut-ultimate (ideas 5 and 56): the range check against the size rounded up to 4 KB (one compare; the runtime's table
+// covers it, null past the end: FunctionDispatcher::DispatchCheckSize), its offset kept for the lookup by the empty asm.
+#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) \\
+  do { \\
+    __asm__ __volatile__(""); \\
+    const uint32_t rex_indirect_target_ = (uint32_t)(x); \\
+    uint32_t rex_indirect_offset_ = rex_indirect_target_ - (uint32_t)REX_CODE_BASE; \\
+    __asm__("" : "+r"(rex_indirect_offset_)); \\
+    PPCFunc* rex_indirect_func_; \\
+    if (rex_indirect_offset_ < ((REX_CODE_SIZE + REX_THUNK_RESERVE_SIZE + 0xFFFu) & ~0xFFFull)) [[likely]] { \\
+      rex_indirect_func_ = *(PPCFunc**)(base + (REX_IMAGE_BASE + REX_IMAGE_SIZE + u64(rex_indirect_offset_) * 2)); \\
+    } else { \\
+      rex_indirect_func_ = nullptr; \\
+    } \\
+    if (!rex_indirect_func_) [[unlikely]] { \\
+      ctx.last_indirect_target = rex_indirect_target_; \\
+      rex_indirect_func_ = rex::runtime::ResolveIndirectFunction(rex_indirect_target_); \\
+    } \\
+    rex_indirect_func_(ctx, base); \\
+  } while (0)
+#else
+#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) \\
+  do { \\
+    __asm__ __volatile__(""); \\
+    REX_CALL_INDIRECT_FUNC(x); \\
+  } while (0)
+#endif
 #define REX_PROMOTED_CALL(target, function) ((void)0)
 #endif
 #endif
