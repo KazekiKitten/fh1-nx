@@ -106,7 +106,9 @@ switch_system_core_entries = ""
 # 2026-12-23: 82DCA9E8 hands the scene cull to the two 82DBB740 workers and then releases the semaphore the render thread
 # blocks on (sub_82471690). It was left at 0x3B on cores 0-2, below everything: the render thread waited 10-16 ms a heavy
 # frame for ~3 ms of work. All three run level with the render thread they unblock.
-switch_guest_priority_entries = "8255AE10:2B:mask5:pref2,825A6320:2E:all:pref2,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30:all:pref3,82DCA9E8:2E:all:pref3,82DBB740:2E:all:pref3,82589AE8:31:all:pref3,82E4B478:3B:all:pref3,82E217A0:3B:all:pref3"
+# 2026-12-24: 825A6320 as mask7, the cores it had in every console session: ":all:pref2" lost core 3 to a wrapper until the
+# SDK fix of that day, and big threads on core 3 made audio and video stutter (2026-11-14).
+switch_guest_priority_entries = "8255AE10:2B:mask5:pref2,825A6320:2E:mask7:pref2,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30:all:pref3,82DCA9E8:2E:all:pref3,82DBB740:2E:all:pref3,82589AE8:31:all:pref3,82E4B478:3B:all:pref3,82E217A0:3B:all:pref3"
 switch_audio_avoid_core = 1
 
 # The renderer's geometry store at 128 MB (64 in the code): it ran 57-63 MB full, evicting ranges every frame; 128 held
