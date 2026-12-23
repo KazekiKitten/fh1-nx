@@ -27,6 +27,7 @@
  */
 
 #include "ir.h"
+#include "ir_optimization.h"
 
 namespace {
 
@@ -45,6 +46,97 @@ public:
 };
 
 } /* unnamed namespace */
+
+/* FH1-nx (uam patch 20): a switch or a do-while(false) reaches here as a loop that always leaves in its first pass. Its
+ * constants never went in (a loop may come back) and its breaks cost a PBK, a PCNT and a BRK each.
+ * The code after an `if` whose arm breaks runs in the other arm only: moved there, no break is needed and the loop is
+ * its body. The same threads run the same instructions in the same order.
+ */
+static bool
+has_jump(exec_list *list, bool only_continue)
+{
+   foreach_in_list(ir_instruction, node, list) {
+      if (node->ir_type == ir_type_loop_jump) {
+         if (!only_continue || ((ir_loop_jump *) node)->mode == ir_loop_jump::jump_continue)
+            return true;
+      } else if (ir_if *branch = node->as_if()) {
+         if (has_jump(&branch->then_instructions, only_continue) || has_jump(&branch->else_instructions, only_continue))
+            return true;
+      }
+   }
+   return false;
+}
+
+static bool
+falls_through(exec_list *list)
+{
+   foreach_in_list(ir_instruction, node, list) {
+      if (node->ir_type == ir_type_loop_jump)
+         return false;
+      ir_if *branch = node->as_if();
+      if (branch && !falls_through(&branch->then_instructions) && !falls_through(&branch->else_instructions))
+         return false;
+   }
+   return true;
+}
+
+bool
+loop_runs_once(ir_loop *ir)
+{
+   return !has_jump(&ir->body_instructions, true) && !falls_through(&ir->body_instructions);
+}
+
+/* more_after: code of an outer list still runs after this one. The depth limit keeps the branch stack of a long switch
+ * within what the hardware holds without memory. */
+static bool
+can_drop_breaks(exec_list *list, bool more_after, unsigned depth)
+{
+   foreach_in_list(ir_instruction, node, list) {
+      if (node->ir_type == ir_type_loop_jump)
+         return true;
+      ir_if *branch = node->as_if();
+      if (!branch || (!has_jump(&branch->then_instructions, false) && !has_jump(&branch->else_instructions, false)))
+         continue;
+      const bool rest = more_after || !node->get_next()->is_tail_sentinel();
+      const bool then_falls = falls_through(&branch->then_instructions);
+      const bool else_falls = falls_through(&branch->else_instructions);
+      if ((rest && then_falls && else_falls) || depth >= 4 ||
+          !can_drop_breaks(&branch->then_instructions, rest && then_falls, depth + 1) ||
+          !can_drop_breaks(&branch->else_instructions, rest && else_falls, depth + 1))
+         return false;
+      if (!then_falls && !else_falls)
+         return true;
+      ++depth; /* what follows moves into the arm */
+   }
+   return true;
+}
+
+static void
+drop_breaks(exec_list *list)
+{
+   foreach_in_list_safe(ir_instruction, node, list) {
+      ir_if *branch = node->as_if();
+      const bool jump = node->ir_type == ir_type_loop_jump;
+      if (!jump && (!branch || (!has_jump(&branch->then_instructions, false) &&
+                                !has_jump(&branch->else_instructions, false))))
+         continue;
+      exec_list *arm = !branch ? NULL : falls_through(&branch->then_instructions) ? &branch->then_instructions :
+                       falls_through(&branch->else_instructions) ? &branch->else_instructions : NULL;
+      while (!node->get_next()->is_tail_sentinel()) {
+         exec_node *rest = node->get_next();
+         rest->remove();
+         if (arm)
+            arm->push_tail(rest);
+      }
+      if (jump) {
+         node->remove();
+      } else {
+         drop_breaks(&branch->then_instructions);
+         drop_breaks(&branch->else_instructions);
+      }
+      return;
+   }
+}
 
 /* We only care about the top level instructions, so don't descend
  * into expressions.
@@ -99,6 +191,14 @@ redundant_jumps_visitor::visit_leave(ir_if *ir)
 ir_visitor_status
 redundant_jumps_visitor::visit_leave(ir_loop *ir)
 {
+   if (loop_runs_once(ir) && can_drop_breaks(&ir->body_instructions, false, 0)) {
+      drop_breaks(&ir->body_instructions);
+      ir->insert_before(&ir->body_instructions);
+      ir->remove();
+      this->progress = true;
+      return visit_continue;
+   }
+
    /* If the last instruction of a loop body is a 'continue', remove it.
     */
    ir_instruction *const last =

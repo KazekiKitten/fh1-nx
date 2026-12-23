@@ -197,6 +197,12 @@ process per shader.
    DKSH were byte-identical before and after (the scratchpad's uam_same.py). MAKO's FP16 form
    (`shaders/host/ui_upscale_mako_fp16_ps.deko3d.glsl`): 356 instructions to 292 (48 registers), eight TEXS.F16.
 
+20. **Loops that never come back** (FH1-nx, 2026-12-24; `mesa-imported/glsl/opt_redundant_jumps.cpp`,
+   `opt_constant_propagation.cpp`): Mesa makes a `switch` and a `do { } while (false)` a loop, so constants from before it did not
+   go in and every `break` cost PBK / PCNT / BRK. A loop whose every path leaves in its first pass is now its body: the code after
+   an `if` that breaks moves into the arm that goes on (at most 4 deep, for the hardware's branch stack; a `break` that would need
+   code twice stays a loop). The same instructions run in the same order for the same pixels.
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).
