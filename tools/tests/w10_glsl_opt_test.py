@@ -112,6 +112,44 @@ def test_faceabs():
     assert opt.pass_faceabs(old) == old
 
 
+def test_fltmaxcb():
+    word = 'uintBitsToFloat(g_UboShared.v[83u].w)'
+    old = PS % ('''    float d = g_UboPixel.v[1u].y - g_UboPixel.v[1u].x;
+    vec3 _7 = max(a0.xyz, vec3(0.00390625));
+    o0.x = clamp((a0.x - g_UboPixel.v[2u].x) * clamp(1.0 / d, _66, _65), 0.0, 1.0);
+    o0.y = clamp(log2(abs(_7.y)), _66, _65);
+    o0.z = clamp(1.0 / a0.w, _66, _65);
+    o0.w = clamp(-a0.y * clamp(1.0 / a0.z, _66, _65), 0.0, 1.0);''')
+    new = opt.pass_fltmaxcb(old)
+    assert f'* max(1.0 / d, -{word}), 0.0, 1.0)' in new
+    assert f'min(log2(abs(_7.y)), {word})' in new
+    # not provable: a plain reciprocal keeps both guards, a negated factor is not taken apart
+    assert f'clamp(1.0 / a0.w, -{word}, {word})' in new and f'clamp(1.0 / a0.z, -{word}, {word})' in new
+    same(old, new, 'frag')
+    # arithmetic on FLT_MAX stays a literal; a variable written twice keeps its max
+    old = PS % ('    vec3 _7 = max(a0.xyz, vec3(0.00390625));\n    _7.y = a0.w;\n'
+                '    o0 = vec4(_65 * 0.5, clamp(log2(abs(_7.y)), _66, _65), 0.0, 1.0);')
+    new = opt.pass_fltmaxcb(old)
+    assert '_65 * 0.5' in new and f'clamp(log2(abs(_7.y)), -{word}, {word})' in new
+    same(old, new, 'frag')
+
+
+def test_guard_edges():
+    """the two dropped guards on every pair of edge values"""
+    fm = diff.f(0x7f7fffff)
+    edge = [diff.f(u | s) for s in (0, 1 << 31) for u in (0, 0x00800000, 0x3f800000, 0x7e800000, 0x7f7fffff, 0x7f800000)]
+    edge.append(float('nan'))
+    for y in edge:
+        r = diff.unary('rcp', y)
+        r = diff.f(diff.b(r))
+        for a in edge:
+            old = diff.mul(a, diff.fmin(diff.fmax(r, -fm), fm), True)
+            new = diff.mul(a, diff.fmax(r, -fm), True)
+            assert diff.b(diff.sat(diff.f(diff.b(old)))) == diff.b(diff.sat(diff.f(diff.b(new)))), (a, y)
+        lg = diff.unary('lg2', abs(diff.fmax(y, 0.00390625)))
+        assert diff.fmin(diff.fmax(lg, -fm), fm) == diff.fmin(lg, fm)
+
+
 def test_diff_sees_a_change():
     old = '#version 460\nlayout(location = 0) in vec4 a;\nlayout(location = 0) out vec4 o;\n' \
           'void main()\n{\n    gl_Position = a;\n    precise vec4 t = a * a.x;\n    o = t + a.y;\n}\n'

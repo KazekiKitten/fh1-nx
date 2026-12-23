@@ -2202,7 +2202,7 @@ def pass_constwords(text):
             return 'uvec4(0u)'
         return '0u' if len(sw) == 2 else 'uvec%d(0u)' % (len(sw) - 1)
     new = CONSTWORDS_RE.sub(sub, text)
-    new = new.replace('uintBitsToFloat(g_UboShared.v[83u].w)', FLT_MAX_LITERAL)
+    new = new.replace(FLT_MAX_WORD, FLT_MAX_LITERAL)
     return new
 
 
@@ -3149,6 +3149,55 @@ def _open_of(s, close):
     return -1
 
 
+FLT_MAX_WORD = 'uintBitsToFloat(g_UboShared.v[83u].w)'
+
+
+def pass_fltmaxcb(text):
+    """The guard constants of `clamp(x, -FLT_MAX, FLT_MAX)` are a literal since pass constwords: uam loads both into
+    registers (2 MOV32I, 2 GPRs for the whole shader), as FMNMX takes a constant-buffer operand and its negation but no
+    32-bit immediate. Read the word of the shared block again, which the renderer always writes as FLT_MAX.
+    Before that, two guards that cannot act go:
+    - `clamp(a * clamp(1.0 / b, -FM, FM), 0.0, 1.0)`: the inner min. An infinite reciprocal times a (0 * inf is 0: the
+      Xenos product) is 0 or +-inf, FM times a (at least 2^-126) is 0 or beyond +-4: the same after the saturation. The
+      max stays, for a NaN.
+    - `clamp(log2(abs(v.x)), -FM, FM)` of `v = max(w, vecN(0.00390625))`: the max. v is never NaN (max gives the
+      other operand) and its log2 at least -8."""
+    def body(b):
+        m = _FLTCLAMP_DEF_RE.search(b)
+        if not m:
+            return b
+        pmax, nmax = m.group(1), m.group(2)
+        tail = f', {nmax}, {pmax})'
+        pos = 0
+        while True:
+            k = b.find(' * clamp(1.0 / ', pos)
+            if k < 0:
+                break
+            pos = k + 1
+            i = k + len(' * clamp')
+            e = matching(b, i, '(', ')')
+            if e < 0 or not b[:e + 1].endswith(tail) or not b.startswith(', 0.0, 1.0)', e + 1):
+                continue
+            # from the outer clamp( to the product there is one operand, no sum: a product or a parenthesis
+            o = _open_of(b, e + len(', 0.0, 1.0)'))
+            if o < 0 or not re.search(r'(?<!\w)clamp$', b[:o]) or not _one_factor(b[o + 1:k]):
+                continue
+            b = b[:k] + ' * max(' + b[i + 1:e + 1 - len(tail)] + f', {nmax})' + b[e + 1:]
+        for v in re.findall(r'\n[ \t]*vec[234] (_\d+) = max\([^;\n]*, vec[234]\(0\.00390625\)\);', b):
+            if len(re.findall(r'\b' + v + r'(?:\.\w+)? (?:[-+*/]?=)(?!=)', b)) == 1:
+                b = re.sub(r'\bclamp\((log2\(abs\(' + v + r'\.[xyzw]\)\)), ' + nmax + ', ' + pmax + r'\)',
+                           lambda c: f'min({c.group(1)}, {pmax})', b)
+        # only as a last argument: FLT_MAX * 0.5 and the like stay folded
+        b = b.replace(tail, f', -{FLT_MAX_WORD}, {FLT_MAX_WORD})').replace(f', {pmax})', f', {FLT_MAX_WORD})')
+        return b.replace(f', {nmax})', f', -{FLT_MAX_WORD})')
+    return map_main(text, body) if 'g_UboShared' in text else text
+
+
+def _one_factor(s):
+    """s is a single name or a parenthesised expression"""
+    return bool(re.fullmatch(r'\w+(\.\w+)?', s)) or s.startswith('(') and matching(s, 0, '(', ')') == len(s) - 1
+
+
 PASSES = [
     ('scale1', pass_scale1),
     ('fragscale', pass_fragscale),
@@ -3195,10 +3244,11 @@ PASSES = [
     ('boundslot', pass_boundslot),
     ('invariant', pass_invariant),
     ('faceabs', pass_faceabs),
+    ('fltmaxcb', pass_fltmaxcb),
 ]
 # The p4/p5/p6/p7 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
 # package for a build that does not specialise per draw (p2) stays what it was.
-OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant', 'switchif', 'faceabs'}
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant', 'switchif', 'faceabs', 'fltmaxcb'}
 DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
