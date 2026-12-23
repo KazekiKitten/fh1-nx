@@ -45,6 +45,7 @@
 
 extern "C" bool RexSwitchPinCurrentThreadToCore(int core);  // the SDK's core/threading_switch.h
 extern "C" void RexSwitchSystemCoreDescribe(char* out, size_t out_len);
+extern "C" void RexSwitchSampleCoreIdle(void);
 extern "C" bool RexSwitchCoreIdleSample(int core, unsigned long long* idle_ticks, unsigned long long* at_ticks);
 extern "C" uint32_t RexSwitchCaptureButtonPresses();  // the SDK's windowed_app_context_switch.cpp
 extern "C" bool RexSwitchWantCaptureButton(bool want);
@@ -2912,6 +2913,7 @@ void Deko3dCommandProcessor::LimitarRitmo() {
 void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                        uint32_t frontbuffer_height) {
   Fase("swap (present)");
+  RexSwitchSampleCoreIdle();  // the recorder's core, for the "cores idle" line
   g_compiled_chunks_enabled = REXCVAR_GET(fh1_dk_compiled_chunks);
   SetWantsRecordRefFast(g_compiled_chunks_enabled);
   alto_destilado_ = untile_tiling_ ? uint32_t(std::max(0, REXCVAR_GET(fh1_untile_height))) : 0;
@@ -3143,15 +3145,20 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   if (cuentas_.swaps - informe_swaps_ >= 600) {
     informe_swaps_ = cuentas_.swaps;
     // Four-core mode: what the system and the audio threads leave of core 3 (renut-nx saw audio stutter at 1-2 %).
-    static unsigned long long idle_antes = 0, en_antes = 0;
-    unsigned long long idle = 0, en = 0;
-    if (RexSwitchCoreIdleSample(3, &idle, &en)) {
-      if (en_antes && en > en_antes) {
-        REXLOG_INFO("[fh1-dk] core 3 idle: {:.0f} %", 100.0 * double(idle - idle_antes) / double(en - en_antes));
+    // Cores 0-2 too: near 0 % in slow windows = the CPU is full (only less work helps), 10 % and more = threads wait.
+    static unsigned long long idle_antes[4] = {}, en_antes[4] = {};
+    std::string libres;
+    for (int nucleo = 0; nucleo < 4; ++nucleo) {
+      unsigned long long idle = 0, en = 0;
+      if (!RexSwitchCoreIdleSample(nucleo, &idle, &en)) continue;
+      if (en_antes[nucleo] && en > en_antes[nucleo]) {
+        libres += fmt::format(" {}: {:.1f} %", nucleo,
+                              100.0 * double(idle - idle_antes[nucleo]) / double(en - en_antes[nucleo]));
       }
-      idle_antes = idle;
-      en_antes = en;
+      idle_antes[nucleo] = idle;
+      en_antes[nucleo] = en;
     }
+    if (!libres.empty()) REXLOG_INFO("[fh1-dk] cores idle:{}", libres);
     REXLOG_INFO("[fh1-dk] {} swaps: {} draws, {} copies, {} later-tile draws skipped, {} without VS, {} without "
                 "PS, {} without renderer; {} shaders loaded, {} not in the library",
                 cuentas_.swaps, cuentas_.dibujos, cuentas_.copias, untile_skipped_draws_, cuentas_.sin_vs,
