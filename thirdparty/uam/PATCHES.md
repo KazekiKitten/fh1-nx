@@ -222,6 +222,9 @@ process per shader.
 25. **`0 < -|x|` is false** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): for NaN too: 0 before the select
    passes, which then fold the selects (and a level of detail that becomes 0 makes the fetch a TEX.LZ, as a 0 in the text).
 
+26. **Aligned addresses are not masked again** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `((a << 2) + (b & ~3))
+   & ~3`, each vertex fetch's address: the last mask goes.
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).

@@ -6862,7 +6862,7 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
-// FH1-nx (2026-12-24, uam patches 21 to 25): the same bits with fewer or cheaper instructions, after the last select pass.
+// FH1-nx (2026-12-24, uam patches 21 to 26): the same bits with fewer or cheaper instructions, after the last select pass.
 class ExactForms : public Pass
 {
 public:
@@ -6875,6 +6875,7 @@ private:
    void clampTop(Instruction *);
    void query(Instruction *);
    void neverTrue(Instruction *);
+   void alignedMask(Instruction *);
 
    BuildUtil bld;
 };
@@ -7085,6 +7086,27 @@ ExactForms::neverTrue(Instruction *set)
    }
 }
 
+// Patch 26. A mask of the low bits that are 0 already: (a << 2) + (b & ~3) needs no & ~3 (a fetch's address).
+void
+ExactForms::alignedMask(Instruction *i)
+{
+   ImmediateValue mask, shift, low;
+   if (typeSizeof(i->dType) != 4 || i->getPredicate() || i->src(0).mod || i->src(1).mod ||
+       i->src(0).getFile() != FILE_GPR || !i->src(1).getImmediate(mask) || !mask.reg.data.u32)
+      return;
+   const uint32_t cleared = ~mask.reg.data.u32;
+   Instruction *sum = i->getSrc(0)->getUniqueInsn();
+   if ((cleared & (cleared + 1)) || !sum || sum->op != OP_SHLADD || sum->getPredicate() || sum->defCount() != 1 ||
+       sum->src(0).mod || sum->src(2).mod || !sum->src(1).getImmediate(shift) || shift.reg.data.u32 > 31 ||
+       (cleared >> shift.reg.data.u32))
+      return;
+   Instruction *base = sum->src(2).getFile() == FILE_GPR ? sum->getSrc(2)->getUniqueInsn() : NULL;
+   if (!base || base->op != OP_AND || base->getPredicate() || base->src(0).mod || base->src(1).mod ||
+       !base->src(1).getImmediate(low) || (low.reg.data.u32 & cleared))
+      return;
+   i->def(0).replace(i->getSrc(0), false);
+}
+
 bool
 ExactForms::visit(BasicBlock *bb)
 {
@@ -7103,6 +7125,8 @@ ExactForms::visit(BasicBlock *bb)
          clampTop(i);
       } else if (i->op == OP_TXQ || i->op == OP_CVT) {
          query(i);
+      } else if (i->op == OP_AND) {
+         alignedMask(i);
       }
    }
    for (Instruction *i = bb->getEntry(), *next; i; i = next) {
