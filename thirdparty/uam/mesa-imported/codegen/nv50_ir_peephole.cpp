@@ -6862,15 +6862,23 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
-// FH1-nx (2026-12-24, uam patch 21): the same bits with fewer or cheaper instructions, after the last select pass.
+// FH1-nx (2026-12-24, uam patches 21 to 22): the same bits with fewer or cheaper instructions, after the last select pass.
 class ExactForms : public Pass
 {
 private:
    virtual bool visit(BasicBlock *);
    bool selectTest(Instruction *);
+   bool sharedNegative(Instruction *);
 
    BuildUtil bld;
 };
+
+static bool
+isConstant(Instruction *i, ImmediateValue &k)
+{
+   return i && i->op == OP_MOV && !i->getPredicate() && !i->fixed && i->defCount() == 1 && typeSizeof(i->dType) == 4 &&
+          i->def(0).getFile() == FILE_GPR && i->src(0).getFile() == FILE_IMMEDIATE && i->src(0).getImmediate(k);
+}
 
 // Both sides of an equality shifted right by the same count: their unshifted words (the caller masks the low bits).
 static uint32_t
@@ -6954,6 +6962,47 @@ ExactForms::selectTest(Instruction *set)
    return true;
 }
 
+// Patch 22. A constant whose negative an earlier instruction of the block already loads (+-FLT_MAX around a division, +-0.5,
+// +-1) is that register with the NEG modifier: the same bits.
+bool
+ExactForms::sharedNegative(Instruction *mov)
+{
+   ImmediateValue k, n;
+   if (!isConstant(mov, k) || !(k.reg.data.u32 & 0x7f800000) || (k.reg.data.u32 & 0x7fffffff) > 0x7f800000)
+      return false;  // (no zero, denormal or NaN)
+   Value *const v = mov->getDef(0);
+   if (v->uses.empty())
+      return false;
+   Instruction *other = NULL;
+   for (Instruction *i = mov->prev; i && !other; i = i->prev)
+      if (isConstant(i, n) && n.reg.data.u32 == (k.reg.data.u32 ^ 0x80000000))
+         other = i;
+   if (!other)
+      return false;
+   const Modifier neg(NV50_IR_MOD_NEG);
+   for (ValueRef *ref : v->uses) {
+      Instruction *u = ref->getInsn();
+      if (!u || u->bb != mov->bb || u->sType != TYPE_F32)
+         return false;
+      switch (u->op) {
+      case OP_ADD: case OP_SUB: case OP_MUL: case OP_MAD: case OP_FMA: case OP_MIN: case OP_MAX: case OP_SET:
+         break;
+      default:
+         return false;
+      }
+      for (int s = 0; u->srcExists(s); ++s)
+         if (u->getSrc(s) == v && (u->src(s).isIndirect(0) || u->src(s).mod.abs() ||
+                                   !prog->getTarget()->isModSupported(u, s, neg)))
+            return false;
+   }
+   while (!v->uses.empty()) {
+      ValueRef *ref = *v->uses.begin();
+      ref->mod = ref->mod ^ neg;
+      ref->set(other->getDef(0));
+   }
+   return true;
+}
+
 bool
 ExactForms::visit(BasicBlock *bb)
 {
@@ -6963,6 +7012,11 @@ ExactForms::visit(BasicBlock *bb)
          if (selectTest(i))
             delete_Instruction(prog, i);
       }
+   }
+   for (Instruction *i = bb->getEntry(), *next; i; i = next) {
+      next = i->next;
+      if (sharedNegative(i))
+         delete_Instruction(prog, i);
    }
    return true;
 }

@@ -208,6 +208,10 @@ process per shader.
    is one FCMP, NaN on the side it was), and an integer equality becomes the XOR of its sides (full rate; SET is half rate),
    over the unshifted words when both sides were shifted right alike.
 
+22. **One register for a constant and its negative** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): +-FLT_MAX
+   around every division, +-0.5 and +-1: the second MOV32I goes and its readers (ADD, MUL, MAD, MIN, MAX, SET of f32) take the
+   first with the NEG modifier. Within a block only.
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).
