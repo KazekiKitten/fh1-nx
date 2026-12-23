@@ -27,7 +27,7 @@ struct Interruptor {
 
 // Only settings the v0.2.0 tree has (2026-11-13; dynamic resolution is back since 2026-11-19): the rows of later work (frame pacing, FSR 1,
 // the "smooth" and "20" limits, the register cap A/B) come back with that work.
-inline constexpr std::array<Fila, 11> kRendimiento = {{
+inline constexpr std::array<Fila, 13> kRendimiento = {{
     {"FRAME RATE LIMIT",
      {{{"30", {{{"fh1_limite_fps", "\"30\""}}}},
        {"60", {{{"fh1_limite_fps", "\"60\""}}}},
@@ -70,6 +70,15 @@ inline constexpr std::array<Fila, 11> kRendimiento = {{
     {"LSFG QUALITY",
      {{{"PERFORMANCE", {{{"fh1_lsfg_quality", "\"performance\""}}}},
        {"QUALITY", {{{"fh1_lsfg_quality", "\"quality\""}}}}}}},
+    {"LSFG MOTION DETAIL",
+     {{{"QUARTER", {{{"fh1_lsfg_flow", "4"}}}},
+       {"HALF", {{{"fh1_lsfg_flow", "2"}}}},
+       {"FULL", {{{"fh1_lsfg_flow", "1"}}}}}}},
+    // The generated frame's lines, scaled to the screen; never more than the screen's own.
+    {"LSFG FRAME SIZE",
+     {{{"540P", {{{"fh1_lsfg_max_height", "540"}}}},
+       {"720P", {{{"fh1_lsfg_max_height", "720"}}}},
+       {"1080P", {{{"fh1_lsfg_max_height", "1080"}}}}}}},
     // How often the cube map the cars reflect is redrawn (pinyon_shift_fh1_env_map_rate: 1 is the game's own rate; the
     // Switch default is 1/4, which looks the same for ~2 ms a frame). Live.
     {"REFLECTION RATE",

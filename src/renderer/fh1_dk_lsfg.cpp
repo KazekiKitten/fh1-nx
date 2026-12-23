@@ -40,6 +40,7 @@
 #include <vector>
 
 REXCVAR_DECLARE(std::string, fh1_lsfg_folder);
+REXCVAR_DECLARE(int32_t, fh1_lsfg_flow);
 REXCVAR_DECLARE(int32_t, fh1_lsfg_max_height);
 
 namespace fh1::deko::lsfg {
@@ -58,7 +59,6 @@ constexpr uint64_t kMemoryBudget = 128ull * 1024 * 1024;
 constexpr uint64_t kMinHeapHeadroomBytes = 96ull * 1024 * 1024;
 constexpr uint32_t kSlices = 4;
 constexpr uint32_t kSliceSize = 256 * 1024;
-constexpr uint32_t kFlowDivisor = 4;  // Switch default (colosia-nx / renut-ultimate)
 
 std::atomic<bool> g_active{false};
 std::atomic<int> g_hold_fps{0};
@@ -172,7 +172,7 @@ class FrameGen {
     config_.performance = performance;
     config_.generated_frames = 1;  // x2 only
     config_.flow_numerator = 1;
-    config_.flow_denominator = flow >= 3 ? 4u : flow >= 2 ? 2u : 1u;
+    config_.flow_denominator = flow;
 
     CheckHeap();
 
@@ -822,20 +822,22 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
   st.next_k ^= 1;
 
   const uint32_t max_h = uint32_t(std::clamp(REXCVAR_GET(fh1_lsfg_max_height), 360, 1080));
+  const int32_t detalle = REXCVAR_GET(fh1_lsfg_flow);
+  const uint32_t flow = detalle >= 3 ? 4u : uint32_t(std::max(detalle, 1));
   uint32_t gw = ow, gh = oh;
   if (gh > max_h) {
     gw = (ow * max_h / oh) & ~1u;
     gh = max_h;
   }
   if (st.gen && (st.gen->width() != gw || st.gen->height() != gh || st.gen->performance() != perf ||
-                 st.gen->flow() != kFlowDivisor)) {
+                 st.gen->flow() != flow)) {
     Drain();  // the present thread shows its generated frames
     st.gen.reset();
   }
   if (!st.gen) {
     try {
       st.gen = std::make_unique<FrameGen>(
-          disp, gw, gh, kFlowDivisor, perf,
+          disp, gw, gh, flow, perf,
           std::array<const OwnImage*, 2>{st.fuente[k].get(), st.fuente[k ^ 1].get()});
     } catch (const std::exception& e) {
       g_failed_mode_tag.store(quality ? 2u : 1u, std::memory_order_relaxed);
