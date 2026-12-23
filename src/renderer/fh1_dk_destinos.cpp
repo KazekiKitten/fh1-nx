@@ -5286,7 +5286,6 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
     return;
   }
   imagen_rechazada_ = false;
-  siguiente_recorte_destinos_ =fotograma_ + 180u;  // ~6 s cooldown at 30 fps
   constexpr uint64_t kFotogramasInactivo = 300u;    // ~10 s unused
   uint32_t soltados = 0;
   uint64_t bytes = 0;
@@ -5316,6 +5315,7 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
   recortar(destinos_);
   recortar(profundidades_);
   if (soltados) {
+    siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps, only after a trim that freed something
     std::fill(std::begin(claves_pase_previo_), std::end(claves_pase_previo_), uint64_t{0});
     OlvidarEstado();
     REXLOG_INFO("[deko3d] RT cache trim: freed {} idle targets ({:.1f} MB, headroom {:.1f} MB)",

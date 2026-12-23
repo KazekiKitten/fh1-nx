@@ -660,7 +660,7 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
     }
     return false;
   }
-  if (trabajo_actual_ < reintento_trozo_) {
+  if (trabajo_actual_ < reintento_trozo_ && bytes >= reintento_bytes_) {
     return false;
   }
   // deko3d ends the process when its own memalign finds no room, so the chunk's memory is taken here and given to it: no
@@ -685,6 +685,7 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
       Registro("[dk] the heap has no room for image chunk %zu: images are not made (soft failure, no abort)", sitio);
     }
     reintento_trozo_ = trabajo_actual_ + 30;
+    reintento_bytes_ = bytes;
     return false;
   }
   reintento_trozo_ = 0;

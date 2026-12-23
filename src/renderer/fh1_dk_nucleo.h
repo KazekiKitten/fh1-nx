@@ -318,6 +318,7 @@ class Nucleo {
   size_t trozos_destinos_ = 0;
   // Not 0: the process heap had no memory for a chunk; the work at which AnadirTrozo asks again (each try walks the heap).
   uint64_t reintento_trozo_ = 0;
+  uint32_t reintento_bytes_ = 0;  // the size that failed: a smaller chunk is tried at once
   uint64_t comandos_este_trabajo_ = 0;
   EstadisticasNucleo estadisticas_;
 };
