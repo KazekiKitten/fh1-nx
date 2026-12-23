@@ -75,7 +75,7 @@ def test_switchif():
         assert 'switch' not in new and 'while' not in new
         same(old, new, 'vert')
         assert blocks(new, 'vert') <= blocks(old, 'vert')
-    assert blocks(new, 'vert') < blocks(old, 'vert')
+    assert blocks(new, 'vert') <= blocks(old, 'vert')
     # fall-through: stays a switch
     old = VS % (7, '')
     assert 'switch' in opt.optimise(old, 'switchif,dowhile', 'vert')

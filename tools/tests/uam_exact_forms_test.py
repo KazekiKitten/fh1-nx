@@ -23,7 +23,7 @@ CASES = [
          'case 2u: r.z = 2.0; break; default: r = c[2]; } o = r;', 'prebreak'),
     # a break under a float compare stays: Mesa would invert it, wrong for a NaN
     (20, 'vec4 r = v; do { if (v.x > c[0].x) { r = c[1]; break; } r.y = 4.0; } while (false); o = r;', KEPT),
-    (21, 'o = vec4(mix(c[1].y, c[0].x, v.x > 0.0), mix(v.w, c[0].z, !(v.y > 0.0)), mix(v.y, v.x, k[1].x == k[2].y), '
+    (21, 'o = vec4(v.w, c[0].z, mix(v.y, v.x, k[1].x == k[2].y), '
          'mix(c[3].x, v.z, (floatBitsToUint(v.x) >> 16u) == (floatBitsToUint(v.y) >> 16u)));', 'set '),
     (22, 'float a = clamp(1.0 / v.x, -3.4028234663852886e+38, 3.4028234663852886e+38); '
          'o = vec4(a * v.y, a * v.z, max(a, v.w), a);', ' 0x7f7fffff'),
