@@ -3838,3 +3838,15 @@ Merged, each checked against the old code (host tests 42 of 42, command-stream g
 The console must confirm: the picture (text, vertices and textures: the plain stack; shadows, headlights, motion blur: the
 depth copies), the R32F hashes of `tools/gpu_microbench`, audio, frame times against W8. `Dibujar` and `D3dListExecute`
 changed: their profile is stale until a new capture.
+
+- 2026-12-24, renut-ultimate's memory predictor (its docs/memory-predictor.md), checked for FH1; nothing built. We have had the
+  tool since Port 756, but with 17 hand-written rules and never a recording, so never the search that gave Katamari its gain.
+  **Ceiling, from the console** (veinte39/41 profiles + NROs, final builds, 1020/460/1331, the heavy reports): loads through
+  base+register (guest memory) are 36-42 % of the render and main threads' samples against 6 % of the code nearby (ratio 6.2);
+  stack loads, the control, have a ratio of about 1. So about a third of both threads waits for guest memory, spread thin
+  (8-12 % of samples on loads seen three times or more): expect something like PGR4 (-2 to -6 % a thread), not Katamari.
+  **Ready:** the recorder syntax-checks on the PC with today's tree (10 files, sdk-fh1nx), the float macros reach it on the PC,
+  the search's own test passes on Linux. **Left:** a PC build of Pinyon Shift's host with -DRENUT_MISS_CENSUS (like
+  out/pc-fh1sdk, building.md), on a copy of generated/default with dform, inline_leaves and prefetch_ahead restored; three
+  recordings; tools/prefetch_tune.py with --model "--memory 200". Before the capture build: the rules change the code.
+  **Not taken:** the trail (its helper takes 8-18 % of a core we do not have, and made PGR3 2.4 % slower) and fans.
