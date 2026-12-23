@@ -75,7 +75,8 @@ class Dispositivo {
 
   // Memory blocks and swapchains of every thread are created and destroyed here, under their own lock (deko3d
   // does not say its device is safe to share for that). The log is flushed first: a failure ends the process.
-  DkMemBlock CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre);
+  // `memoria`: the block's backing memory, which the caller frees after DestruirBloque; null: deko3d's own.
+  DkMemBlock CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre, void* memoria = nullptr);
   void DestruirBloque(DkMemBlock bloque);
   DkSwapchain CrearCadena(NWindow* ventana, const DkImage* const imagenes[], uint32_t cuantas);
   void DestruirCadena(DkSwapchain cadena);
@@ -235,7 +236,8 @@ class Nucleo {
   DkGpuAddr ConsultasGpu() const { return consultas_gpu_; }
 
   EstadisticasNucleo TomarEstadisticas();
-  // What the image heap may still take before fh1_dk_imagenes_max_mb (the cap less the images in use).
+  // What the image heap may still take: fh1_dk_imagenes_max_mb, or the chunks it has once the process heap gave no more, less
+  // the images in use. The evictions, the target trim and dynamic resolution go by it.
   uint64_t HolguraImagenes() const;
   // The room at the top of the process heap (what sbrk can still give), O(1): the logs show how near deko3d's memalign is to failing.
   static uint64_t SitioEnElHeapBytes();
@@ -264,6 +266,7 @@ class Nucleo {
   };
   struct Trozo {
     DkMemBlock bloque = nullptr;
+    void* memoria = nullptr;  // the block's backing memory (memalign); freed after the block
     uint32_t bytes = 0;
     uint32_t max_libre = 0;  // upper bound on the largest free run in `libres` (O(1) skip in ReservarImagen)
     std::vector<std::pair<uint32_t, uint32_t>> libres;  // offset, bytes; sorted by offset
@@ -313,6 +316,8 @@ class Nucleo {
   // The first chunks, which textures only enter when nothing else is left: thousands of small textures cut every chunk
   // into pieces, and after 38 minutes a 1280x720 target found no run with 130 MB free.
   size_t trozos_destinos_ = 0;
+  // Not 0: the process heap had no memory for a chunk; the work at which AnadirTrozo asks again (each try walks the heap).
+  uint64_t reintento_trozo_ = 0;
   uint64_t comandos_este_trabajo_ = 0;
   EstadisticasNucleo estadisticas_;
 };

@@ -168,7 +168,7 @@ void Dispositivo::Destruir() {
   dispositivo_ = nullptr;
 }
 
-DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre) {
+DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre, void* memoria) {
   bytes = Alinear(bytes, DK_MEMBLOCK_ALIGNMENT);
   std::lock_guard<std::mutex> cerrojo(creaciones_);
   Registro("[dk] creating a memory block: %s, %u KiB (flags 0x%X)", nombre, bytes >> 10, flags);
@@ -176,6 +176,7 @@ DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* 
   DkMemBlockMaker m;
   dkMemBlockMakerDefaults(&m, dispositivo_, bytes);
   m.flags = flags;
+  m.storage = memoria;
   const DkMemBlock bloque = dkMemBlockCreate(&m);
   // A log that ends on "creating" without this line is a failed creation (deko3d ends the process then).
   Registro("[dk] created: %s%s", nombre, bloque ? "" : " (FAILED)");
@@ -347,8 +348,10 @@ void Nucleo::Destruir() {
   ranuras_.clear();
   for (Trozo& t : trozos_) {
     disp_->DestruirBloque(t.bloque);  // (null for a released chunk)
+    std::free(t.memoria);
   }
   trozos_.clear();
+  reintento_trozo_ = 0;
   for (DkMemBlock b : bloques_lectura_) {
     disp_->DestruirBloque(b);
   }
@@ -625,7 +628,13 @@ void Nucleo::RecontarTrozos() {
 uint64_t Nucleo::SitioEnElHeapBytes() { return SitioEnElHeap(); }
 
 uint64_t Nucleo::HolguraImagenes() const {
-  const uint64_t maximo = uint64_t(REXCVAR_GET(fh1_dk_imagenes_max_mb)) << 20;
+  uint64_t maximo = uint64_t(REXCVAR_GET(fh1_dk_imagenes_max_mb)) << 20;
+  if (reintento_trozo_) {  // the process heap ended before the cap: only the chunks there are count
+    maximo = 0;
+    for (const Trozo& t : trozos_) {
+      maximo += t.bloque ? t.bytes : 0;
+    }
+  }
   return maximo > estadisticas_.bytes_imagenes ? maximo - estadisticas_.bytes_imagenes : 0;
 }
 
@@ -651,32 +660,37 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
     }
     return false;
   }
-  // deko3d ends the process when its memalign finds no room: with the heap's top and every free piece together under what the
-  // chunk needs (plus a margin for the CPU side), the creation fails softly instead (the caller skips the draw).
+  if (trabajo_actual_ < reintento_trozo_) {
+    return false;
+  }
+  // deko3d ends the process when its own memalign finds no room, so the chunk's memory is taken here and given to it: no
+  // piece long enough, or too little left for the CPU side, and the creation fails softly (the caller skips the draw).
   const uint64_t sitio_heap = SitioEnElHeap();
+  bool cabe = true;
   if (sitio_heap < uint64_t(bytes) + (uint64_t(64) << 20)) {
     const struct mallinfo mi = mallinfo();  // under malloc's lock (a few ms): only when the top is nearly gone
     const uint64_t libre_malloc = uint64_t(mi.fordblks);
     Registro("[dk] heap before image chunk %zu (%u KiB): %llu MB at the top, %llu MB free in malloc's pieces (largest unknown)", sitio,
              bytes >> 10, (unsigned long long)(sitio_heap >> 20), (unsigned long long)(libre_malloc >> 20));
-    // The sum says nothing about one piece long enough: the same memalign as deko3d's is tried first and given back.
-    void* const prueba = memalign(DK_MEMBLOCK_ALIGNMENT, bytes);
-    std::free(prueba);
-    if (!prueba || sitio_heap + libre_malloc < uint64_t(bytes) + (uint64_t(24) << 20)) {
-      static bool avisado_heap = false;
-      if (!avisado_heap) {
-        avisado_heap = true;
-        Registro("[dk] the heap has no room for image chunk %zu: images are not made (soft failure, no abort)", sitio);
-      }
-      return false;
-    }
+    cabe = sitio_heap + libre_malloc >= uint64_t(bytes) + (uint64_t(24) << 20);
   } else {
     Registro("[dk] heap before image chunk %zu: %llu MB at the top", sitio, (unsigned long long)(sitio_heap >> 20));
   }
+  Trozo t;
+  t.memoria = cabe ? memalign(DK_MEMBLOCK_ALIGNMENT, bytes) : nullptr;
+  if (!t.memoria) {
+    static bool avisado_heap = false;
+    if (!avisado_heap) {
+      avisado_heap = true;
+      Registro("[dk] the heap has no room for image chunk %zu: images are not made (soft failure, no abort)", sitio);
+    }
+    reintento_trozo_ = trabajo_actual_ + 30;
+    return false;
+  }
+  reintento_trozo_ = 0;
   char nombre[48];
   std::snprintf(nombre, sizeof(nombre), "image chunk %zu", sitio);
-  Trozo t;
-  t.bloque = CrearBloque(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, nombre);
+  t.bloque = disp_->CrearBloque(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, nombre, t.memoria);
   t.bytes = bytes;
   t.max_libre = bytes;
   t.libres.push_back({0, bytes});
@@ -707,6 +721,9 @@ void Nucleo::SoltarTrozosVacios() {
     }
     Registro("[dk] releasing image chunk %zu (%u KiB, entirely free for %u works)", i, t.bytes >> 10, t.vacio);
     disp_->DestruirBloque(t.bloque);
+    std::free(t.memoria);
+    reintento_trozo_ = 0;
+    t.memoria = nullptr;
     t.bloque = nullptr;
     t.max_libre = 0;
     t.libres.clear();
@@ -741,15 +758,9 @@ BloqueImagen Nucleo::ReservarImagen(uint32_t bytes, uint32_t alineacion, bool de
     return {};
   };
   const size_t desde = destino ? 0 : trozos_destinos_;
-  const uint32_t trozo_nuevo =
-      std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT));
   BloqueImagen b = buscar(desde);
-  if (!b && desde && SitioEnElHeap() < uint64_t(trozo_nuevo) + (uint64_t(64) << 20)) {
-    // The heap's top is nearly gone: AnadirTrozo then goes by malloc's free pieces, which may be too small one by one, and
-    // deko3d ends the process. A texture takes the targets' room before that.
-    b = buscar(0);
-  }
-  if (!b && AnadirTrozo(trozo_nuevo)) {
+  if (!b &&
+      AnadirTrozo(std::max(config_.mb_trozo_imagenes << 20, Alinear(bytes + alineacion, DK_MEMBLOCK_ALIGNMENT)))) {
     b = buscar(desde);
   }
   if (!b && desde) {

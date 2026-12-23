@@ -2379,10 +2379,22 @@ bool RenderDk::CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat for
   }
   const bool destino = (flags & DkImageFlags_UsageRender) != 0;
   imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion), destino);
-  if (!imagen.memoria && !resueltas_aparcadas_.empty()) {
-    // Free parked resolved textures (e.g. previous DR scale when switching to MSAA) for the next requests: their memory
-    // comes back after the fence of this slot, so there is no retry here. Only idle ones: FH1's shadow map is parked and
-    // taken back every few frames, and freeing it made all shadows flicker.
+  if (!imagen.memoria) {
+    imagen_rechazada_ = true;
+    // Free what is parked for the next requests: the memory comes back after the fence of this slot, so there is no retry
+    // here. First the targets of the other DR scale, which only save time when that scale returns.
+    for (auto* parque : {&destinos_aparcados_, &profundidades_aparcadas_}) {
+      for (auto it = parque->begin(); it != parque->end();) {
+        if (it->second.escala != escala_dr_) {
+          DestruirImagen(it->second);
+          it = parque->erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+    // Then the parked resolved textures (e.g. previous DR scale when switching to MSAA), only the idle ones: FH1's shadow
+    // map is parked and taken back every few frames, and freeing it made all shadows flicker.
     constexpr uint64_t kFotogramasAparcada = 30;
     for (auto it = resueltas_aparcadas_.begin(); it != resueltas_aparcadas_.end();) {
       ImagenDk& aparcada = it->second.imagen;
@@ -5269,10 +5281,12 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
     return;
   }
   constexpr uint64_t kHolguraMinima = uint64_t(128) << 20;
-  if (nucleo_.HolguraImagenes() >= kHolguraMinima) {
+  // A refused image counts as low room: the free bytes may all be in pieces too small for a target.
+  if (nucleo_.HolguraImagenes() >= kHolguraMinima && !imagen_rechazada_) {
     return;
   }
-  siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps
+  imagen_rechazada_ = false;
+  siguiente_recorte_destinos_ =fotograma_ + 180u;  // ~6 s cooldown at 30 fps
   constexpr uint64_t kFotogramasInactivo = 300u;    // ~10 s unused
   uint32_t soltados = 0;
   uint64_t bytes = 0;
