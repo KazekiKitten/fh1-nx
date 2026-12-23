@@ -33,6 +33,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "fh1_dk_borrado_quad.h"
 #include "fh1_dk_copia.h"
 #include "fh1_dk_dr.h"
 #include "fh1_dk_entrada.h"
@@ -429,7 +430,23 @@ class RenderDk final : public DestinosNativos {
   bool CopiaRepetida(const ImagenDk& origen, ImagenDk& destino, uint32_t x0, uint32_t y0, uint32_t ancho,
                      uint32_t alto, uint32_t dx, uint32_t dy, float escala, bool guardar);
   // A pending depth clear (ImagenDk::borrado_pendiente) recorded now on its own: before a copy or a swap reads it.
-  // The XDK's clears drawn as rectangles (fh1_dk_borrado_quad.h): true when it was given to the GPU as a clear.
+  // The XDK's clears drawn as rectangles (fh1_dk_borrado_quad.h).
+  struct BorradoDibujado {
+    std::array<RectanguloBorrado, 4> rects;
+    uint32_t n = 0;
+    bool con_color = false, con_z = false, con_estencil = false;
+    uint8_t estencil = 0;
+  };
+  bool LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
+                           uint32_t cuenta, const float escala[2], const float desplazamiento[2], float pase,
+                           BorradoDibujado& b);
+  // Before the draw's pass begins: how much of its targets the clear overwrites, so EmpezarPase brings back nothing that
+  // a swap took from a target about to be cleared whole.
+  void PreverBorradoEntero(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
+                           uint32_t cuenta, float pase);
+  uint32_t borrado_entero_ancho_ = 0, borrado_entero_alto_ = 0;  // host pixels from 0,0; only for one EmpezarPase
+  bool borrado_entero_color_ = false, borrado_entero_z_ = false;
+  // True when the draw was given to the GPU as a clear.
   bool BorradoPorRectangulos(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
                              uint32_t cuenta, const float viewport[6], const EncuadreRenut& renut, const DkScissor& tijera);
   void HacerBorradoPendiente(ImagenDk& destino);
