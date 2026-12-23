@@ -122,6 +122,9 @@ bool RenderDk::FormatoDe(uint32_t formato, FormatoDk& f) {
     case 10:  // k_8_8
       f = {DkImageFormat_RG8_Unorm, 1, 2, 2, kSwizzleRGGG};
       return true;
+    case 15:  // k_4_4_4_4 (the glyph atlas of the Chinese, Japanese and Korean fonts)
+      f = {DkImageFormat_RGBA4_Unorm, 1, 2, 2, kSwizzleRGBA};
+      return true;
     case 6:   // k_8_8_8_8
     case 50:  // k_8_8_8_8_AS_16_16_16_16
       f = {DkImageFormat_RGBA8_Unorm, 1, 4, 4, kSwizzleRGBA};
