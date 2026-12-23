@@ -2332,13 +2332,13 @@ void RenderDk::RefrescarCalientes() {
   exigir_frescas_ = ((r[gr::XE_GPU_REG_RB_COLOR_INFO] >> 16) & 0xF) == 10;
   const bool es_hud = exigir_frescas_;
   if (es_hud) AnotarDibujoHud();
-  if (__builtin_expect(captura_chunk_.activo, 0) && es_hud) {
+  if (__builtin_expect(captura_chunk_activa_, 0) && es_hud) {
     captura_chunk_.abortado = true;
     captura_chunk_.motivo = 1;  // hud
   }
   // Xenos PA_SC_VIZ_QUERY.kill_pix_post_hi_z (bit 7): pixels never reach PS or render targets (FH1RE 0013).
   if (r[gr::XE_GPU_REG_PA_SC_VIZ_QUERY] & 0x80u) [[unlikely]] {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SC_VIZ_QUERY, r);
       CompiledDraw sk{};
       sk.flags = kCDSkipped;
@@ -2384,12 +2384,12 @@ void RenderDk::RefrescarCalientes() {
   const bool indices32 = (iniciador >> 11) & 0x1;
   const uint32_t cuenta = iniciador >> 16;
   const bool en_oclusion = oclusion_.Abierta();
-  if (en_oclusion && __builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+  if (en_oclusion && __builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
     captura_chunk_.abortado = true;
     captura_chunk_.motivo = 2;  // occlusion
   }
   if (!cuenta) {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       CompiledDraw sk{};
       sk.flags = kCDSkipped;
       sk.fw_begin = captura_chunk_.fw_begin;
@@ -2453,7 +2453,7 @@ void RenderDk::RefrescarCalientes() {
   // Rectangles (tipo == 8) force DkFace_None in the rasterizer state, and points/lines are never face-culled;
   // occlusion queries keep their draws so query results match.
   if (hot_.omitir_cull_ambos && (modo_sc & 0x3u) == 0x3u && EsPoligono(tipo) && !oclusion_.Abierta()) [[unlikely]] {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_SC_MODE_CNTL, r);
       CompiledDraw sk{};
       sk.flags = kCDSkipped;
@@ -2583,7 +2583,7 @@ void RenderDk::RefrescarCalientes() {
           !alfa_nunca && ((((control_profundidad >> 1) & 0x1) && ((control_profundidad >> 2) & 0x1)) ||
                           (control_profundidad & 0x1));
       if (!deja_rastro && (!en_oclusion || alfa_nunca)) {
-        if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+        if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
           RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLORCONTROL, r);
           RegistrarExtRegChunk(gr::XE_GPU_REG_RB_DEPTHCONTROL, r);
           RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLOR_MASK, r);
@@ -2977,7 +2977,7 @@ void RenderDk::RefrescarCalientes() {
         conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 58)];
         for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
           EntradaTexturasPs& cand = conjunto->vias[via];
-          if (cand.ps != ps || cand.clave_fetch != clave_fetch ||
+          if (conjunto->claves[via] != clave_fetch || cand.ps != ps ||
               !FetchPsIgual(cand.mascara_ranuras, cand.fetch, r, mascara_ps_info)) {
             continue;
           }
@@ -3023,7 +3023,7 @@ void RenderDk::RefrescarCalientes() {
           (!tiene_resuelta_ps || generacion_resueltas_ == gen_res_antes)) {
         if (!tp) {
           for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->vias[via].ps == nullptr) {
+            if (conjunto->trabajos[via] == UINT64_MAX) {  // never used
               tp = &conjunto->vias[via];
               break;
             }
@@ -3031,7 +3031,7 @@ void RenderDk::RefrescarCalientes() {
         }
         if (!tp) {
           for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->vias[via].trabajo != trabajo_) {
+            if (conjunto->trabajos[via] != trabajo_) {
               tp = &conjunto->vias[via];
               break;
             }
@@ -3042,7 +3042,9 @@ void RenderDk::RefrescarCalientes() {
           conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
         }
         tp->ps = ps;
-        tp->clave_fetch = clave_fetch;
+        const size_t via_tp = size_t(tp - conjunto->vias.data());
+        conjunto->claves[via_tp] = clave_fetch;
+        conjunto->trabajos[via_tp] = trabajo_;
         tp->trabajo = trabajo_;
         tp->generacion = generacion_texturas_;
         tp->generacion_resueltas = generacion_resueltas_;
@@ -3067,6 +3069,7 @@ void RenderDk::RefrescarCalientes() {
         tp_ps = tp;
       } else if (tp) {
         tp->ps = nullptr;
+        conjunto->trabajos[size_t(tp - conjunto->vias.data())] = UINT64_MAX;
       }
     }
     if (tp_ps != ultimo_tp_ps_) {
@@ -3277,7 +3280,7 @@ void RenderDk::RefrescarCalientes() {
     encuadre_pase_serie_ = g_.pase_serie;
   }
   if (encuadre_vacio_) {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       captura_chunk_.abortado = true;
       captura_chunk_.motivo = 3;  // empty viewport/scissor
     }
@@ -4468,7 +4471,7 @@ void RenderDk::RefrescarCalientes() {
     const Origen& origen = origenes[b];
     // Consecutive-draw same-geometry fast path (within the same work & geometry epoch):
     // skips AlmacenGeometria::BuscarConClave, Usar, dedupe, and dkCmdBufBindVtxBuffers.
-    if (!captura_chunk_.activo && geometria_activa && ((g_.vtx_mascara >> b) & 0x1u) &&
+    if (!captura_chunk_activa_ && geometria_activa && ((g_.vtx_mascara >> b) & 0x1u) &&
         g_.vtx_epoca[b] == geo_epoca && g_.vtx_datos[b] == origen.datos &&
         g_.vtx_bytes[b] == origen.bytes && g_.vtx_orden[b] == uint32_t(origen.orden)) [[likely]] {
       bufers[b] = g_.vtx[b];
@@ -4489,7 +4492,7 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     all_vtx_in_geo = false;
-    if (captura_chunk_.activo) {
+    if (captura_chunk_activa_) {
       vtx_geo_cap[b] = nullptr;
     }
     // The same guest range in the same order already copied in this work slot: bound again, not copied.
@@ -5209,7 +5212,7 @@ void RenderDk::RefrescarCalientes() {
     ++dibujos_medidos_;
     ++dibujos_medidos_cat_[std::min<uint32_t>(categoria_pase_, kGpuCategorias - 1)];  // vinte66: per-category counts
   }
-  if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+  if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
     const bool faro = hot_.recorte_faros && ps && ps->shader->huella == kHuellaFaroProyectado;
     if (g_.pase_serie != captura_chunk_.pase_serie_inicial || trabajo_ != captura_chunk_.trabajo_inicial ||
         envios_parciales_ != captura_chunk_.envios_inicial) {
@@ -5407,7 +5410,7 @@ bool RenderDk::EmpezarCapturaChunk(const uint32_t* slice, uint32_t word_count, i
       !hot_.por_diferencias || !hot_.por_sucias) {
     return false;
   }
-  captura_chunk_.activo = true;
+  captura_chunk_activa_ = true;
   captura_chunk_.abortado = false;
   captura_chunk_.motivo = 0;
   captura_chunk_.fw_begin = 0;
@@ -5866,10 +5869,10 @@ RenderDk::ChunkSlot* RenderDk::AllocChunkSlot(const uint32_t* slice, uint32_t wo
 }
 
 bool RenderDk::FinalizarCapturaChunk(ChunkEndDesc&& desc) {
-  if (!captura_chunk_.activo) {
+  if (!captura_chunk_activa_) {
     return false;
   }
-  captura_chunk_.activo = false;
+  captura_chunk_activa_ = false;
   CompiledChunk& t = captura_chunk_.temp;
   if (captura_chunk_.abortado || t.draws.empty() || t.draws.size() != desc.draw_count) {
     const uint32_t m = captura_chunk_.abortado ? captura_chunk_.motivo : 14u;
@@ -5936,7 +5939,7 @@ bool RenderDk::FinalizarCapturaChunk(ChunkEndDesc&& desc) {
 
 void RenderDk::AbortarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
                                    uint32_t motivo) {
-  captura_chunk_.activo = false;
+  captura_chunk_activa_ = false;
   captura_chunk_.abortado = false;
   if (chunks_retirados_pendientes_.load(std::memory_order_acquire) != 0) [[unlikely]] {
     DrainRetiredChunks();
