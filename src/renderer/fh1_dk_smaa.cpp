@@ -32,6 +32,10 @@ REXCVAR_DEFINE_BOOL(fh1_smaa_mascara, true, "FH1",
                     "SMAA: las pasadas de pesos y de mezcla solo dibujan los pixeles con borde o junto a uno (mascara de "
                     "profundidad de reNut). false: todos los pixeles")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_smaa_copia_en_bordes, true, "FH1",
+                    "SMAA: la pasada de bordes copia el color (SMAA_COPIA 1) y la de mezcla lee la copia. false = sin "
+                    "copia: la pasada de mezcla lee el color original y aplica la rampa directamente (1:1 directo)")
+    .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DECLARE(bool, fh1_dk_compresion_color);
 REXCVAR_DECLARE(bool, fh1_dk_compresion_profundidad);
 
@@ -41,7 +45,7 @@ constexpr const char* kSmaaPrelude = R"(#version 460
 layout(binding = 0) uniform sampler2D tex0;  // pass 1: colour; 2: edges; 3: colour
 layout(binding = 1) uniform sampler2D tex1;  // pass 2: the area texture; 3: the weights
 layout(binding = 2) uniform sampler2D tex2;  // pass 2: the search texture
-layout(binding = 3) uniform sampler2D tex3;  // optional 256x1 RGBA16F gamma ramp LUT (avoids Maxwell UBO LDC serialization)
+layout(binding = 3) uniform sampler2D tex3;  // optional 256x1 RGBA8 gamma ramp LUT (avoids Maxwell UBO LDC serialization)
 layout(std140, binding = 0) uniform Smaa {
   vec4 metrics;        // 1 / width_in, 1 / height_in, width_in, height_in
   vec4 salida_params;  // 1 / width_out, 1 / height_out, nitidez, 0.0
@@ -113,13 +117,13 @@ void main() {
 #endif
 #endif
   float L = dot(color.rgb, pesos);
+  vec4 delta;
+#if SMAA_MASCARA && SMAA_COPIA
   // Port 519 (sasrt_gpu_smaa_quad_edges): in-quad neighbour steps via dFdxFine/dFdyFine(L) before any branch
   // (bit-identical to fetching both neighbours on each axis; dFdyFine is usable since the uam fork stopped
   // multiplying it by the all-zero FB_WPOS_Y_TRANSFORM constant: it yields L(y+1)-L(y) per quad column).
   float paso_x = dFdxFine(L);
   bool impar_x = (p.x & 1) != 0;
-  vec4 delta;
-#if SMAA_MASCARA && SMAA_COPIA
   float paso_y = dFdyFine(L);
   bool impar_y = (p.y & 1) != 0;
   float Lx = dot(texelFetch(tex0, ivec2(impar_x ? min(p.x + 1, lim.x) : max(p.x - 1, 0), p.y), 0).rgb, pesos);
@@ -202,9 +206,16 @@ void main() {
 }
 )";
 
-// Pass 3 (dynamic resolution fused upscale -> salida): blends SMAA edges directly from the DR source into output
-// resolution in one bilinear generation, applies the same 5-tap clamped sharpen on non-edge pixels when SMAA_NITIDEZ
-// is enabled, and fuses the gamma ramp inline (SMAA_RAMPA) to eliminate both pass 1's colour copy and PintarSalida.
+// Pass 3 (dynamic resolution fused upscale -> salida, and 1:1 no-copy mode when fh1_smaa_copia_en_bordes = false):
+// blends SMAA edges directly from the source into output resolution in one bilinear generation, applies the same
+// 5-tap clamped sharpen on non-edge pixels when SMAA_NITIDEZ is enabled, and fuses the gamma ramp inline (SMAA_RAMPA)
+// once per output pixel instead of once in pass 1 and again in pass 3.
+// Byte-exactness at 1:1 (salida_params.xy == SMAA_RT_METRICS.xy, SMAA_NITIDEZ == 0):
+//   - Pass 1 (SMAA_COPIA 0) emits identical RG8 edges and sets Z16=1.0 on edge pixels (0.0 elsewhere); pass 2's
+//     depth test (0.75 < Z16) therefore shades the exact same edge pixels and leaves non-edge weights cleared to 0.
+//   - Pass 3 computes the identical `a` vector as SMAANeighborhoodBlendingPS (offsets (1,0) and (0,1) for a.x/a.y,
+//     center (0,0) for a.wz), takes the exact same dot(a, 1) < 1e-5 early-out to sample the exact pixel center of
+//     tex0, and applies the identical RGBA8_Unorm LUT ramp once (round((k/255)*255) == k for every 8-bit output k).
 constexpr const char* kSmaaMezclaDr = R"(
 #if SMAA_RAMPA
 vec4 SmaaAplicarRampa(vec4 col) {
@@ -395,11 +406,21 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
     ancho_salida = ancho;
     alto_salida = alto;
   }
+  // Inline gamma ramp only when the 256x1 LUT actually exists: the shader variant and the bound ramp texture must agree.
+  con_rampa = con_rampa && rampa_tabla_.viva;
   const bool fusion_dr = destino_directo != nullptr && (ancho != ancho_salida || alto != alto_salida);
   const bool con_nitidez = fusion_dr && nitidez > 0.0f;
   const uint32_t dr_idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u);
+  bool sin_copia_recta = false;
   if (fusion_dr) {
     if (!CrearShadersSmaaDr(con_rampa, con_nitidez)) {
+      destino_directo = nullptr;
+    }
+  } else if (destino_directo && !REXCVAR_GET(fh1_smaa_copia_en_bordes)) {
+    // 1:1 direct-to-output without the colour copy: the DR-fused edge and blend shaders avoid the extra RGBA8
+    // target write and read; if they fail to compile, the legacy copy path below takes over.
+    sin_copia_recta = CrearShadersSmaaDr(con_rampa, false);
+    if (!sin_copia_recta && con_rampa && !CrearShadersSmaaRampa()) {
       destino_directo = nullptr;
     }
   } else if (destino_directo && con_rampa && !CrearShadersSmaaRampa()) {
@@ -464,7 +485,7 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
   const uint32_t v_bordes = VistaDe(smaa_bordes_, 0x688, 0x688);
   const uint32_t v_pesos = VistaDe(smaa_pesos_, 0x688, 0x688);
   const bool fusion_rampa = destino_directo != nullptr && con_rampa && rampa_tabla_.viva;
-  // Gamma ramp via the already-uploaded 256x1 RGBA16F texture (avoids 32-way divergent Maxwell constant-bank
+  // Gamma ramp via the already-uploaded 256x1 RGBA8 texture (avoids 32-way divergent Maxwell constant-bank
   // LDC serialization across warp lanes, which regressed SMAA when placed in a UBO).
   const uint32_t v_rampa = fusion_rampa ? VistaDe(rampa_tabla_, 0x688, 0x688) : 0u;
 
@@ -564,6 +585,15 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
           mascara ? 2 : 0, 0.75f);
     pasar(salida_final, nullptr, 2, &fs_smaa_dr_mezcla_[dr_idx], fusion_rampa, ancho_salida, alto_salida, v_origen,
           v_pesos, v_pesos, 0, 0.0f);
+  } else if (sin_copia_recta) {
+    // 1:1 direct-to-output without the colour copy: pass 0 writes only RG8 edges + Z16 mask, pass 1 computes masked
+    // weights, and pass 2 reads the original colour, blends (or sharpens/copies) and applies the ramp in one write.
+    pasar(smaa_bordes_.imagen, nullptr, 0, &fs_smaa_dr_bordes_, false, ancho, alto, v_origen, v_origen, v_origen,
+          mascara ? 1 : 0, 0.0f);
+    pasar(smaa_pesos_.imagen, nullptr, 1, &fs_smaa_[1], false, ancho, alto, v_bordes, v_area, v_busqueda,
+          mascara ? 2 : 0, 0.75f);
+    pasar(salida_final, nullptr, 2, &fs_smaa_dr_mezcla_[fusion_rampa ? 1u : 0u], fusion_rampa, ancho_salida,
+          alto_salida, v_origen, v_pesos, v_pesos, 0, 0.0f);
   } else {
     const DkShader* fs0 = fusion_rampa ? &fs_smaa_rampa_[0] : &fs_smaa_[0];
     const DkShader* fs2 = fusion_rampa ? &fs_smaa_rampa_[2] : &fs_smaa_[2];

@@ -84,7 +84,8 @@ GCC 16.1 after these changes (commit "The merged SDK builds for the Switch"), an
 - **`REX_PLATFORM_LINUX` is also 1 on the Switch** (platform.h, to reuse the POSIX layer). ShiftGlue's newer Linux code
   never had to exclude it: `xmemory.cpp`'s four mmap blocks now do (so sa2-nx's Horizon mapping applies), and
   `mmio_handler.cpp` has no `dladdr` there. More such blocks may compile and misbehave at run time: suspect them first.
-- `SwitchAudioDriver` implements ShiftGlue's `SubmitHostFrame`; `host_music_switch.cpp` stubs the host music player.
+- `SwitchAudioSystem` implements ShiftGlue's `SubmitHostFrame`; `host_music_switch.cpp` is the Switch host music player
+  (WAV/MP3 on its own decode thread, mixed into the audout stereo buffer by `SwitchAudioSystem`).
 - FH1-nx's toolchain file (sa2-nx's) turns the FidelityFX loader off.
 
 ## The title links (2026-10-25, commit "FH1's title links on the Switch")

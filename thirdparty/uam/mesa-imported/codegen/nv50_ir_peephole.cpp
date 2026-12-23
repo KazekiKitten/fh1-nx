@@ -24,6 +24,7 @@
 #include <map>
 #include <unordered_map>
 #include <algorithm>  // port 163
+#include <functional>
 #include <string>
 #include <vector>
 #include "codegen/nv50_ir_target.h"
@@ -2546,10 +2547,20 @@ LateAlgebraicOpt::visit(Instruction *i)
 // latency 6 (nv50_ir_target_gm107.cpp getLatency), 4194304 a phi uniform where its block is reached only through
 // uniform branches (UniformJoins below, with 256), 8388608 the register rescue from 40 registers with DomCSE's costly-only
 // form (DekoCompiler::TryRescue, with 2048).
+// pgr3-nx (2026-12-15, uam patch 16; each on unless its flag is set): 1073741824 GlobalOffsetFold also through the address
+// mask and sums of the bound vertex fetch (stripConstant), 2147483648 ConversionFold.
+// pgr3-nx (2026-12-15, uam patch 18; on unless its flag is set): 16777216 PostRASchedule.
 static unsigned banjoFlags = 1471;
 } // namespace nv50_ir
 extern "C" void nv50_ir_set_banjo_flags(unsigned flags) { nv50_ir::banjoFlags = flags; }
 extern "C" unsigned nv50_ir_get_banjo_flags() { return nv50_ir::banjoFlags; }
+// Port 794 (renut-ultimate, 2026-12-15): a second word of switches, every bit of the first being taken. 1: dFdy as Mesa had it,
+// times STATE_FB_WPOS_Y_TRANSFORM (uam patch 17 undone; st_glsl_to_tgsi.cpp). 2 (renut-ultimate, 2026-12-18, uam patch 19 undone):
+// TEXS and TLDS keep their f32 results under dk_h2op's packs (nv50_ir_lowering_gm107.cpp). 0 by default; another value has a DKSH cache of its own
+// (banjo_renut_deko3d.cpp LoadCache).
+static unsigned g_banjo_flags2 = 0;
+extern "C" void nv50_ir_set_banjo_flags2(unsigned flags) { g_banjo_flags2 = flags; }
+extern "C" unsigned nv50_ir_get_banjo_flags2() { return g_banjo_flags2; }
 namespace nv50_ir {
 
 // =============================================================================
@@ -2566,9 +2577,78 @@ class GlobalOffsetFold : public Pass
 private:
    virtual bool visit(BasicBlock *);
    bool fold(Instruction *);
+   Value *stripConstant(Value *, uint32_t &k, int depth);
 
    BuildUtil bld;
 };
+
+// pgr3-nx (2026-12-15, uam patch 16): the value without the constants added into it (32-bit integers, wrapping: value
+// == result + k), or NULL when there is none. The bound vertex fetch's address is base + (index * stride + offset) * 4 +
+// the window's start, so an element's words differ only in a constant inside the sum. New instructions go before the
+// load (bld's position); a sum with a shift in it is always a SHLADD, so that the words' sums are the same instruction.
+Value *
+GlobalOffsetFold::stripConstant(Value *v, uint32_t &k, int depth)
+{
+   Instruction *d = v->reg.file == FILE_GPR ? v->getUniqueInsn() : NULL;
+   if (!d || depth > 4 || d->getPredicate() || d->saturate || d->defCount() != 1 || d->flagsDef >= 0 ||
+       d->flagsSrc >= 0 || isFloatType(d->dType) || typeSizeof(d->dType) != 4 || v->reg.size != 4)
+      return NULL;
+   for (int c = 0; d->srcExists(c); ++c)
+      if (d->src(c).mod || d->src(c).isIndirect(0))
+         return NULL;
+   ImmediateValue imm, sh;
+   uint32_t inner = 0;
+   if (d->op == OP_ADD) {
+      for (int c = 0; c < 2; ++c) {
+         if (d->src(c).getImmediate(imm) && d->src(c ^ 1).getFile() == FILE_GPR) {
+            Value *rest = stripConstant(d->getSrc(c ^ 1), inner, depth + 1);
+            k += imm.reg.data.u32 + inner;
+            return rest ? rest : d->getSrc(c ^ 1);
+         }
+      }
+      Value *a = stripConstant(d->getSrc(0), inner, depth + 1);
+      Value *b = stripConstant(d->getSrc(1), inner, depth + 1);
+      if (!a && !b)
+         return NULL;
+      k += inner;
+      a = a ? a : d->getSrc(0);
+      b = b ? b : d->getSrc(1);
+      for (int c = 0; c < 2; ++c) {
+         Value *x = c ? b : a, *y = c ? a : b;
+         Instruction *shl = x->reg.file == FILE_GPR ? x->getUniqueInsn() : NULL;
+         if (shl && shl->op == OP_SHL && shl->src(1).getImmediate(sh) && sh.reg.data.u32 < 32 && !shl->src(0).mod &&
+             shl->src(0).getFile() == FILE_GPR && !shl->getPredicate() &&
+             prog->getTarget()->isOpSupported(OP_SHLADD, TYPE_U32))
+            return bld.mkOp3v(OP_SHLADD, TYPE_U32, bld.getSSA(), shl->getSrc(0), bld.mkImm(sh.reg.data.u32), y);
+      }
+      if (a->reg.file != FILE_GPR)
+         std::swap(a, b);
+      return bld.mkOp2v(OP_ADD, TYPE_U32, bld.getSSA(), a, b);
+   }
+   if (d->op == OP_SHLADD && d->src(1).getImmediate(sh) && sh.reg.data.u32 < 32 && d->src(0).getFile() == FILE_GPR) {
+      const uint32_t s = sh.reg.data.u32;
+      if (d->src(2).getImmediate(imm)) {
+         Value *a = stripConstant(d->getSrc(0), inner, depth + 1);
+         k += imm.reg.data.u32 + (inner << s);
+         return bld.mkOp2v(OP_SHL, TYPE_U32, bld.getSSA(), a ? a : d->getSrc(0), bld.mkImm(s));
+      }
+      uint32_t added = 0;
+      Value *a = stripConstant(d->getSrc(0), inner, depth + 1);
+      Value *c = stripConstant(d->getSrc(2), added, depth + 1);
+      if (!a && !c)
+         return NULL;
+      k += (inner << s) + added;
+      return bld.mkOp3v(OP_SHLADD, TYPE_U32, bld.getSSA(), a ? a : d->getSrc(0), bld.mkImm(s), c ? c : d->getSrc(2));
+   }
+   if (d->op == OP_SHL && d->src(1).getImmediate(sh) && sh.reg.data.u32 < 32 && d->src(0).getFile() == FILE_GPR) {
+      Value *a = stripConstant(d->getSrc(0), inner, depth + 1);
+      if (!a)
+         return NULL;
+      k += inner << sh.reg.data.u32;
+      return bld.mkOp2v(OP_SHL, TYPE_U32, bld.getSSA(), a, bld.mkImm(sh.reg.data.u32));
+   }
+   return NULL;
+}
 
 bool
 GlobalOffsetFold::fold(Instruction *i)
@@ -2593,7 +2673,22 @@ GlobalOffsetFold::fold(Instruction *i)
    ImmediateValue imm;
    Value *rest = NULL;
    int64_t k = 0;
-   if (qi->op == OP_ADD && !isFloatType(qi->dType) && !qi->src(0).mod && !qi->src(1).mod &&
+   const bool deep = (banjoFlags & 1073741824u) == 0;  // pgr3-nx (uam patch 16)
+   const int ms = deep && qi->op == OP_AND && !qi->src(0).mod && !qi->src(1).mod ?
+      (qi->src(1).getImmediate(imm) ? 1 : qi->src(0).getImmediate(imm) ? 0 : -1) : -1;
+   if (ms >= 0) {
+      // (r + k) & ~(2^n - 1) is (r & ~(2^n - 1)) + k when k is a multiple of 2^n.
+      const uint32_t mask = imm.reg.data.u32, low = ~mask;
+      uint32_t c = 0;
+      if (!mask || (low & (low + 1)) || qi->src(ms ^ 1).getFile() != FILE_GPR)
+         return false;
+      bld.setPosition(i, false);
+      Value *r = stripConstant(qi->getSrc(ms ^ 1), c, 0);
+      if (!r || (c & low))
+         return false;
+      k = int32_t(c);
+      rest = bld.mkOp2v(OP_AND, TYPE_U32, bld.getSSA(), r, bld.mkImm(mask));
+   } else if (qi->op == OP_ADD && !isFloatType(qi->dType) && !qi->src(0).mod && !qi->src(1).mod &&
        qi->src(1).getImmediate(imm) && qi->src(0).getFile() == FILE_GPR) {
       rest = qi->getSrc(0);
       k = imm.reg.data.s32;
@@ -2645,6 +2740,192 @@ GlobalOffsetFold::visit(BasicBlock *bb)
          continue;
       for (int n = 0; n < 4 && fold(i); ++n)
          ;
+   }
+   return true;
+}
+
+// =============================================================================
+
+// pgr3-nx (2026-12-15, uam patch 16): what the recompiled vertex fetch leaves around its conversions, the same bits with
+// fewer instructions: the half a conversion reads chosen by the conversion (CVT F16 / S16 / U16 .H1) and not masked or
+// shifted out before it; a field's sign extended by the extract (SHL then SHR of an EXTBF or AND as one signed EXTBF); a
+// mask of bits a shift left zero already; trunc then floor-to-integer as one conversion towards zero.
+class ConversionFold : public Pass
+{
+public:
+   bool masks = false;  // only maskSelect (after SelectArms, which looks for selects)
+
+private:
+   virtual bool visit(BasicBlock *);
+   bool convert(Instruction *);
+   bool signedField(Instruction *);
+   bool shiftedMask(Instruction *);
+   bool maskSelect(Instruction *);
+
+   static Instruction *plain(Value *v)
+   {
+      Instruction *d = v && v->reg.file == FILE_GPR ? v->getUniqueInsn() : NULL;
+      if (!d || d->getPredicate() || d->saturate || d->defCount() != 1 || d->flagsDef >= 0 || d->flagsSrc >= 0)
+         return NULL;
+      for (int c = 0; d->srcExists(c); ++c)
+         if (d->src(c).mod || d->src(c).isIndirect(0))
+            return NULL;
+      return d;
+   }
+};
+
+bool
+ConversionFold::convert(Instruction *i)
+{
+   Instruction *d = plain(i->getSrc(0));
+   ImmediateValue imm;
+   if (!d)
+      return false;
+   if (typeSizeof(i->sType) == 2 && i->dType == TYPE_F32 && i->subOp == 0) {
+      // Only bits 0-15 of the source are read.
+      const int half = i->sType == TYPE_F16 ? 1 : 2;  // F2F's and I2F's selector of bits 16-31
+      if (d->op == OP_AND) {
+         const int s = d->src(1).getImmediate(imm) ? 1 : d->src(0).getImmediate(imm) ? 0 : -1;
+         if (s < 0 || (imm.reg.data.u32 & 0xffff) != 0xffff || d->src(s ^ 1).getFile() != FILE_GPR)
+            return false;
+         i->setSrc(0, d->getSrc(s ^ 1));
+         return true;
+      }
+      if (d->op == OP_SHR && d->src(1).getImmediate(imm) && imm.reg.data.u32 == 16 && typeSizeof(d->dType) == 4 &&
+          d->src(0).getFile() == FILE_GPR) {
+         i->setSrc(0, d->getSrc(0));
+         i->subOp = half;
+         return true;
+      }
+      if (d->op == OP_EXTBF && d->subOp == 0 && d->src(1).getImmediate(imm) && d->src(0).getFile() == FILE_GPR &&
+          (imm.reg.data.u32 == 0x1010 || imm.reg.data.u32 == 0x1000)) {
+         i->setSrc(0, d->getSrc(0));
+         i->subOp = imm.reg.data.u32 == 0x1010 ? half : 0;
+         return true;
+      }
+      return false;
+   }
+   if (i->dType == TYPE_S32 && i->sType == TYPE_F32 && i->subOp == 0 && d->op == OP_TRUNC && d->dType == TYPE_F32 &&
+       d->sType == TYPE_F32 && d->src(0).getFile() == FILE_GPR && (i->ftz || !d->ftz)) {
+      // (A denormal truncates to zero with or without ftz.)
+      i->setSrc(0, d->getSrc(0));
+      i->rnd = ROUND_Z;
+      return true;
+   }
+   return false;
+}
+
+bool
+ConversionFold::signedField(Instruction *i)
+{
+   ImmediateValue down, up, field;
+   if (i->dType != TYPE_S32 || i->subOp || !i->src(1).getImmediate(down) || i->src(0).getFile() != FILE_GPR)
+      return false;
+   Instruction *shl = plain(i->getSrc(0));
+   if (!shl || shl->op != OP_SHL || shl->subOp || !shl->src(1).getImmediate(up) || up.reg.data.u32 != down.reg.data.u32 ||
+       !up.reg.data.u32 || up.reg.data.u32 >= 32 || shl->src(0).getFile() != FILE_GPR)
+      return false;
+   const uint32_t width = 32 - up.reg.data.u32;
+   Value *x = shl->getSrc(0);
+   uint32_t at = 0;
+   if (Instruction *d = plain(x)) {
+      // The bits of x the shifts keep (0 to width - 1), taken from where d took them.
+      if (d->op == OP_EXTBF && d->subOp == 0 && d->src(1).getImmediate(field) && d->src(0).getFile() == FILE_GPR &&
+          ((field.reg.data.u32 >> 8) & 0xff) >= width && (field.reg.data.u32 & 0xff) + width <= 32) {
+         at = field.reg.data.u32 & 0xff;
+         x = d->getSrc(0);
+      } else if (d->op == OP_AND) {
+         const int s = d->src(1).getImmediate(field) ? 1 : d->src(0).getImmediate(field) ? 0 : -1;
+         const uint32_t keep = (1u << width) - 1;
+         if (s >= 0 && (field.reg.data.u32 & keep) == keep && d->src(s ^ 1).getFile() == FILE_GPR)
+            x = d->getSrc(s ^ 1);
+      } else if (d->op == OP_SHR && d->dType == TYPE_U32 && d->src(1).getImmediate(field) &&
+                 field.reg.data.u32 + width <= 32 && d->src(0).getFile() == FILE_GPR) {
+         at = field.reg.data.u32;
+         x = d->getSrc(0);
+      }
+   }
+   i->op = OP_EXTBF;
+   i->setSrc(0, x);
+   i->setSrc(1, new_ImmediateValue(prog, (width << 8) | at));
+   i->sType = TYPE_S32;
+   return true;
+}
+
+bool
+ConversionFold::shiftedMask(Instruction *i)
+{
+   ImmediateValue imm, sh;
+   if (typeSizeof(i->dType) != 4 || isFloatType(i->dType) || i->src(0).mod || i->src(1).mod)
+      return false;
+   const int s = i->src(1).getImmediate(imm) ? 1 : i->src(0).getImmediate(imm) ? 0 : -1;
+   if (s < 0 || i->src(s ^ 1).getFile() != FILE_GPR)
+      return false;
+   Instruction *d = plain(i->getSrc(s ^ 1));
+   if (!d || d->op != OP_SHL || !d->src(1).getImmediate(sh) || sh.reg.data.u32 >= 32 ||
+       (imm.reg.data.u32 >> sh.reg.data.u32) << sh.reg.data.u32 != ~0u << sh.reg.data.u32)
+      return false;
+   i->def(0).replace(i->getSrc(s ^ 1), false);
+   return true;
+}
+
+// SLCT(x, 0, mask) and SLCT(0, x, mask), mask a compare's 0 or ~0 (through any NOT): AND(x, mask) or AND(x, ~mask), the same
+// bits by the logic unit (one clock, not two) and without the NOT.
+bool
+ConversionFold::maskSelect(Instruction *i)
+{
+   if (typeSizeof(i->dType) != 4 || isFloatType(i->sType) || i->src(0).mod || i->src(1).mod || i->src(2).mod ||
+       i->src(2).getFile() != FILE_GPR)
+      return false;
+   const CondCode cc = i->asCmp()->setCond;
+   if (cc != CC_NE && cc != CC_EQ)
+      return false;
+   ImmediateValue zero;
+   const int z = i->src(0).getImmediate(zero) && zero.reg.data.u32 == 0 ? 0 :
+                 i->src(1).getImmediate(zero) && zero.reg.data.u32 == 0 ? 1 : -1;
+   if (z < 0 || i->src(z ^ 1).getFile() != FILE_GPR)
+      return false;
+   bool inverted = (z == 0) != (cc == CC_EQ);  // x where the mask is 0
+   Value *mask = i->getSrc(2);
+   Instruction *d = plain(mask);
+   while (d && d->op == OP_NOT && d->src(0).getFile() == FILE_GPR) {
+      inverted = !inverted;
+      mask = d->getSrc(0);
+      d = plain(mask);
+   }
+   // (a compare's sources may have modifiers: only its result matters here)
+   Instruction *set = mask->getUniqueInsn();
+   if (!set || (set->op != OP_SET && set->op != OP_SET_AND && set->op != OP_SET_OR && set->op != OP_SET_XOR) ||
+       set->getPredicate() || set->defCount() != 1 || (set->dType != TYPE_U32 && set->dType != TYPE_S32))
+      return false;
+   Value *x = i->getSrc(z ^ 1);
+   i->op = OP_AND;
+   i->dType = i->sType = TYPE_U32;
+   i->setSrc(2, NULL);
+   i->setSrc(0, x);
+   i->setSrc(1, mask);
+   i->src(1).mod = inverted ? Modifier(NV50_IR_MOD_NOT) : Modifier(0);
+   return true;
+}
+
+bool
+ConversionFold::visit(BasicBlock *bb)
+{
+   for (Instruction *i = bb->getEntry(), *next; i; i = next) {
+      next = i->next;
+      if (i->getPredicate() || i->defCount() != 1 || i->flagsDef >= 0 || i->flagsSrc >= 0 || i->fixed)
+         continue;
+      if (masks) {
+         if (i->op == OP_SLCT)
+            maskSelect(i);
+      } else if (i->op == OP_CVT && !i->src(0).mod && i->src(0).getFile() == FILE_GPR) {
+         for (int n = 0; n < 4 && convert(i); ++n)
+            ;
+      } else if (i->op == OP_SHR && !i->src(0).mod && !i->src(1).mod) {
+         signedField(i);
+      } else if (i->op == OP_AND) {
+         shiftedMask(i);
+      }
    }
    return true;
 }
@@ -5434,6 +5715,249 @@ PostRADualIssue::visit(BasicBlock *bb)
 
 // =============================================================================
 
+// pgr3-nx (2026-12-15, uam patch 18): Maxwell's instructions in an order that keeps its units fed. What each takes the
+// GPU, measured on the Switch (docs/pgr3-gpu-notes.md): a multiply, add, move or logic operation one clock; min, max,
+// compares, selects, shifts and bit fields two, all on one unit; reciprocals, roots and every conversion four on another;
+// interpolations and indexed constant loads four on a third. One of the slow ones costs no more than a fast one when the
+// instructions around it are for other units, and its whole time when its neighbours need the same one; nouveau's code
+// comes in runs (all interpolations first, then clamps in pairs). So: list scheduling of each stretch of a block without
+// a fixed, flow, discard or joining instruction, by the longest way to the stretch's end, each unit busy for its clocks.
+// Only the order changes: every read after a write, write after a read and write after a write of a register keeps its
+// order (registers are already allocated), as do memory accesses when one of them writes, and exports.
+class PostRASchedule : public Pass
+{
+private:
+   virtual bool visit(BasicBlock *);
+   void region(BasicBlock *, std::vector<Instruction *> &);
+
+   enum Unit { ALU, SHIFT, SFU, INTERP, TEX, MEM, UNITS };
+   struct Node {
+      Instruction *i;
+      Unit unit;
+      int preds = 0, ready = 0, height = 0;
+      bool done = false;
+      std::vector<std::pair<int, int>> succs;  // node, clocks until it may start
+   };
+   static Unit unitOf(const Instruction *);
+
+public:
+   // clocks until a result can be read, and clocks a unit is taken, as one thread group of several sharing the units
+   // sees them
+   // (the Switch's best of 25 settings over PGR3's 24 heaviest pixel shaders, by their time in a frame: the latencies
+   // alone; keeping a unit's clocks free as well gained nothing more)
+   int latency[UNITS] = { 4, 4, 10, 10, 100, 80 };
+   int busy[UNITS] = { 1, 1, 1, 1, 1, 1 };
+   int mode = 0;  // bit 0: a busy unit decides only between instructions that could start at the same time; 1: the texture
+                  // fetches keep their order (neighbouring taps together: the texture cache)
+};
+
+PostRASchedule::Unit
+PostRASchedule::unitOf(const Instruction *i)
+{
+   switch (i->op) {
+   case OP_MIN: case OP_MAX: case OP_SET: case OP_SET_AND: case OP_SET_OR: case OP_SET_XOR: case OP_SLCT: case OP_SELP:
+   case OP_SHL: case OP_SHR: case OP_SHLADD: case OP_EXTBF: case OP_INSBF: case OP_PERMT: case OP_POPCNT:
+   case OP_BFIND:
+      return SHIFT;
+   case OP_RCP: case OP_RSQ: case OP_SQRT: case OP_LG2: case OP_EX2: case OP_SIN: case OP_COS: case OP_PRESIN:
+   case OP_PREEX2: case OP_CVT: case OP_CEIL: case OP_FLOOR: case OP_TRUNC: case OP_SAT: case OP_ABS: case OP_NEG:
+      return SFU;
+   case OP_LINTERP: case OP_PINTERP: case OP_VFETCH: case OP_PFETCH: case OP_AFETCH: case OP_EXPORT: case OP_RDSV:
+   case OP_PIXLD:
+      return INTERP;
+   case OP_LOAD:
+      return i->src(0).getFile() == FILE_MEMORY_CONST ? INTERP : MEM;
+   case OP_STORE: case OP_ATOM: case OP_CCTL: case OP_SULDB: case OP_SULDP: case OP_SUSTB: case OP_SUSTP:
+   case OP_SUREDB: case OP_SUREDP:
+      return MEM;
+   default:
+      return isTextureOp(i->op) ? TEX : ALU;
+   }
+}
+
+void
+PostRASchedule::region(BasicBlock *bb, std::vector<Instruction *> &list)
+{
+   const int n = int(list.size());
+   if (n < 3)
+      return;
+   std::vector<Node> node(n);
+   // registers as (file, unit): the last writer, the readers since
+   struct Reg { int writer = -1; std::vector<int> readers; };
+   std::unordered_map<uint32_t, Reg> regs;
+   auto edge = [&](int from, int to, int clocks) {
+      if (from == to)
+         return;
+      for (auto &e : node[from].succs) {
+         if (e.first == to) {
+            e.second = MAX2(e.second, clocks);
+            return;
+         }
+      }
+      node[from].succs.push_back({ to, clocks });
+      ++node[to].preds;
+   };
+   const auto each = [](const Value *v, const std::function<void(uint32_t)> &f) {
+      if (!v)
+         return;
+      const DataFile file = v->reg.file;
+      if (file != FILE_GPR && file != FILE_PREDICATE && file != FILE_FLAGS)
+         return;
+      if (file == FILE_GPR && v->reg.data.id == 255)
+         return;
+      const int count = file == FILE_GPR ? MAX2(1, int(v->reg.size + 3) / 4) : 1;
+      for (int k = 0; k < count; ++k)
+         f(uint32_t(file) << 16 | uint32_t(v->reg.data.id + k));
+   };
+   int lastTex = -1;
+   int lastWrite = -1, lastExport = -1;  // memory: the last write, the last export
+   std::vector<int> reads;               // and the reads since that write
+   for (int k = 0; k < n; ++k) {
+      Instruction *i = list[k];
+      node[k].i = i;
+      node[k].unit = unitOf(i);
+      for (int s = 0; i->srcExists(s); ++s)
+         each(i->src(s).rep(), [&](uint32_t r) {
+            Reg &g = regs[r];
+            if (g.writer >= 0)
+               edge(g.writer, k, latency[node[g.writer].unit]);
+            g.readers.push_back(k);
+         });
+      for (int d = 0; i->defExists(d); ++d)
+         each(i->def(d).rep(), [&](uint32_t r) {
+            Reg &g = regs[r];
+            for (int q : g.readers)
+               edge(q, k, 1);
+            if (g.writer >= 0)
+               edge(g.writer, k, 1);
+            g.writer = k;
+            g.readers.clear();
+         });
+      if ((mode & 2) && node[k].unit == TEX) {
+         if (lastTex >= 0)
+            edge(lastTex, k, 1);
+         lastTex = k;
+      }
+      if (i->op == OP_EXPORT) {
+         if (lastExport >= 0)
+            edge(lastExport, k, 1);
+         lastExport = k;
+      } else if (node[k].unit == MEM) {
+         if (i->op == OP_LOAD) {
+            if (lastWrite >= 0)
+               edge(lastWrite, k, 1);
+            reads.push_back(k);
+         } else {
+            for (int q : reads)
+               edge(q, k, 1);
+            if (lastWrite >= 0)
+               edge(lastWrite, k, 1);
+            lastWrite = k;
+            reads.clear();
+         }
+      }
+   }
+   for (int k = n; k-- > 0;) {
+      int h = 0;
+      for (const auto &e : node[k].succs)
+         h = MAX2(h, e.second + node[e.first].height);
+      node[k].height = h;
+   }
+   std::vector<int> open;
+   for (int k = 0; k < n; ++k)
+      if (!node[k].preds)
+         open.push_back(k);
+   int free[UNITS] = {}, now = 0;
+   Instruction *at = list[0]->prev;  // the one before the stretch
+   const bool first = !at || at->op == OP_PHI;
+   Instruction *anchor = first ? NULL : at;
+   std::vector<int> order;
+   order.reserve(n);
+   while (!open.empty()) {
+      int best = -1, start = 0;
+      for (int q = 0; q < int(open.size()); ++q) {
+         const Node &c = node[open[q]];
+         const int t = (mode & 1) ? MAX2(now, c.ready) : MAX3(now, c.ready, free[c.unit]);
+         if (best >= 0) {
+            const Node &o = node[open[best]];
+            if (t > start)
+               continue;
+            if (t == start) {
+               const bool cb = (mode & 1) && free[c.unit] > t, ob = (mode & 1) && free[o.unit] > t;
+               if (cb != ob ? cb : (c.height < o.height || (c.height == o.height && open[q] > open[best])))
+                  continue;
+            }
+         }
+         best = q;
+         start = t;
+      }
+      const int k = open[best];
+      open[best] = open.back();
+      open.pop_back();
+      order.push_back(k);
+      node[k].done = true;
+      now = start + 1;
+      free[node[k].unit] = start + busy[node[k].unit];
+      for (const auto &e : node[k].succs) {
+         Node &t = node[e.first];
+         t.ready = MAX2(t.ready, start + e.second);
+         if (!--t.preds)
+            open.push_back(e.first);
+      }
+   }
+   if (int(order.size()) != n)
+      return;  // (never: the edges all go forward)
+   static const bool check = getenv("UAM_SCHED_CHECK") != NULL;  // the PC tool: each two that depend on one another, in order
+   if (check) {
+      std::vector<int> place(n);
+      for (int k = 0; k < n; ++k)
+         place[order[k]] = k;
+      int wrong = 0;
+      for (int a = 0; a < n; ++a) {
+         for (int c = a + 1; c < n; ++c) {
+            const bool mem = node[a].unit == MEM && node[c].unit == MEM && (list[a]->op != OP_LOAD || list[c]->op != OP_LOAD);
+            const bool out = list[a]->op == OP_EXPORT && list[c]->op == OP_EXPORT;
+            if (place[a] > place[c] && (mem || out || !list[a]->isCommutationLegal(list[c])))
+               ++wrong;
+         }
+      }
+      fprintf(stderr, "SCHED %d instructions, %d wrong\n", n, wrong);
+   }
+   for (int k : order) {
+      Instruction *i = node[k].i;
+      if (anchor ? anchor->next != i : bb->getEntry() != i) {
+         bb->remove(i);
+         if (anchor)
+            bb->insertAfter(anchor, i);
+         else
+            bb->insertBefore(bb->getEntry(), i);
+      }
+      anchor = i;
+   }
+}
+
+bool
+PostRASchedule::visit(BasicBlock *bb)
+{
+   std::vector<Instruction *> list;
+   for (Instruction *i = bb->getEntry(), *next; i; i = next) {
+      next = i->next;
+      const bool stay = i->fixed || i->join || i->asFlow() || i->op == OP_DISCARD || i->op == OP_QUADON ||
+                        i->op == OP_QUADPOP || i->op == OP_TEXBAR || i->op == OP_MEMBAR || i->op == OP_BAR ||
+                        i->op == OP_EMIT || i->op == OP_RESTART || i->op == OP_JOIN || i->op == OP_JOINAT ||
+                        i->op == OP_CALL || i->op == OP_NOP;
+      if (!stay)
+         list.push_back(i);
+      if (stay || !next) {
+         region(bb, list);
+         list.clear();
+      }
+   }
+   return true;
+}
+
+// =============================================================================
+
 #ifdef BANJO_LDG_CHECK
 // banjo-nx (2026-10-20, debug builds only): after each pass, any global load or store left without its address.
 class BanjoLdgCheck : public Pass
@@ -6393,6 +6917,10 @@ Program::optimizeSSA(int level)
       RUN_PASS(2, PermuteOpt, run);
       RUN_PASS(2, LocalCSE, run);  // the selector selects of one fetch's words, and their immediates
    }
+   if (getTarget()->getChipset() >= NVISA_GM107_CHIPSET && !(banjoFlags & 2147483648u)) {  // pgr3-nx (uam patch 16)
+      RUN_PASS(2, ConversionFold, run);
+      RUN_PASS(2, LocalCSE, run);
+   }
    if (level >= 2 && (banjoFlags & 262144)) {  // port 163 (fnxf_xiii, 2026-10-22): after the last LocalCSE
       Remat remat;
       remat.alu = (banjoFlags & 524288) != 0;
@@ -6409,6 +6937,12 @@ Program::optimizeSSA(int level)
       static const bool stats = getenv("UAM_SELARMS_STATS") != nullptr;  // the PC tool
       if (stats)
          fprintf(stderr, "SELARMS %u\n", arms.folded);
+   }
+   if (level >= 2 && getTarget()->getChipset() >= NVISA_GM107_CHIPSET && !(banjoFlags & 2147483648u)) {  // pgr3-nx (patch 16)
+      ConversionFold fold;
+      fold.masks = true;
+      if (!fold.run(this, false, true))
+         return false;
    }
    RUN_PASS(0, DeadCodeElim, buryAll);
    static const bool verify = getenv("UAM_VERIFY") != nullptr;  // port 163 (fnxf_xiii): the PC tool's checks
@@ -6435,6 +6969,26 @@ Program::optimizePostRA(int level)
    // have hidden some latency; a port with compile stalls tries it on the console.
    if (!(banjoFlags & 268435456u) || getTarget()->getChipset() < NVISA_GM107_CHIPSET)
       RUN_PASS(2, PostRADualIssue, run);
+   // pgr3-nx (2026-12-15, uam patch 18): unless banjo flag 16777216 is set. UAM_SCHED: the PC tool's test of it, 12 numbers
+   // (the latencies, the units' clocks) and the mode; 0: not at all.
+   const char *sp = getenv("UAM_SCHED");
+   if (!(banjoFlags & 16777216u) && getTarget()->getChipset() >= NVISA_GM107_CHIPSET && (!sp || strcmp(sp, "0"))) {
+      if (!sp)
+         sp = "";
+      PostRASchedule sched;
+      int v[13] = {}, got = 0;
+      for (const char *c = sp; got < 13 && *c; ++got) {
+         char *end;
+         v[got] = int(strtol(c, &end, 10));
+         c = *end ? end + 1 : end;
+      }
+      if (got == 13)
+         sched.mode = v[12];
+      for (int k = 0; got >= 12 && k < 12; ++k)
+         (k < 6 ? sched.latency[k] : sched.busy[k - 6]) = v[k];
+      if (level >= 2 && !sched.run(this, false, true))
+         return false;
+   }
 
    return true;
 }

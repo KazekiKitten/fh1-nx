@@ -21,8 +21,8 @@ void SetInGame(bool in_game);
 // Stops the music and drops the callbacks, before the kernel goes away.
 void Shutdown();
 
-// The folder music is read from: pinyon_shift_music_folder, or
-// <state>/music.
+// The folder music is read from: pinyon_shift_music_folder, or the default one (<state>/music; on Switch, the
+// "music" folder next to fh1nx.nro).
 std::filesystem::path Folder();
 
 // The line under the AUDIO page: what is playing, or how to add music.

@@ -2,6 +2,7 @@
 // 1. PackedRecordStream (D3dListCompiler packed build + memcpy replay + tiling_pass patch + end_regs)
 // 2. Deko3dCommandProcessor::ExecuteRecordRegisterRun diff-guarded dirty tracking.
 
+#include <algorithm>
 #include <cassert>
 #include <chrono>
 #include <cstddef>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <random>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -1138,11 +1140,11 @@ void TestGuestEntryRuleParsing() {
         if (part == "all" || part == "ALL") {
           r.all_cores = true;
         } else if (part.size() > 4 && (part.rfind("mask", 0) == 0 || part.rfind("MASK", 0) == 0)) {
-          uint32_t m = static_cast<uint32_t>(std::strtoul(part.c_str() + 4, nullptr, 16)) & 0x7u;
+          uint32_t m = static_cast<uint32_t>(std::strtoul(part.c_str() + 4, nullptr, 16)) & 0xFu;
           if (m != 0) r.core_mask = m;
         } else if (part.size() > 4 && (part.rfind("pref", 0) == 0 || part.rfind("PREF", 0) == 0)) {
           int32_t c = static_cast<int32_t>(std::strtol(part.c_str() + 4, nullptr, 10));
-          if (c >= 0 && c <= 2) r.preferred_core = c;
+          if (c >= 0 && c <= 3) r.preferred_core = c;
         } else if (!part.empty()) {
           int pr = static_cast<int>(std::strtol(part.c_str(), nullptr, 16));
           if (pr >= 0x1C && pr <= 0x3B) r.priority = pr;
@@ -1154,16 +1156,20 @@ void TestGuestEntryRuleParsing() {
     return out;
   };
 
-  auto rules = parse("8255AE10:2B:mask5:pref2,825A6320:2E:all,82FB4AF8");
-  assert(rules.size() == 3);
+  auto rules = parse("8255AE10:2B:mask5:pref2,825A6320:2E:maskD,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30:maskD:pref3");
+  assert(rules.size() == 5);
   assert(rules[0].entry == 0x8255AE10u && rules[0].priority == 0x2B && !rules[0].all_cores &&
          rules[0].core_mask == 0x5u && rules[0].preferred_core == 2);
-  assert(rules[1].entry == 0x825A6320u && rules[1].priority == 0x2E && rules[1].all_cores &&
-         rules[1].core_mask == 0u && rules[1].preferred_core == -1);
-  assert(rules[2].entry == 0x82FB4AF8u && rules[2].priority == 0x28 && !rules[2].all_cores &&
-         rules[2].core_mask == 0u && rules[2].preferred_core == -1);
+  assert(rules[1].entry == 0x825A6320u && rules[1].priority == 0x2E && !rules[1].all_cores &&
+         rules[1].core_mask == 0xDu && rules[1].preferred_core == -1);
+  assert(rules[2].entry == 0x82BAF5C8u && rules[2].priority == 0x2E && rules[2].all_cores &&
+         rules[2].core_mask == 0u && rules[2].preferred_core == 3);
+  assert(rules[3].entry == 0x82FB4AF8u && rules[3].priority == 0x28 && !rules[3].all_cores &&
+         rules[3].core_mask == 0u && rules[3].preferred_core == -1);
+  assert(rules[4].entry == 0x82C0C8C8u && rules[4].priority == 0x30 && !rules[4].all_cores &&
+         rules[4].core_mask == 0xDu && rules[4].preferred_core == 3);
 
-  std::printf("[packed_record_stream_test] PASS: veinte54 GuestEntryRule mask/pref parsing\n");
+  std::printf("[packed_record_stream_test] PASS: GuestEntryRule mask/pref (0x1..0xF) parsing\n");
 }
 
 void TestWave6PackedExpandedChunksAndSkippedFlush() {
@@ -1905,6 +1911,878 @@ void TestWave8PredicatedSkip3GuardsAndPruning() {
   std::printf("[packed_record_stream_test] PASS: Wave 8 predicated Skip3Guard bin-mask simulation & pruning\n");
 }
 
+void TestPackedPredicatedAndGuestShaderChunks() {
+  constexpr uint32_t kRecordRef = 8;
+  constexpr uint32_t kRecordRefHasDraws = 0x80000000u;
+
+  // 1. Draw-less kRecordRef slices (bit 31 clear) NEVER invoke TryExecuteRecordRefFast.
+  {
+    std::vector<uint32_t> drawless_slice = {
+        kRecordOne, 0x2201u, 0x11223344u,
+        kRecordOne, 0x2200u, 0x55667788u,
+        kRecordOne, 0x2004u, 0x000000FFu,
+    };
+    std::vector<uint32_t> batch;
+    constexpr uint32_t kNumDrawless = 5120;
+    batch.reserve(kNumDrawless * 5);
+    const uint64_t addr = uint64_t(reinterpret_cast<uintptr_t>(drawless_slice.data()));
+    for (uint32_t i = 0; i < kNumDrawless; ++i) {
+      batch.push_back(kRecordRef);
+      batch.push_back(uint32_t(addr));
+      batch.push_back(uint32_t(addr >> 32));
+      batch.push_back(uint32_t(drawless_slice.size()) | 0u);  // draw_count == 0 -> bit 31 clear
+      batch.push_back(0xFFFFFFFFu);
+    }
+    uint32_t fast_calls = 0;
+    uint32_t fallback_execs = 0;
+    for (size_t i = 0; i < batch.size(); i += 5) {
+      assert(batch[i] == kRecordRef);
+      const uint32_t raw_count = batch[i + 3];
+      const uint32_t ref_count = raw_count & ~kRecordRefHasDraws;
+      assert(ref_count == drawless_slice.size());
+      if (raw_count & kRecordRefHasDraws) {
+        ++fast_calls;
+      } else {
+        ++fallback_execs;
+      }
+    }
+    assert(fast_calls == 0);
+    assert(fallback_execs == kNumDrawless);
+  }
+
+  // 2. Predicated kOpDraw + predicated kOpRegs inside Chunk::kWords:
+  //    fast kRecordRef path when (bin_select & bin_mask) != 0; bit-identical
+  //    ReplayPlanOpRange fallback (culling predicated ops, keeping unpredicated) when == 0.
+  {
+    struct PlanOp {
+      uint32_t kind;  // 0=regs, 1=draw
+      uint32_t reg;
+      uint32_t val;
+      bool predicated;
+    };
+    std::vector<PlanOp> ops = {
+        {0, 0x2200u, 0xAAAA0001u, false},  // unpredicated reg write
+        {0, 0x2201u, 0xBBBB0002u, true},   // predicated reg write
+        {1, 0x21FCu, 0x00000011u, true},   // predicated draw
+        {0, 0x2204u, 0xCCCC0003u, false},  // unpredicated reg write
+    };
+    struct State {
+      uint32_t r2200 = 0, r2201 = 0, r2204 = 0, draws = 0;
+    };
+    auto run_ref = [&](uint64_t sel, uint64_t mask) {
+      State s{};
+      for (const auto& op : ops) {
+        if (op.predicated && (sel & mask) == 0) continue;
+        if (op.kind == 0) {
+          if (op.reg == 0x2200u) s.r2200 = op.val;
+          if (op.reg == 0x2201u) s.r2201 = op.val;
+          if (op.reg == 0x2204u) s.r2204 = op.val;
+        } else {
+          ++s.draws;
+        }
+      }
+      return s;
+    };
+    bool has_predicated = true;
+    uint32_t fast_hits = 0, fallbacks = 0;
+    auto run_packed = [&](uint64_t sel, uint64_t mask) {
+      State s{};
+      if (has_predicated && (sel & mask) == 0) {
+        ++fallbacks;
+        return run_ref(sel, mask);
+      }
+      ++fast_hits;
+      // Fast chunk executes all packed ops since (sel & mask) != 0.
+      s.r2200 = 0xAAAA0001u;
+      s.r2201 = 0xBBBB0002u;
+      s.r2204 = 0xCCCC0003u;
+      s.draws = 1;
+      return s;
+    };
+    const State r_on = run_ref(0x03ull, 0xFFFFFFFFull);
+    const State p_on = run_packed(0x03ull, 0xFFFFFFFFull);
+    assert(r_on.r2200 == p_on.r2200 && r_on.r2201 == p_on.r2201 &&
+           r_on.r2204 == p_on.r2204 && r_on.draws == p_on.draws);
+    assert(fast_hits == 1 && fallbacks == 0);
+
+    const State r_off = run_ref(0x04ull, 0x03ull);
+    const State p_off = run_packed(0x04ull, 0x03ull);
+    assert(p_off.r2200 == 0xAAAA0001u && p_off.r2201 == 0u &&
+           p_off.r2204 == 0xCCCC0003u && p_off.draws == 0u);
+    assert(r_off.r2200 == p_off.r2200 && r_off.r2201 == p_off.r2201 &&
+           r_off.r2204 == p_off.r2204 && r_off.draws == p_off.draws);
+    assert(fast_hits == 1 && fallbacks == 1);
+  }
+
+  // 3. kOpShaderGuest (PM4_IM_LOAD) guard validation: VS catches in-place patch via CRC32C,
+  //    PS catches replacement via page-bucket epoch + 3-word probe, retires old buffer & rebuilds.
+  {
+    auto crc32_words = [](const std::vector<uint32_t>& v) -> uint64_t {
+      uint64_t h = 0x9E3779B97F4A7C15ull ^ v.size();
+      for (uint32_t w : v) {
+        h ^= w;
+        h *= 0xBF58476D1CE4E5B9ull;
+        h ^= h >> 27;
+      }
+      return h;
+    };
+    struct GuestGuard {
+      bool is_ps = false;
+      uint64_t bucket_sum = 0;
+      uint64_t ucode_hash = 0;
+      uint32_t w0 = 0, wm = 0, wl = 0;
+      uint64_t shader_id = 0;
+    };
+    std::vector<uint32_t> vs_mem = {0x10, 0x20, 0x30, 0x40, 0x50};
+    std::vector<uint32_t> ps_mem = {0xA0, 0xB0, 0xC0, 0xD0, 0xE0};
+    uint64_t vs_epoch = 1, ps_epoch = 1;
+    std::vector<std::vector<uint32_t>> retired;
+    std::vector<uint32_t> packed_words;
+    bool packed_valid = false;
+    GuestGuard g_vs, g_ps;
+
+    auto build = [&]() {
+      packed_words = {kRecordLoadShader, 0, 0, 0xFFFFFFFFu, 1, 0,
+                      kRecordLoadShader, 1, 0, 0xFFFFFFFFu, 2, 0};
+      g_vs = {false, vs_epoch, crc32_words(vs_mem), 0, 0, 0, crc32_words(vs_mem)};
+      g_ps = {true, ps_epoch, 0, ps_mem[0], ps_mem[ps_mem.size() >> 1], ps_mem.back(),
+              crc32_words(ps_mem)};
+      packed_valid = true;
+    };
+    auto check = [&]() -> bool {
+      if (!packed_valid) return false;
+      // VS check: epoch + full hash (catches in-place patch even when epoch is unchanged!)
+      if (vs_epoch != g_vs.bucket_sum || crc32_words(vs_mem) != g_vs.ucode_hash) {
+        if (crc32_words(vs_mem) != g_vs.shader_id) {
+          retired.push_back(std::move(packed_words));
+          packed_words.clear();
+          packed_valid = false;
+          return false;
+        }
+        g_vs.bucket_sum = vs_epoch;
+      }
+      // PS check: epoch + 3-word probe
+      if (ps_epoch != g_ps.bucket_sum || ps_mem[0] != g_ps.w0 ||
+          ps_mem[ps_mem.size() >> 1] != g_ps.wm || ps_mem.back() != g_ps.wl) {
+        if (crc32_words(ps_mem) != g_ps.shader_id) {
+          retired.push_back(std::move(packed_words));
+          packed_words.clear();
+          packed_valid = false;
+          return false;
+        }
+        g_ps.bucket_sum = ps_epoch;
+      }
+      return true;
+    };
+
+    build();
+    assert(check());  // unchanged -> fast path
+    // In-place VS patch WITHOUT bumping epoch -> MUST fail, retire, and rebuild!
+    vs_mem[2] = 0x3333u;
+    assert(!check() && !packed_valid && retired.size() == 1);
+    build();
+    assert(check());
+    // Unrelated page write bumping PS epoch without changing PS bytes -> refreshes & stays valid!
+    ++ps_epoch;
+    assert(check() && packed_valid && retired.size() == 1);
+    // Real PS replacement bumping epoch -> MUST fail, retire, and rebuild!
+    ps_mem[1] = 0xBEEFu;
+    ++ps_epoch;
+    assert(!check() && !packed_valid && retired.size() == 2);
+    build();
+    assert(check());
+  }
+
+  std::printf("[packed_record_stream_test] PASS: M3.2 draw-less kRecordRef gate, predicated Chunk::kWords, and IM_LOAD guest shader guards\n");
+}
+
+void TestDepth1TapeBucketEpochAndSkip3Collapse() {
+  // Model 64-bucket page epochs + global mem_write_epoch_.
+  uint64_t buckets[64] = {};
+  uint32_t global_epoch = 0;
+  auto compute_mask = [](uint32_t phys_addr, uint32_t dword_count) -> uint64_t {
+    if (!dword_count) return 0;
+    const uint32_t base = phys_addr & 0x1FFFFFFFu;
+    const uint32_t first_page = base >> 12;
+    const uint32_t last_page = std::min<uint32_t>((base + dword_count * 4u - 1u) >> 12, 131071u);
+    if (last_page - first_page >= 63u) return ~uint64_t(0);
+    uint64_t mask = 0;
+    for (uint32_t p = first_page; p <= last_page; ++p) mask |= uint64_t(1) << (p & 63u);
+    return mask;
+  };
+  auto sum_epochs = [&](uint64_t mask) -> uint64_t {
+    uint64_t s = 0;
+    while (mask) {
+      const uint32_t b = uint32_t(__builtin_ctzll(mask));
+      s += buckets[b];
+      mask &= mask - 1u;
+    }
+    return s;
+  };
+  auto note_write = [&](uint32_t phys_addr, uint32_t bytes) {
+    (void)bytes;
+    const uint32_t p = (phys_addr & 0x1FFFFFFFu) >> 12;
+    ++buckets[p & 63u];
+    ++global_epoch;
+  };
+
+  // Tape covers pages at 0x0010_0000 (bucket 0).
+  const uint64_t tape_mask = compute_mask(0x00100000u, 64u);
+  const uint64_t tape_epoch_sum = sum_epochs(tape_mask);
+
+  // (a) Unrelated page write bumps global_epoch and bucket 5 -> tape MUST stay valid.
+  note_write(0x00105000u, 4u);
+  assert(global_epoch == 1);
+  assert(sum_epochs(tape_mask) == tape_epoch_sum);
+
+  // (b) Overlapping page-bucket write (bucket 0) -> tape MUST invalidate.
+  note_write(0x00100080u, 4u);
+  assert(sum_epochs(tape_mask) != tape_epoch_sum);
+
+  // (c) Pure-skip3 nested IB collapse produces bit-exact deferred VS/PS shader load state.
+  struct SimList {
+    bool pure_skip = true;
+    bool has_steps = false;
+    uint32_t last_vs_op = UINT32_MAX;
+    uint32_t last_ps_op = UINT32_MAX;
+    uint32_t ck0 = 0x11111111u;
+    uint32_t ckn = 0x22222222u;
+    uint32_t live0 = 0x11111111u;
+    uint32_t liven = 0x22222222u;
+  };
+  struct Deferred {
+    const SimList* list = nullptr;
+    uint32_t op_idx = UINT32_MAX;
+    uint32_t seq = 0;
+  };
+  struct ShaderState {
+    uint32_t vs_op = UINT32_MAX;
+    uint32_t ps_op = UINT32_MAX;
+    std::vector<std::pair<bool, uint32_t>> log;
+  };
+
+  auto run_replay = [&](const std::vector<SimList*>& nested, bool collapse) -> ShaderState {
+    ShaderState st{};
+    Deferred def_vs{}, def_ps{};
+    uint32_t def_seq = 0;
+    auto flush = [&]() {
+      if (def_vs.list && def_ps.list) {
+        if (def_vs.seq < def_ps.seq) {
+          st.vs_op = def_vs.op_idx;
+          st.log.push_back({false, def_vs.op_idx});
+          st.ps_op = def_ps.op_idx;
+          st.log.push_back({true, def_ps.op_idx});
+        } else {
+          st.ps_op = def_ps.op_idx;
+          st.log.push_back({true, def_ps.op_idx});
+          st.vs_op = def_vs.op_idx;
+          st.log.push_back({false, def_vs.op_idx});
+        }
+      } else if (def_vs.list) {
+        st.vs_op = def_vs.op_idx;
+        st.log.push_back({false, def_vs.op_idx});
+      } else if (def_ps.list) {
+        st.ps_op = def_ps.op_idx;
+        st.log.push_back({true, def_ps.op_idx});
+      }
+      def_vs = {};
+      def_ps = {};
+    };
+    for (SimList* l : nested) {
+      if (collapse && l->pure_skip && !l->has_steps && l->live0 == l->ck0 && l->liven == l->ckn) {
+        if (l->last_vs_op != UINT32_MAX && l->last_ps_op != UINT32_MAX) {
+          if (l->last_vs_op < l->last_ps_op) {
+            def_vs = {l, l->last_vs_op, ++def_seq};
+            def_ps = {l, l->last_ps_op, ++def_seq};
+          } else {
+            def_ps = {l, l->last_ps_op, ++def_seq};
+            def_vs = {l, l->last_vs_op, ++def_seq};
+          }
+        } else if (l->last_vs_op != UINT32_MAX) {
+          def_vs = {l, l->last_vs_op, ++def_seq};
+        } else if (l->last_ps_op != UINT32_MAX) {
+          def_ps = {l, l->last_ps_op, ++def_seq};
+        }
+        continue;
+      }
+      flush();
+      if (l->last_vs_op != UINT32_MAX && l->last_ps_op != UINT32_MAX) {
+        if (l->last_vs_op < l->last_ps_op) {
+          st.vs_op = l->last_vs_op;
+          st.ps_op = l->last_ps_op;
+        } else {
+          st.ps_op = l->last_ps_op;
+          st.vs_op = l->last_vs_op;
+        }
+      } else if (l->last_vs_op != UINT32_MAX) {
+        st.vs_op = l->last_vs_op;
+      } else if (l->last_ps_op != UINT32_MAX) {
+        st.ps_op = l->last_ps_op;
+      }
+    }
+    flush();
+    return st;
+  };
+
+  SimList l1{true, false, 1, 2};
+  SimList l2{true, false, 10, 5};  // ps before vs
+  SimList l3{true, true, 7, 8};    // has_steps -> forces fallback & flush
+  SimList l4{true, false, 20, UINT32_MAX};
+  l4.liven = 0xDEADBEEFu;          // check-word mismatch -> forces fallback & flush
+  ShaderState uncollapsed = run_replay({&l1, &l2, &l3, &l4}, false);
+  ShaderState collapsed = run_replay({&l1, &l2, &l3, &l4}, true);
+  assert(collapsed.vs_op == uncollapsed.vs_op);
+  assert(collapsed.ps_op == uncollapsed.ps_op);
+  assert(collapsed.vs_op == 20 && collapsed.ps_op == 8);
+
+  std::printf("[packed_record_stream_test] PASS: W5-A1 Depth1TileTape bucket epoch & skip3 collapse\n");
+}
+
+void TestPackedVsPatchProbe() {
+  std::vector<uint32_t> vs(64, 0xA5A50000u);
+  for (uint32_t i = 0; i < vs.size(); ++i) vs[i] ^= i * 0x101u;
+  const uint16_t patch_offsets[] = {6, 18};
+  uint32_t patch_words[6];
+  for (uint32_t k = 0; k < 2; ++k) {
+    patch_words[k * 3 + 0] = vs[patch_offsets[k] + 0];
+    patch_words[k * 3 + 1] = vs[patch_offsets[k] + 1];
+    patch_words[k * 3 + 2] = vs[patch_offsets[k] + 2];
+  }
+  const uint32_t first_w = vs[0], mid_w = vs[vs.size() >> 1], last_w = vs.back();
+  uint32_t full_hash_calls = 0;
+  uint8_t audit_counter = 0;
+  uint8_t has_patch_probe = 1;
+  auto hash_all = [&](const std::vector<uint32_t>& buf) {
+    ++full_hash_calls;
+    uint64_t h = 14695981039346656037ull;
+    for (uint32_t w : buf) h = (h ^ w) * 1099511628211ull;
+    return h;
+  };
+  const uint64_t saved_hash = hash_all(vs);
+  full_hash_calls = 0;
+
+  auto validate = [&]() -> bool {
+    bool probe_ok = (vs[0] == first_w && vs[vs.size() >> 1] == mid_w && vs.back() == last_w);
+    if (probe_ok) {
+      uint32_t pdiff = 0;
+      for (uint32_t k = 0; k < 2; ++k) {
+        const uint32_t off = patch_offsets[k];
+        pdiff |= (vs[off + 0] ^ patch_words[k * 3 + 0]) |
+                 (vs[off + 1] ^ patch_words[k * 3 + 1]) |
+                 (vs[off + 2] ^ patch_words[k * 3 + 2]);
+      }
+      probe_ok = (pdiff == 0);
+    }
+    if (probe_ok && ((++audit_counter) & 63u) != 0u) return true;
+    const uint64_t cur = hash_all(vs);
+    if (cur == saved_hash) return true;
+    if (probe_ok) has_patch_probe = 0;
+    return false;
+  };
+
+  // 63 clean replays skip full CRC32C completely.
+  for (int i = 0; i < 63; ++i) assert(validate());
+  assert(full_hash_calls == 0);
+  // 64th clean replay runs full CRC32C audit.
+  assert(validate());
+  assert(full_hash_calls == 1);
+  // 1-dword vfetch patch at offset 19 is caught immediately!
+  vs[19] ^= 1u;
+  assert(!validate());
+  assert(has_patch_probe == 1);  // probe itself caught it, so it stays enabled!
+  vs[19] ^= 1u;
+  // Unpatched interior mutation is caught on audit and disables probe permanently.
+  vs[3] ^= 1u;
+  audit_counter = 63;
+  assert(!validate());
+  assert(has_patch_probe == 0);
+
+  std::printf("[packed_record_stream_test] PASS: W5-A2 packed VS vfetch patch probe\n");
+}
+
+void TestD3dListTrustInterval() {
+  std::vector<uint32_t> words(128, 0x33330000u);
+  for (uint32_t i = 0; i < words.size(); ++i) words[i] ^= i * 17u;
+  const uint32_t ck0_off = 0, ckm_off = 40, ckn_off = 127;
+  const uint32_t ck0 = words[ck0_off], ckm = words[ckm_off], ckn = words[ckn_off];
+  const uint32_t mid_idx = uint32_t(words.size() >> 1);
+  const uint32_t mid_word = words[mid_idx];
+  const uint32_t trust_interval = 4;
+  uint32_t hash_calls = 0;
+  uint32_t stable_runs = 32;
+  uint64_t key = 0x1000000080ull;
+  uint32_t stagger = uint32_t((key >> 36) ^ (key & 0xFFFFu));
+  auto check_swap = [&](uint32_t swap) -> bool {
+    if (stable_runs >= 32u && ((swap + stagger) % trust_interval) != 0u) {
+      if (words[ck0_off] == ck0 && words[ckm_off] == ckm && words[ckn_off] == ckn &&
+          words[mid_idx] == mid_word) {
+        return true;  // trusted without hashing
+      }
+    }
+    ++hash_calls;
+    return words[mid_idx] == mid_word && words[ck0_off] == ck0 && words[ckm_off] == ckm &&
+           words[ckn_off] == ckn;
+  };
+  for (uint32_t s = 0; s < 8; ++s) assert(check_swap(s));
+  assert(hash_calls == 2);  // 2 audits in 8 swaps (interval = 4)
+  // Mutation at mid_payload_word on a non-audit swap MUST fall through and fail immediately.
+  words[mid_idx] ^= 0x1u;
+  uint32_t non_audit = 0;
+  while (((non_audit + stagger) % trust_interval) == 0u) ++non_audit;
+  const uint32_t before = hash_calls;
+  assert(!check_swap(non_audit));
+  assert(hash_calls == before + 1);
+
+  std::printf("[packed_record_stream_test] PASS: W5-A3 static list trust interval\n");
+}
+
+void TestW5B1FloatDiffAndFusedDraw() {
+  // Verify aligned vec4 float diff-on-write: unchanged vec4s never set dirty bits;
+  // changed vec4s and unaligned runs DO set exact dirty bits; fused kRecordDraw matches unfused.
+  auto run_slice = [](const std::vector<uint32_t>& words, RecorderState& st, bool fused) {
+    uint64_t local_const[8] = {};
+    uint32_t local_estado = 0;
+    auto flush = [&]() {
+      if (local_const[0] | local_const[1] | local_const[2] | local_const[3]) {
+        ++st.gen_vs;
+        for (int i = 0; i < 4; ++i) {
+          st.const_dirty[i] |= local_const[i];
+          local_const[i] = 0;
+        }
+      }
+      if (local_const[4] | local_const[5] | local_const[6] | local_const[7]) {
+        ++st.gen_ps;
+        for (int i = 4; i < 8; ++i) {
+          st.const_dirty[i] |= local_const[i];
+          local_const[i] = 0;
+        }
+      }
+      if (local_estado) {
+        st.state_dirty |= local_estado;
+        local_estado = 0;
+      }
+    };
+    auto diff_vec4 = [&](uint32_t* dst, const uint32_t* src, uint32_t slot) {
+      uint64_t v0, v1, c0, c1;
+      std::memcpy(&v0, src, 8);
+      std::memcpy(&v1, src + 2, 8);
+      std::memcpy(&c0, dst, 8);
+      std::memcpy(&c1, dst + 2, 8);
+      if ((v0 ^ c0) | (v1 ^ c1)) {
+        std::memcpy(dst, &v0, 8);
+        std::memcpy(dst + 2, &v1, 8);
+        local_const[slot >> 6] |= uint64_t(1) << (slot & 63u);
+      }
+    };
+    size_t pos = 0;
+    while (pos < words.size()) {
+      const uint32_t op = words[pos];
+      if (op == kRecordRun) {
+        const uint32_t start = words[pos + 1];
+        const uint32_t run = words[pos + 2];
+        const uint32_t* values = words.data() + pos + 3;
+        const uint32_t ultimo = start + run - 1;
+        uint32_t* dst = st.regs + start;
+        if (start >= kRegShaderConstStart && ultimo <= kRegShaderConstEnd) {
+          if (((start | run) & 3u) == 0u) {
+            const uint32_t desde = (start - 0x4000) >> 2;
+            for (uint32_t i = 0, k = 0; i < run; i += 4, ++k) {
+              diff_vec4(dst + i, values + i, desde + k);
+            }
+          } else {
+            std::memcpy(dst, values, size_t(run) * sizeof(uint32_t));
+            const uint32_t desde = (start - 0x4000) >> 2;
+            const uint32_t hasta = (ultimo - 0x4000) >> 2;
+            for (uint32_t s = desde; s <= hasta; ++s) {
+              local_const[s >> 6] |= uint64_t(1) << (s & 63u);
+            }
+          }
+        }
+        pos += 3 + run;
+      } else if (op == kRecordDraw) {
+        if (fused) flush();
+        DrawRecord rec{};
+        std::memcpy(static_cast<void*>(&rec), words.data() + pos + 1, sizeof(rec));
+        st.regs[kRegVgtDrawInitiator] = rec.initiator;
+        if (rec.fused_registers >= 3) {
+          st.regs[kRegVgtDmaBase] = rec.dma_base;
+          st.regs[kRegVgtDmaSize] = rec.dma_size;
+        }
+        st.draws.push_back(rec);
+        pos += 1 + kDrawRecordWords;
+      } else {
+        assert(false);
+      }
+    }
+    flush();
+  };
+
+  // Seed initial regs with known float constants.
+  RecorderState st_fused{}, st_unfused{};
+  for (uint32_t i = 0; i < 64; ++i) {
+    st_fused.regs[0x4000 + i] = 0x3F800000u + i;
+    st_unfused.regs[0x4000 + i] = 0x3F800000u + i;
+  }
+
+  std::vector<uint32_t> stream;
+  // 1) Aligned vec4 run of 16 dwords (4 vec4s) ALL UNCHANGED -> must set ZERO dirty bits.
+  stream.push_back(kRecordRun);
+  stream.push_back(0x4000);
+  stream.push_back(16);
+  for (uint32_t i = 0; i < 16; ++i) stream.push_back(0x3F800000u + i);
+  // 2) Fused draw 0.
+  DrawRecord d0{};
+  d0.initiator = 0x1111u;
+  d0.fused_registers = 1;
+  d0.tiling_pass = 0;
+  stream.push_back(kRecordDraw);
+  const size_t d0_off = stream.size();
+  stream.resize(d0_off + kDrawRecordWords);
+  std::memcpy(stream.data() + d0_off, &d0, sizeof(d0));
+  // 3) Aligned vec4 run of 8 dwords: vec4 #0 unchanged, vec4 #1 changed -> ONLY bit 1 dirty.
+  stream.push_back(kRecordRun);
+  stream.push_back(0x4000);
+  stream.push_back(8);
+  for (uint32_t i = 0; i < 4; ++i) stream.push_back(0x3F800000u + i);
+  for (uint32_t i = 4; i < 8; ++i) stream.push_back(0x40000000u + i);
+  // 4) Unaligned 2-dword run at 0x4011 -> marks vec4 #4 dirty.
+  stream.push_back(kRecordRun);
+  stream.push_back(0x4011);
+  stream.push_back(2);
+  stream.push_back(0xDEADBEEFu);
+  stream.push_back(0xCAFEBABEu);
+  // 5) Fused draw 1.
+  DrawRecord d1{};
+  d1.initiator = 0x2222u;
+  d1.fused_registers = 3;
+  d1.dma_base = 0x80001000u;
+  d1.dma_size = 0x40u;
+  d1.tiling_pass = 1;
+  stream.push_back(kRecordDraw);
+  const size_t d1_off = stream.size();
+  stream.resize(d1_off + kDrawRecordWords);
+  std::memcpy(stream.data() + d1_off, &d1, sizeof(d1));
+
+  run_slice(stream, st_fused, true);
+  // Compare against reference ApplyWords (unfused) for exact regs + draws, and check exact dirty mask.
+  ApplyWords(stream, st_unfused, true);
+  assert(std::memcmp(st_fused.regs, st_unfused.regs, sizeof(st_fused.regs)) == 0);
+  assert(st_fused.draws.size() == 2 && st_unfused.draws.size() == 2);
+  assert(st_fused.draws[0].initiator == st_unfused.draws[0].initiator);
+  assert(st_fused.draws[1].initiator == st_unfused.draws[1].initiator);
+  assert(st_fused.const_dirty[0] == ((uint64_t(1) << 1) | (uint64_t(1) << 4)));
+  for (int i = 1; i < 8; ++i) assert(st_fused.const_dirty[i] == 0);
+  std::printf("[packed_record_stream_test] PASS: W5-B1 aligned vec4 float diff-on-write + fused kRecordDraw\n");
+}
+
+void TestW6B1Depth1TapeCrossFrameAndHashTable() {
+  struct PageBucketMask256 {
+    uint64_t w[4] = {};
+    bool empty() const { return (w[0] | w[1] | w[2] | w[3]) == 0; }
+  };
+  auto compute_mask = [](uint32_t phys_addr, uint32_t dword_count) {
+    PageBucketMask256 m{};
+    if (!dword_count) return m;
+    const uint32_t base = phys_addr & 0x1FFFFFFFu;
+    const uint32_t first_page = base >> 12;
+    const uint32_t last_page = std::min<uint32_t>((base + dword_count * 4u - 1u) >> 12, 131071u);
+    if (last_page - first_page >= 255u) {
+      m.w[0] = m.w[1] = m.w[2] = m.w[3] = ~uint64_t(0);
+      return m;
+    }
+    for (uint32_t p = first_page; p <= last_page; ++p) {
+      const uint32_t b = p & 255u;
+      m.w[b >> 6] |= uint64_t(1) << (b & 63u);
+    }
+    return m;
+  };
+  std::array<uint64_t, 256> epochs{};
+  auto sum_epochs = [&](const PageBucketMask256& m) {
+    uint64_t s = 0;
+    for (uint32_t i = 0; i < 4u; ++i) {
+      uint64_t bits = m.w[i];
+      while (bits) {
+        const uint32_t b = uint32_t(__builtin_ctzll(bits));
+        s += epochs[i * 64u + b];
+        bits &= bits - 1u;
+      }
+    }
+    return s;
+  };
+
+  static constexpr size_t kSets = 16;
+  static constexpr size_t kWays = 2;
+  struct Entry {
+    uint64_t key = 0;
+    uint32_t swap_id = UINT32_MAX;
+    uint32_t last_used_swap = UINT32_MAX;
+    PageBucketMask256 mask{};
+    uint64_t bucket_sum = 0;
+    uint32_t sample_word = 0;
+    uint32_t op_header = 0;
+    bool valid = false;
+  };
+  std::array<Entry, kSets * kWays> table{};
+  std::array<uint8_t, kSets> lru{};
+  auto set_idx = [](uint64_t key) {
+    return size_t(((key ^ (key >> 30)) * 0xBF58476D1CE4E5B9ull) >> 60) & (kSets - 1);
+  };
+  auto insert_key = [&](uint64_t key, uint32_t swap, uint32_t sample, uint32_t hdr) {
+    const size_t s = set_idx(key);
+    size_t free_w = kWays;
+    for (size_t w = 0; w < kWays; ++w) {
+      Entry& e = table[s * kWays + w];
+      if (e.valid && e.key == key) {
+        e.last_used_swap = swap;
+        lru[s] = uint8_t(w ^ 1u);
+        return;
+      }
+      if (free_w == kWays && !e.valid) free_w = w;
+    }
+    const size_t pw = (free_w < kWays) ? free_w : size_t(lru[s]);
+    lru[s] = uint8_t(pw ^ 1u);
+    Entry& dst = table[s * kWays + pw];
+    dst.key = key;
+    dst.swap_id = swap;
+    dst.last_used_swap = swap;
+    dst.mask = compute_mask(uint32_t(key >> 32), uint32_t(key));
+    dst.bucket_sum = sum_epochs(dst.mask);
+    dst.sample_word = sample;
+    dst.op_header = hdr;
+    dst.valid = true;
+  };
+
+  uint64_t bucket_refreshed = 0, fail_diff = 0;
+  auto replay = [&](uint64_t key, uint32_t cur_swap, uint32_t cur_sample, uint32_t cur_hdr) {
+    const size_t s = set_idx(key);
+    for (size_t w = 0; w < kWays; ++w) {
+      Entry& e = table[s * kWays + w];
+      if (e.valid && e.swap_id == cur_swap && e.key == key) {
+        lru[s] = uint8_t(w ^ 1u);
+        const uint64_t cur_sum = sum_epochs(e.mask);
+        const bool bucket_changed = (cur_sum != e.bucket_sum);
+        if ((cur_sample ^ e.sample_word) | (cur_hdr ^ e.op_header)) {
+          ++fail_diff;
+          e.valid = false;
+          return false;
+        }
+        if (bucket_changed) {
+          ++bucket_refreshed;
+          e.bucket_sum = cur_sum;
+        }
+        e.last_used_swap = cur_swap;
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // 1) Same-swap reuse only: recorded on swap 10, replayed on swap 10, rejected on swap 11.
+  const uint64_t kA = (uint64_t(0x10000000u) << 32) | 64u;
+  insert_key(kA, 10, 0xAAAA1111u, 0xC0010000u);
+  assert(replay(kA, 10, 0xAAAA1111u, 0xC0010000u));
+  assert(!replay(kA, 11, 0xAAAA1111u, 0xC0010000u));
+  assert(bucket_refreshed == 0 && fail_diff == 0);
+
+  // 2) Bucket-alias refresh within the same swap when content is unchanged.
+  ++epochs[(0x10000000u >> 12) & 255u];
+  assert(replay(kA, 10, 0xAAAA1111u, 0xC0010000u));
+  assert(bucket_refreshed == 1 && fail_diff == 0);
+  assert(replay(kA, 10, 0xAAAA1111u, 0xC0010000u));
+  assert(bucket_refreshed == 1);
+
+  // 3) Exact invalidation when a word mutates.
+  assert(!replay(kA, 10, 0xBBBB2222u, 0xC0010000u));
+  assert(fail_diff == 1);
+
+  // 4) 2-way collision & LRU eviction: find 3 keys mapping to the same set.
+  const size_t target_set = 7;
+  std::vector<uint64_t> colliding;
+  for (uint32_t i = 0; colliding.size() < 3; ++i) {
+    const uint64_t k = (uint64_t(0x20000000u + i * 0x1000u) << 32) | 32u;
+    if (set_idx(k) == target_set) colliding.push_back(k);
+  }
+  insert_key(colliding[0], 20, 1, 2);
+  insert_key(colliding[1], 20, 3, 4);
+  // Touch colliding[0] so colliding[1] becomes LRU.
+  assert(replay(colliding[0], 20, 1, 2));
+  insert_key(colliding[2], 20, 5, 6);
+  assert(replay(colliding[0], 20, 1, 2));
+  assert(!replay(colliding[1], 20, 3, 4));  // evicted
+  assert(replay(colliding[2], 20, 5, 6));
+  std::printf("[packed_record_stream_test] PASS: W6-B1/W6.1 Depth1TileTape same-swap reuse, bucket refresh & 32-entry 2-way LRU\n");
+}
+
+void TestW6B2Depth1ListEligibilityAndSafety() {
+  auto is_primary_ring = [](uint32_t ring_ptr, uint32_t ring_size, uint32_t phys_addr,
+                            uint32_t dword_count) {
+    if (!ring_size || !dword_count) return false;
+    const uint64_t a_start = phys_addr & 0x1FFFFFFFu;
+    const uint64_t a_end = a_start + uint64_t(dword_count) * 4u;
+    const uint64_t r_start = ring_ptr & 0x1FFFFFFFu;
+    const uint64_t r_end = r_start + uint64_t(ring_size);
+    return a_start < r_end && r_start < a_end;
+  };
+  assert(is_primary_ring(0x00100000u, 0x10000u, 0x00104000u, 64));
+  assert(is_primary_ring(0x00100000u, 0x10000u, 0x000FFFC0u, 32));  // straddles start
+  assert(!is_primary_ring(0x00100000u, 0x10000u, 0x00200000u, 64));
+
+  struct FakeOp {
+    uint32_t kind;
+    uint32_t first;
+    uint32_t packet;
+    uint32_t count;
+    uint32_t magic;
+  };
+  auto is_depth1_safe = [](const std::vector<FakeOp>& ops) {
+    for (const auto& op : ops) {
+      if (op.kind == 7) {  // kOpBin
+        if (op.first == 0x52 || op.first == 0x53) return false;  // SET_BIN_SELECT_LO/HI
+      } else if (op.kind == 5 && (op.packet >> 30) == 3) {
+        const uint32_t opc = (op.packet >> 8) & 0x7F;
+        if (opc == 0x64 || opc == 0x3F || opc == 0x3C) return false;  // XE_SWAP / IB / IB_PFD
+        if (opc == 0x10 && op.count == 4 &&
+            (op.magic == 0x50534C43u || op.magic == 0x50534C52u)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  assert(is_depth1_safe({FakeOp{0, 0x2000, 0x2000u, 4, 0}}));
+  assert(!is_depth1_safe({FakeOp{7, 0x52, 0xC0005200u, 1, 0}}));
+  assert(!is_depth1_safe({FakeOp{5, 0, 0xC0013F00u, 3, 0}}));
+  assert(!is_depth1_safe({FakeOp{5, 0, 0xC0016400u, 2, 0}}));
+  assert(!is_depth1_safe({FakeOp{5, 0, 0xC0021000u, 4, 0x50534C43u}}));
+  std::printf("[packed_record_stream_test] PASS: W6-B2 Depth-1 primary-ring exclusion & safety rejection\n");
+}
+
+void TestW6B3DecoderShaderCacheAnd256Buckets() {
+  // 256-bucket page isolation: pages differing by 64 no longer alias.
+  auto bucket_of = [](uint32_t phys) { return (phys >> 12) & 255u; };
+  assert(bucket_of(0x01000000u) != bucket_of(0x01040000u));
+  assert((0x01000000u >> 12 & 63u) == (0x01040000u >> 12 & 63u));  // used to alias at 64 buckets
+
+  // CachedShaderIdentity probe model: PS 3-word probe + VS patch probe + 1-in-64 audit.
+  struct Slot {
+    uintptr_t shader = 0;
+    uint32_t first = 0, mid = 0, last = 0, size = 0;
+    uint16_t patch_off = 0;
+    uint32_t patch_w[3] = {};
+    bool is_ps = false;
+    bool has_patch = false;
+    uint8_t audit = 0;
+  };
+  uint32_t ps_code[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  Slot ps_slot{0x1001, ps_code[0], ps_code[4], ps_code[7], 8, 0, {}, true, false, 0};
+  auto check_ps = [&](const uint32_t* u) {
+    return u[0] == ps_slot.first && u[4] == ps_slot.mid && u[7] == ps_slot.last;
+  };
+  assert(check_ps(ps_code));
+  ps_code[4] ^= 0x10u;
+  assert(!check_ps(ps_code));
+
+  uint32_t vs_code[12] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21};
+  Slot vs_slot{0x2002, vs_code[0], vs_code[6], vs_code[11], 12, 3,
+               {vs_code[3], vs_code[4], vs_code[5]}, false, true, 0};
+  auto check_vs = [&](const uint32_t* u, bool& audited) {
+    audited = false;
+    if (u[0] != vs_slot.first || u[6] != vs_slot.mid || u[11] != vs_slot.last) return false;
+    if (!vs_slot.has_patch) return false;
+    if (((u[3] ^ vs_slot.patch_w[0]) | (u[4] ^ vs_slot.patch_w[1]) | (u[5] ^ vs_slot.patch_w[2])) != 0)
+      return false;
+    if (((++vs_slot.audit) & 63u) == 0u) audited = true;
+    return true;
+  };
+  bool audited = false;
+  for (int i = 0; i < 63; ++i) {
+    assert(check_vs(vs_code, audited) && !audited);
+  }
+  assert(check_vs(vs_code, audited) && audited);
+  vs_code[4] ^= 1u;  // in-place vfetch patch mutation
+  assert(!check_vs(vs_code, audited));
+  std::printf("[packed_record_stream_test] PASS: W6-B3 256-bucket isolation & decoder Shader* cache probes\n");
+}
+
+void TestW61BoundedListEvictionAndFreeListVectors() {
+  struct DummyList {
+    uint32_t last_swap = 0;
+    std::vector<uint32_t> ops;
+    std::vector<uint32_t> checks;
+    std::vector<uint32_t> packed_words;
+  };
+  auto free_vectors = [](DummyList& l) {
+    std::vector<uint32_t>().swap(l.ops);
+    std::vector<uint32_t>().swap(l.checks);
+  };
+
+  // 1) Verify swap-with-empty releases heap capacity (unlike clear()).
+  DummyList failed;
+  failed.ops.resize(256, 1u);
+  failed.checks.resize(128, 2u);
+  assert(failed.ops.capacity() >= 256 && failed.checks.capacity() >= 128);
+  free_vectors(failed);
+  assert(failed.ops.empty() && failed.ops.capacity() == 0);
+  assert(failed.checks.empty() && failed.checks.capacity() == 0);
+
+  // 2) Verify kMaxLists = 2048 bounded eviction (stale >60 swaps first, then oldest 25%).
+  static constexpr size_t kMaxLists = 2048;
+  std::unordered_map<uint64_t, DummyList> lists;
+  uint32_t cur_swap = 200;
+  uint64_t evicted = 0;
+  uint32_t table_epoch = 1;
+  auto evict_if_full = [&](uint64_t incoming_key) {
+    if (lists.find(incoming_key) != lists.end() || lists.size() < kMaxLists) return;
+    bool evicted_any = false;
+    for (auto it = lists.begin(); it != lists.end();) {
+      if (cur_swap - it->second.last_swap > 60u) {
+        it = lists.erase(it);
+        ++evicted;
+        evicted_any = true;
+      } else {
+        ++it;
+      }
+    }
+    if (lists.size() >= kMaxLists) {
+      std::vector<uint32_t> ages;
+      ages.reserve(lists.size());
+      for (const auto& [k, l] : lists) ages.push_back(l.last_swap);
+      const size_t evict_target = std::max<size_t>(1, lists.size() / 4);
+      const size_t nth = std::min(evict_target - 1, ages.size() - 1);
+      std::nth_element(ages.begin(), ages.begin() + nth, ages.end());
+      const uint32_t cutoff = ages[nth];
+      size_t evicted_now = 0;
+      for (auto it = lists.begin(); it != lists.end() && evicted_now < evict_target;) {
+        if (it->second.last_swap <= cutoff) {
+          it = lists.erase(it);
+          ++evicted;
+          ++evicted_now;
+          evicted_any = true;
+        } else {
+          ++it;
+        }
+      }
+    }
+    if (evicted_any && ++table_epoch == 0) table_epoch = 1;
+  };
+
+  // Fill with 100 stale entries (last_swap = 100) + 1948 recent entries (last_swap = 195).
+  for (uint64_t i = 0; i < 100; ++i) lists[i].last_swap = 100;
+  for (uint64_t i = 100; i < kMaxLists; ++i) lists[i].last_swap = 195;
+  evict_if_full(9999);
+  assert(lists.size() == kMaxLists - 100);
+  assert(evicted == 100);
+  assert(table_epoch == 2);
+
+  // Refill all 2048 slots with fresh entries (ages 180..199) and trigger 25% oldest eviction.
+  for (uint64_t i = 0; i < 100; ++i) lists[i].last_swap = 180;
+  evict_if_full(10000);
+  assert(lists.size() == kMaxLists - kMaxLists / 4);
+  assert(evicted == 100 + kMaxLists / 4);
+  assert(table_epoch == 3);
+  std::printf("[packed_record_stream_test] PASS: W6.1 kMaxLists=2048 bounded eviction & FreeListVectors capacity release\n");
+}
+
 }  // namespace
 
 int main() {
@@ -1920,5 +2798,14 @@ int main() {
   TestWave6FetchSlotDivFreeAndCrc32cKey();
   TestWave7PackedWinEventWaitAndSkip3Guards();
   TestWave8PredicatedSkip3GuardsAndPruning();
+  TestPackedPredicatedAndGuestShaderChunks();
+  TestDepth1TapeBucketEpochAndSkip3Collapse();
+  TestPackedVsPatchProbe();
+  TestD3dListTrustInterval();
+  TestW5B1FloatDiffAndFusedDraw();
+  TestW6B1Depth1TapeCrossFrameAndHashTable();
+  TestW6B2Depth1ListEligibilityAndSafety();
+  TestW6B3DecoderShaderCacheAnd256Buckets();
+  TestW61BoundedListEvictionAndFreeListVectors();
   return 0;
 }

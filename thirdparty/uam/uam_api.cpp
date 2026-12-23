@@ -4,6 +4,11 @@
 #include "compiler_iface.h"
 #include "uam_log.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+
 namespace uam {
 namespace {
 
@@ -46,6 +51,25 @@ void setBanjoFlags(unsigned flags) {
     nv50_ir_set_banjo_flags(flags);
 }
 
+extern "C" void nv50_ir_set_banjo_flags2(unsigned flags);  // port 794
+void setBanjoFlags2(unsigned flags) {
+    nv50_ir_set_banjo_flags2(flags);
+}
+
+// FH1-nx: "dk-min-gprs N" in a shader's text raises its register count to N. Nothing else changes: the GPU only keeps
+// fewer warps in flight, which halves a pass whose many texel reads thrash the texture cache (tools/gpu_microbench).
+static void apply_min_gprs(const char* glsl, std::vector<uint8_t>& dksh) {
+    const char* marker = std::strstr(glsl, "dk-min-gprs ");
+    if (!marker) return;
+    DkshHeader header;
+    std::memcpy(&header, dksh.data(), sizeof header);
+    const size_t at = header.programs_off + offsetof(DkshProgramHeader, num_gprs);
+    uint32_t gprs;
+    std::memcpy(&gprs, dksh.data() + at, sizeof gprs);
+    gprs = std::max(gprs, std::min<uint32_t>(std::strtoul(marker + 12, nullptr, 10), 255));
+    std::memcpy(dksh.data() + at, &gprs, sizeof gprs);
+}
+
 Result compile(Stage stage, const char* glsl) {
     Result r;
     uam_set_log_callback(append_log, &r.log);
@@ -54,6 +78,7 @@ Result compile(Stage stage, const char* glsl) {
         std::unique_ptr<DekoCompiler> c = glsl ? DekoCompiler::CompileBest(to_pipeline_stage(stage), glsl, 3) : nullptr;
         r.ok = c != nullptr;
         if (r.ok) c->WriteDksh(r.dksh);
+        if (r.ok) apply_min_gprs(glsl, r.dksh);
     }
     uam_set_log_callback(nullptr, nullptr);
     return r;

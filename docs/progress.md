@@ -3752,3 +3752,60 @@ app grafted (every FH1 source passes -fsyntax-only), post-codegen and the Switch
 - 2026-11-23 (evening, later): plan B continued, all source, nothing built. From the veinte39 per-draw GPU profile and renut-nx's tuning list: per-draw constants 905/906 (vertex outputs trimmed to what the pixel shader reads, zero inputs), 901 (unreceived colour channels), 900 (blend skip), vertex bind dedupe, speculative-variant pacing (1 compile per 500 ms, 2 texts a frame, held back past 80 % of a 24 MB code block, deferred variants listed in fh1_variants.txt), shader-bind and trim counters in the report. Host tests: variante, uso, salidas, ritmo (+ copia, dr, trozo, constwords). Audit (ponytail-review) fixed: code-memory warning, pacing test. A/B tomls (.local/old-builds/fh1nx-veinte41-*.toml): compon, d3ddraw0, envio1500/2500, lead3, prefetch4096/8192, nodr, sinsalidas. Code freeze advice: build this, then do the PGO refresh (docs/cpu-trim-2026-11-23.md) so the profile covers the final functions.
 - veinte41 built 2026-11-23 (out/nx-lto-novol, LTO + PGO from the 19 Nov profile, exit 0, no errors, md5 abbcea3626c91e226a07a0f1e94e918d, 98,814,149 B) from the committed settings-menu branch and staged in .local/sd/switch/fh1-nx with the p4 package (cache incl. the console's variant list) and the cleaned toml. It adds: variant memo, speculative-variant pacing (500 ms), 24 MB shader code block, vertex output masks 905/906, colour trim 901, blend skip 900, vertex bind dedupe, 1-in-8 draw timing, "waits a frame" and "shader binds" report lines. ELFs: .local/elf/fh1nx-veinte41{,-symbols}.elf.zst (the symbols one matches the next profile exactly: tools/profile_threads.py). First run: expect generic shaders for the first minutes while the mask variants compile (one per 500 ms); copy cache/fh1_variants.txt back afterwards.
 - veinte42 built 2026-11-23 (out/nx-lto-novol, LTO + PGO from the 19 Nov profile, exit 0, no errors, md5 0fe5fa938d6600ac205f181c2445dfa6, 98,814,149 B) and staged in .local/sd/switch/fh1-nx with the rebuilt package cache (12,086 variants, 48.5 MB) and the toml (fh1_dk_perfil_gpu_s = 300). New over veinte41: compile-thread duty cycle and cores 0-2, DKSH cache saves every 2-5 minutes, image heap cap 736 MB, ShaderDe last-answer fast path, hitch log lines. ELFs: .local/elf/fh1nx-veinte42{,-symbols}.elf.zst. Delete cache/fh1_dksh.bin on the SD before the run.
+
+### 2026-12-23: the W7 boot crash, and what the render thread waits for
+
+- **W7 crash (switch_w7_crash):** `codegen_post.sh` was run again on a tree whose leaves were already inlined.
+  `dead_ctx_defs.py` does not see `REX_INL(sub_X)` as a call, so it dropped the arguments of 10,545 calls. The boot died in
+  the settings constructor (`sub_824ECF48`: r3 for `sub_82BDF380`). The script now restores `inline_leaves` and the late
+  passes first and ends with `tools/check_inlined_args.py`. Tree generated again from nothing: 0 such calls, direct_calls
+  237172 / 0 convertible, 37 of 37 host tests pass. Not run on the console yet.
+- **The render thread's wait:** in heavy scenes it blocks once a frame, 10-16 ms, on one semaphore ([waits] lines of the
+  November sessions; ~25 % of the thread in the W4 stacks). It is `cull+14016`, waited on in `sub_82471690` and released by
+  thread **82DCA9E8** (loop `sub_82DC84E8`), which hands the scene cull to the two 82DBB740 workers. Proof: `sub_82DCE140`
+  makes 14012, 14016, 14020, 14024 and the workers' four semaphores, then the threads start, so the semaphore is the
+  handle of 82DCA9E8 - 0x1C: F8001694 -> F8001678 (veinte26), F80016A0 -> F8001684 (veinte24), both logged.
+  82DCA9E8 was missing from `switch_guest_priority_entries`: 0x3B on cores 0-2, for 0.4 ms of CPU a frame. Now
+  `82DCA9E8:2E:all:pref3,82DBB740:2E:all:pref3`. **Not measured.** It is a toml change: test it on the W6.1 NRO alone
+  first, with `switch_log_waits = true`, against logs/switch_w61.
+- TU4: the counterpart of 82DCA9E8 is not known (no TU4 tree here), so `fh1_switch_defaults_v4.toml` is unchanged.
+- **Second wall:** the GPU at native 720p is busy ~32.6 ms a frame on average in the windows of 15-28 FPS (switch_w5, DR
+  off). Even with the CPU side fixed, p99 <= 33.5 ms needs the W7 shaders to deliver, and those are not measured either.
+
+### 2026-12-23, later: the capture drive, the GPU benchmark, the public SDK
+- **The cull fix is confirmed on the console** (instrumented build, session 2026-12-23-w7b-capture; windows of 14-21 FPS
+  against the November instrumented build): the render thread's wait for the cull 14.7 -> 5.7 ms a frame, the main
+  thread's waits 13.4 -> 6.7 ms. The W7 boot crash is gone. Other changes lie between the two builds: not a strict A/B.
+- **The W7 shaders gave the GPU almost nothing:** 3000+ draws at native 720p 34.2 (W5) -> 34.9 ms busy. A heavy frame:
+  scene 18.1, scene without depth 6.1, copies 3.7, SMAA 2.7, reflection 2.0, 320 1.0, smaller 0.8, clears 0.4.
+- **`tools/gpu_microbench`** (new): FH1's full-screen shaders at their real sizes on the console, each timed alone and its
+  output hashed. No game build and no drive. The launcher runs at GPU 307 MHz: compare ratios.
+  - PS n764 (3290EE18, 16 texel reads a pixel, 1.28 ms in the game): fewer registers made it slower. 15 registers 3.20 ms,
+    32 2.81, 64 1.83, 96 1.60, 128 1.60, same pixels: many warps in flight thrash the texture cache. `dk-min-gprs 96` in
+    its GLSL (glsl_w8; `uam_api.cpp`, apply_min_gprs) sets the floor. Expected in the game: about -0.6 ms.
+  - No other pass gains from it (n597, n799, n2530, n1194, copies, SMAA: equal, or slower above 32-64 registers).
+  - SMAA: the path with the colour copy 3.72 ms, without it 4.00, same pixels: `fh1_smaa_copia_en_bordes = true` again.
+  - The gamma ramp costs 0.53 ms of the edge pass; reading it with two fetches (a 256x256 table) gains nothing.
+  - **Next:** a depth copy of 1280x720 costs 0.76 ms into Z24S8 (gl_FragDepth) and 0.35 into R32F. FH1 makes 4-6 a frame
+    (1.55 ms in the game): about -0.8 ms, if every reader samples them with point filtering and the swaps, bands and
+    `fh1_dk_profundidad_como_bytes` accept the format.
+- 24-vertex full-screen draws are eight rectangle strips, drawn once: no overdraw there.
+- **Public SDK:** shiftglue-sdk `fh1-nx-switch` 43a38c44 builds FH1-nx `main` with PR #5 from a fresh clone. PR #5 merged
+  (29bd8aa).
+- **W8 build (play build, 2026-12-23 23:52):** LTO + the 2026-12-23 profile, glsl_w8, profilers off. NRO sha256 3d2937f2...;
+  ELF `.local/elf/fh1nx-w8.elf.zst`; the capture build is in `.local/old-builds/w7b-capture`. On the console with matching
+  hashes; boots to the title screen (30.0 FPS, GPU 10.7 ms, clocks 1020/460/1331). **The heavy race is not measured yet.**
+  `out/switch/uam/libuamlib.a` predates apply_min_gprs: run `ninja -C out/switch/uam` before the next NRO build (only
+  shaders compiled on the console itself miss the register floor until then).
+
+### 2026-12-24: the merged PRs were missing from the local build (matte paint in the workshop / showroom)
+- PR #2 (workshop paint), #5 (image heap) and #7 (CJK text) were on GitHub's `main` only. The local `settings-menu` branch left it at
+  9c15024, so W7 and W8 were built **without** them. All three are now in the local source (by content, no merge commit yet; the files
+  before it are in `.local/wip-before-pr-merge-2026-12-24`). One conflict (`PrepararTextura`: kFotogramasEnlaceMax + the texture slots).
+- **W7 regression found on the way:** `localarr2` split the cube directions of the two environment prefilters (PS 70A761EE74B7F425,
+  F3F856A24F870F2F) and dropped every write from the third on, so each later fetch read the same direction; and PR #2's text fix does
+  not match the split text. The pass now wraps the index in shaders with a loop: exactly those two change (`localarr2_loop_test.py`).
+  `glsl_w9`, `out/switch/shaders_w9`, `out/switch/dksh_w9` (13,241 entries: w8 + 18).
+- Checked: 7 renderer files compile for the console (syntax only), 10 host tests pass. **Not built, not seen on the console.**
+- PR #5's early release starts below 128 MB of room; the capture drive peaked at 379 of 736 MB, so it stays idle there.
+- Next build: `ninja -C out/switch/uam` first, then nx-wave3 with shaders_w9 + dksh_w9.

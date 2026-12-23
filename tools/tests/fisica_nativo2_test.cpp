@@ -30,9 +30,17 @@ extern "C" REX_FUNC(__imp__sub_82D49550);
 extern "C" REX_FUNC(__imp__sub_82CFD280);
 extern "C" REX_FUNC(__imp__sub_82CFDB38);
 extern "C" REX_FUNC(__imp__sub_82D04C00);
+extern "C" REX_FUNC(__imp__sub_82D2D730);
+extern "C" REX_FUNC(__imp__sub_82D36DF8);
 
 FH1_IEEE_STUB(sub_823F3DF0)
 FH1_IEEE_STUB(sub_82D2F348)
+FH1_IEEE_STUB(sub_82D2D730)
+FH1_IEEE_STUB(sub_82D36DF8)
+
+extern "C" REX_FUNC(sub_82D2F348) {
+  fh1::fisica2::EvaluarFuerzasNeumatico(ctx, base);
+}
 
 namespace rex::runtime {
 PPCFunc* ResolveIndirectFunction(uint32_t addr) {
@@ -52,11 +60,13 @@ constexpr uint32_t kArenaSize = 0x80000u;  // 512 KB
 constexpr uint32_t kVc1Addr = 0x82D20100u;
 constexpr uint32_t kVc2Addr = 0x82D20140u;
 constexpr uint32_t kVc3Addr = 0x82D20180u;
+constexpr uint32_t kVc4Addr = 0x82D201C0u;
 
 struct CallLogEntry {
   uint32_t which;
   uint32_t r3;
   uint32_t lr;
+  uint32_t extra = 0;
   bool operator==(const CallLogEntry&) const = default;
 };
 
@@ -64,6 +74,12 @@ std::vector<CallLogEntry> g_calls;
 double g_vc1_ret = 1.0;
 uint32_t g_vc2_ret = 0;
 double g_vc3_ret = 15.0;
+uint32_t g_d46ad0_ret = 0;
+float g_d4a208_out[3] = {0.0f, 0.0f, 0.0f};
+float g_vc4_out[3] = {0.0f, 0.0f, -0.8f};
+float g_d24150_ret = 1.0f;
+float g_d24208_ret = -0.5f;
+bool g_record_calls = true;
 
 void W8(uint8_t* b, uint32_t a, uint8_t v) { b[a] = v; }
 void W32(uint8_t* b, uint32_t a, uint32_t v) {
@@ -95,6 +111,18 @@ void PopulateRdata(uint8_t* b) {
   W32(b, 0x82000C88u, 0x3DCCCCCDu);
   W32(b, 0x8223689Cu, 0x411CE80Au);  // 9.80665f
   W32(b, 0x822368F4u, 0x3FB6DB6Eu);  // 10/7
+  W32(b, 0x82000C60u, 0x3CA3D70Au);  // 0.02f
+  WF32(b, 0x822368D8u, 0.955f);
+  // Poison 0x82000000 with XEX2 header bytes so any accidental hardcoded read fails immediately.
+  W32(b, 0x82000000u, 0x58455832u);
+  W32(b, 0x82000004u, 0x12345678u);
+  W32(b, 0x82000008u, 0x9ABCDEF0u);
+  W32(b, 0x8200000Cu, 0xCAFEBABEu);
+  for (int i = 0; i < 4; ++i) {
+    WF32(b, 0x834A9AF0u + i * 4, 0.25f);
+    WF32(b, 0x834A9A10u + i * 4, 0.5f);
+    WF32(b, 0x834A99D0u + i * 4, -1.0f);
+  }
 
   // atan2 constant table @ 0x83297160
   const uint32_t t = 0x83297160u;
@@ -144,13 +172,135 @@ void MockVc2(PPCContext& ctx, uint8_t* base) {
 
 void MockVc3(PPCContext& ctx, uint8_t* base) {
   (void)base;
-  g_calls.push_back({3u, ctx.r3.u32, uint32_t(ctx.lr)});
+  if (g_record_calls) g_calls.push_back({3u, ctx.r3.u32, uint32_t(ctx.lr)});
   ctx.f1.f64 = g_vc3_ret;
   ctx.r6.u64 = 0x12345678ull;
   ctx.f0.f64 = 55555.0;
 }
 
+void MockVc4(PPCContext& ctx, uint8_t* base) {
+  const uint32_t out = ctx.r3.u32;
+  if (g_record_calls) g_calls.push_back({4u, out, uint32_t(ctx.lr), ctx.r5.u32});
+  WF32(base, out + 0u, g_vc4_out[0]);
+  WF32(base, out + 4u, g_vc4_out[1]);
+  WF32(base, out + 8u, g_vc4_out[2]);
+  WF32(base, out + 12u, 0.0f);
+  ctx.r6.u64 = 0xAABBCCDDull;
+  ctx.f0.f64 = 123.0;
+}
+
 }  // namespace
+
+extern "C" REX_FUNC(__imp__sub_82D4A208) {
+  if (g_record_calls) g_calls.push_back({20u, ctx.r3.u32, uint32_t(ctx.lr), ctx.r4.u32});
+  const uint32_t out = ctx.r3.u32;
+  WF32(base, out + 0u, g_d4a208_out[0]);
+  WF32(base, out + 4u, g_d4a208_out[1]);
+  WF32(base, out + 8u, g_d4a208_out[2]);
+  ctx.r3.u64 = out;
+}
+
+extern "C" REX_FUNC(sub_82CB6308) {
+  if (g_record_calls) g_calls.push_back({21u, ctx.r3.u32, uint32_t(ctx.lr), ctx.r4.u32});
+  // Write a deterministic normal derived from v1 into r3
+  uint32_t x, y, z, w;
+  std::memcpy(&x, &ctx.v1.f32[3], 4);
+  std::memcpy(&y, &ctx.v1.f32[2], 4);
+  std::memcpy(&z, &ctx.v1.f32[1], 4);
+  std::memcpy(&w, &ctx.v1.f32[0], 4);
+  W32(base, ctx.r3.u32 + 0u, x);
+  W32(base, ctx.r3.u32 + 4u, y);
+  W32(base, ctx.r3.u32 + 8u, z);
+  W32(base, ctx.r3.u32 + 12u, w);
+}
+extern "C" REX_FUNC(__imp__sub_82CB6308) { sub_82CB6308(ctx, base); }
+
+extern "C" REX_FUNC(__imp__sub_82D46AD0) {
+  if (g_record_calls) g_calls.push_back({22u, ctx.r3.u32, uint32_t(ctx.lr)});
+  ctx.r3.u64 = g_d46ad0_ret;
+}
+
+extern "C" REX_FUNC(sub_82CB7A88) {
+  if (g_record_calls) g_calls.push_back({23u, ctx.r3.u32, uint32_t(ctx.lr), std::bit_cast<uint32_t>(float(ctx.f1.f64))});
+  const uint32_t p = ctx.r3.u32;
+  const float f = float(ctx.f1.f64);
+  WF32(base, p + 0u, std::bit_cast<float>(R32(base, p + 0u)) * f);
+  WF32(base, p + 4u, std::bit_cast<float>(R32(base, p + 4u)) * f);
+  WF32(base, p + 8u, std::bit_cast<float>(R32(base, p + 8u)) * f);
+}
+extern "C" REX_FUNC(__imp__sub_82CB7A88) { sub_82CB7A88(ctx, base); }
+
+extern "C" REX_FUNC(__imp__sub_82CB6EA0) {
+  const uint32_t v1_hash = std::bit_cast<uint32_t>(ctx.v1.f32[3]) ^
+                           (std::bit_cast<uint32_t>(ctx.v1.f32[2]) * 31u) ^
+                           (std::bit_cast<uint32_t>(ctx.v1.f32[1]) * 131u) ^
+                           (std::bit_cast<uint32_t>(ctx.v1.f32[0]) * 1009u);
+  if (g_record_calls) g_calls.push_back({24u, ctx.r3.u32, uint32_t(ctx.lr), v1_hash});
+  WF32(base, ctx.r3.u32 + 0u, ctx.v1.f32[3] * 0.25f);
+  WF32(base, ctx.r3.u32 + 4u, 1.0f + ctx.v1.f32[2] * 0.25f);
+  WF32(base, ctx.r3.u32 + 8u, ctx.v1.f32[1] * 0.25f);
+  WF32(base, ctx.r3.u32 + 12u, ctx.v1.f32[0] * 0.25f);
+}
+
+extern "C" REX_FUNC(__imp__sub_82CB6AA0) {
+  if (g_record_calls) g_calls.push_back({25u, ctx.r3.u32, uint32_t(ctx.lr), ctx.r4.u32});
+  const float m0 = std::bit_cast<float>(R32(base, ctx.r4.u32 + 0u));
+  const float m1 = std::bit_cast<float>(R32(base, ctx.r4.u32 + 4u));
+  const float m2 = std::bit_cast<float>(R32(base, ctx.r4.u32 + 8u));
+  WF32(base, ctx.r3.u32 + 0u, ctx.v1.f32[3] * 0.5f + m0);
+  WF32(base, ctx.r3.u32 + 4u, ctx.v1.f32[2] * 0.5f + m1);
+  WF32(base, ctx.r3.u32 + 8u, ctx.v1.f32[1] * 0.5f + m2);
+  WF32(base, ctx.r3.u32 + 12u, 0.0f);
+}
+
+extern "C" REX_FUNC(__imp__sub_82CB5B60) {
+  if (g_record_calls) g_calls.push_back({26u, ctx.r3.u32, uint32_t(ctx.lr), ctx.r4.u32});
+}
+
+extern "C" REX_FUNC(__imp__sub_82D2F278) {
+  if (g_record_calls) g_calls.push_back({30u, ctx.r3.u32, uint32_t(ctx.lr)});
+  WF32(base, ctx.r3.u32 + 436u, 0.0f);
+}
+
+extern "C" REX_FUNC(__imp__sub_82CB7AD8) {
+  if (g_record_calls) g_calls.push_back({31u, ctx.r3.u32, uint32_t(ctx.lr)});
+  // Deterministic projection from v1 and v2
+  WF32(base, ctx.r3.u32 + 0u, ctx.v1.f32[3] + 0.1f * ctx.v2.f32[3]);
+  WF32(base, ctx.r3.u32 + 4u, ctx.v1.f32[2] + 0.1f * ctx.v2.f32[2]);
+  WF32(base, ctx.r3.u32 + 8u, ctx.v1.f32[1] + 0.1f * ctx.v2.f32[1]);
+  WF32(base, ctx.r3.u32 + 12u, 0.0f);
+}
+
+extern "C" REX_FUNC(__imp__sub_82D21BC8) {
+  if (g_record_calls) g_calls.push_back({32u, ctx.r3.u32, uint32_t(ctx.lr), ctx.r5.u32});
+  // Write orthonormal-ish tangent vectors into r6 (forward) and r7 (right)
+  WF32(base, ctx.r6.u32 + 0u, 0.0f);
+  WF32(base, ctx.r6.u32 + 4u, 0.0f);
+  WF32(base, ctx.r6.u32 + 8u, 1.0f);
+  WF32(base, ctx.r6.u32 + 12u, 0.0f);
+  WF32(base, ctx.r7.u32 + 0u, 1.0f);
+  WF32(base, ctx.r7.u32 + 4u, 0.0f);
+  WF32(base, ctx.r7.u32 + 8u, 0.0f);
+  WF32(base, ctx.r7.u32 + 12u, 0.0f);
+}
+
+extern "C" REX_FUNC(__imp__sub_82D24150) {
+  if (g_record_calls) g_calls.push_back({33u, ctx.r3.u32, uint32_t(ctx.lr), std::bit_cast<uint32_t>(float(ctx.f0.f64))});
+  ctx.f1.f64 = double(g_d24150_ret);
+}
+
+extern "C" REX_FUNC(__imp__sub_82D24208) {
+  if (g_record_calls) g_calls.push_back({34u, ctx.r3.u32, uint32_t(ctx.lr), std::bit_cast<uint32_t>(float(ctx.f0.f64))});
+  ctx.f1.f64 = double(g_d24208_ret);
+}
+
+extern "C" REX_FUNC(__imp__sub_82CB7CF0) {
+  const float f1 = float(ctx.f1.f64);
+  const float f2 = float(ctx.f2.f64);
+  const float f3 = float(ctx.f3.f64);
+  if (g_record_calls) g_calls.push_back({35u, std::bit_cast<uint32_t>(f1), uint32_t(ctx.lr), std::bit_cast<uint32_t>(f2)});
+  ctx.f1.f64 = double(std::min(f1 + f3, std::max(f1 - f3, f2)));
+}
 
 extern "C" REX_FUNC(__imp__sub_82D004E0) {
   (void)base;
@@ -697,6 +847,427 @@ bool TestTireEvaluator() {
   return true;
 }
 
+bool TestWheelContact() {
+  const uint32_t car = kArena;
+  const uint32_t vt = kArena + 0x10000u;
+  const uint32_t mgr = kArena + 0x12000u;
+  const uint32_t surfs = kArena + 0x14000u;
+  const uint32_t hit_obj = kArena + 0x18000u;
+  constexpr uint32_t kCarSize = 0x3000u;  // covers wheel 0..3 at car+6704+(i<<10)
+
+  W32(g_base, vt + 572u, kVc4Addr);
+  W32(g_base, mgr + 48u, surfs);
+  W32(g_base, mgr + 52u, surfs + 4u * 284u);
+  W32(g_base, 0x834AA248u + 380u, 1u);
+
+  std::mt19937_64 rng(0xD2D73012345ull);
+  std::uniform_real_distribution<float> uf(-2.0f, 2.0f);
+  std::uniform_real_distribution<float> upos(0.0f, 1.5f);
+
+  constexpr int kCases = 4000;
+  int hit_no_contact = 0, hit_miss = 0, hit_contact = 0, hit_bump = 0, hit_46ad0 = 0, hit_4a208 = 0;
+
+  for (int i = 0; i < kCases; ++i) {
+    const uint32_t widx = uint32_t(i & 3);
+    const uint32_t wheel = car + 6704u + (widx << 10);
+    std::memset(g_base + car, 0, kCarSize);
+    std::memset(g_base + hit_obj, 0, 128u);
+
+    // Car state & orientation basis
+    W32(g_base, car + 368u, mgr);
+    W32(g_base, car + 2768u, vt);
+    W8(g_base, car + 5821u, uint8_t(i & 3));
+    W8(g_base, 0x834AA248u + 384u, uint8_t((i >> 1) & 1));
+    // Car matrix at car+112 (3 rows)
+    WF32(g_base, car + 112u, 1.0f); WF32(g_base, car + 128u, 0.0f); WF32(g_base, car + 132u, 1.0f); WF32(g_base, car + 136u, 0.0f);
+    WF32(g_base, car + 144u, 0.0f); WF32(g_base, car + 148u, 0.0f); WF32(g_base, car + 152u, 1.0f);
+    WF32(g_base, car + 176u, uf(rng)); WF32(g_base, car + 180u, uf(rng)); WF32(g_base, car + 184u, uf(rng));
+    WF32(g_base, car + 192u, uf(rng) * 2.0f); WF32(g_base, car + 196u, uf(rng) * 2.0f); WF32(g_base, car + 200u, uf(rng) * 2.0f);
+
+    // Wheel params
+    W8(g_base, wheel + 796u, (i % 10 == 0) ? 0u : 1u);
+    W32(g_base, wheel + 336u + 4u, (i % 8 == 0) ? 0u : hit_obj);
+    // Embedded contact plane at wheel+336 (used directly as r10/r18 by sub_82D2D730)
+    W8(g_base, wheel + 336u + 1u, uint8_t(i & 3));
+    WF32(g_base, wheel + 336u + 16u, uf(rng) * 0.2f);
+    WF32(g_base, wheel + 336u + 20u, 0.9f + upos(rng) * 0.1f);
+    WF32(g_base, wheel + 336u + 24u, uf(rng) * 0.2f);
+    WF32(g_base, wheel + 336u + 28u, 0.0f);
+    WF32(g_base, wheel + 0u, upos(rng) * 0.2f);
+    WF32(g_base, wheel + 4u, uf(rng));
+    WF32(g_base, wheel + 24u, upos(rng) * 0.3f);
+    WF32(g_base, wheel + 48u, uf(rng) * 0.05f);
+    WF32(g_base, wheel + 724u, 0.0f);
+    WF32(g_base, wheel + 816u, 0.30f + upos(rng) * 0.1f);
+    WF32(g_base, wheel + 824u, uf(rng) * 0.2f);
+    WF32(g_base, wheel + 868u, 0.25f + upos(rng) * 0.2f);
+    WF32(g_base, wheel + 956u, 0.20f + upos(rng) * 0.2f);
+    WF32(g_base, wheel + 992u, uf(rng) * 0.1f);
+    WF32(g_base, wheel + 1000u, uf(rng) * 0.1f);
+    WF32(g_base, wheel + 192u, uf(rng)); WF32(g_base, wheel + 196u, 1.0f); WF32(g_base, wheel + 200u, uf(rng));
+
+    // Hit plane object: populate non-zero vertex 0 at hit_obj+0..15 (used as v57 plane origin)
+    WF32(g_base, hit_obj + 0u, uf(rng) * 1.5f);
+    WF32(g_base, hit_obj + 4u, uf(rng) * 0.5f);
+    WF32(g_base, hit_obj + 8u, uf(rng) * 1.5f);
+    WF32(g_base, hit_obj + 12u, 1.0f);
+    WF32(g_base, hit_obj + 16u, uf(rng) * 0.2f);
+    WF32(g_base, hit_obj + 20u, 0.9f + upos(rng) * 0.1f);
+    WF32(g_base, hit_obj + 24u, uf(rng) * 0.2f);
+    WF32(g_base, hit_obj + 28u, 0.0f);
+    // Exercise non-splatted rdata threshold on select cases to verify Lane 0 (word 3) extraction of v30_out.
+    WF32(g_base, 0x834A9AF0u + 12u, (i % 13 == 0) ? 1.5f : 0.25f);
+
+    g_d46ad0_ret = (i % 3 == 0) ? 1u : 0u;
+    g_d4a208_out[0] = (i % 4 == 0) ? uf(rng) * 0.01f : 0.0f;
+    g_d4a208_out[1] = uf(rng) * 0.05f;
+    g_d4a208_out[2] = uf(rng) * 0.05f;
+    g_vc4_out[0] = uf(rng);
+    g_vc4_out[1] = uf(rng);
+    g_vc4_out[2] = uf(rng);
+
+    std::vector<uint8_t> car_init(g_base + car, g_base + car + kCarSize);
+
+    // Reference (poison volatile v1 to catch any uninitialized register pass-through)
+    g_calls.clear();
+    PPCContext c_ref{};
+    c_ref.r1.u32 = kStackTop;
+    c_ref.r3.u32 = car;
+    c_ref.r4.u32 = widx;
+    c_ref.lr = 0x82D20999ull;
+    c_ref.v1.f32[0] = 11.0f; c_ref.v1.f32[1] = 22.0f; c_ref.v1.f32[2] = 33.0f; c_ref.v1.f32[3] = 44.0f;
+    __imp__sub_82D2D730(c_ref, g_base);
+    auto calls_ref = g_calls;
+    std::vector<uint8_t> car_ref(g_base + car, g_base + car + kCarSize);
+
+    // Restore & Native
+    std::memcpy(g_base + car, car_init.data(), kCarSize);
+    g_calls.clear();
+    PPCContext c_nat{};
+    c_nat.r1.u32 = kStackTop;
+    c_nat.r3.u32 = car;
+    c_nat.r4.u32 = widx;
+    c_nat.lr = 0x82D20999ull;
+    c_nat.v1.f32[0] = -99.0f; c_nat.v1.f32[1] = -88.0f; c_nat.v1.f32[2] = -77.0f; c_nat.v1.f32[3] = -66.0f;
+    fh1::fisica2::ActualizarContactoSuspension(c_nat, g_base);
+    auto calls_nat = g_calls;
+
+    const bool ok = (calls_ref == calls_nat) &&
+                    (std::memcmp(car_ref.data(), g_base + car, kCarSize) == 0) &&
+                    (c_ref.r1.u32 == c_nat.r1.u32) && (c_ref.lr == c_nat.lr);
+    if (!ok) {
+      std::fprintf(stderr, "FAIL sub_82D2D730 case %d (widx=%u):\n", i, widx);
+      std::fprintf(stderr, "  calls: ref=%zu nat=%zu\n", calls_ref.size(), calls_nat.size());
+      for (size_t k = 0; k < std::min(calls_ref.size(), calls_nat.size()); ++k) {
+        if (!(calls_ref[k] == calls_nat[k])) {
+          std::fprintf(stderr, "  call[%zu]: ref=(%u,0x%X,0x%X,0x%X) nat=(%u,0x%X,0x%X,0x%X)\n",
+                       k, calls_ref[k].which, calls_ref[k].r3, calls_ref[k].lr, calls_ref[k].extra,
+                       calls_nat[k].which, calls_nat[k].r3, calls_nat[k].lr, calls_nat[k].extra);
+        }
+      }
+      int shown = 0;
+      for (size_t off = 0; off < kCarSize && shown < 24; off += 4) {
+        uint32_t a, b;
+        std::memcpy(&a, car_ref.data() + off, 4);
+        std::memcpy(&b, g_base + car + off, 4);
+        if (a != b) {
+          std::fprintf(stderr, "  car+0x%zx (wheel+%td): ref=0x%08X nat=0x%08X\n",
+                       off, ptrdiff_t(off) - ptrdiff_t(6704u + (widx << 10)),
+                       __builtin_bswap32(a), __builtin_bswap32(b));
+          ++shown;
+        }
+      }
+      return false;
+    }
+
+    if (i % 10 == 0 || i % 8 == 0) ++hit_no_contact;
+    else if (g_base[wheel + 796u] == 0u) ++hit_miss;
+    else ++hit_contact;
+    for (const auto& cl : calls_ref) {
+      if (cl.which == 4u) ++hit_bump;
+      if (cl.which == 22u && g_d46ad0_ret) ++hit_46ad0;
+      if (cl.which == 20u) ++hit_4a208;
+    }
+  }
+
+  WF32(g_base, 0x834A9AF0u + 12u, 0.25f);  // restore rdata after loop
+  // Host benchmark on active contact path
+  constexpr int kBench = 200000;
+  g_record_calls = false;
+  const uint32_t w0 = car + 6704u;
+  W8(g_base, w0 + 796u, 1u);
+  W32(g_base, w0 + 340u, hit_obj);
+  WF32(g_base, w0 + 0u, 0.1f);
+  WF32(g_base, w0 + 24u, 0.1f);
+  WF32(g_base, w0 + 48u, 0.0f);
+  WF32(g_base, w0 + 816u, 0.35f);
+  WF32(g_base, w0 + 824u, 0.05f);
+  WF32(g_base, w0 + 868u, 0.35f);
+  WF32(g_base, w0 + 956u, 0.25f);
+  WF32(g_base, hit_obj + 16u, 0.0f);
+  WF32(g_base, hit_obj + 20u, 1.0f);
+  WF32(g_base, hit_obj + 24u, 0.0f);
+  PPCContext cb{};
+  cb.r1.u32 = kStackTop;
+  auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBench; ++i) {
+    W8(g_base, w0 + 796u, 1u);
+    cb.r3.u32 = car; cb.r4.u32 = 0u;
+    __imp__sub_82D2D730(cb, g_base);
+  }
+  auto t1 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBench; ++i) {
+    W8(g_base, w0 + 796u, 1u);
+    cb.r3.u32 = car; cb.r4.u32 = 0u;
+    fh1::fisica2::ActualizarContactoSuspension(cb, g_base);
+  }
+  auto t2 = std::chrono::steady_clock::now();
+  g_record_calls = true;
+  const double ms_ref = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const double ms_nat = std::chrono::duration<double, std::milli>(t2 - t1).count();
+  std::printf("PASS sub_82D2D730 (wheel contact): %d cases 100%% bit-exact "
+              "(cov: no_c=%d miss=%d hit=%d bump=%d 46ad0=%d 4a208=%d) "
+              "| host bench: ref=%.2fms nat=%.2fms (%.2fx)\n",
+              kCases, hit_no_contact, hit_miss, hit_contact, hit_bump, hit_46ad0, hit_4a208,
+              ms_ref, ms_nat, ms_ref / ms_nat);
+  return true;
+}
+
+bool TestFullWheelForces() {
+  const uint32_t car = kArena;
+  const uint32_t wheel = kArena + 0x4000u;
+  const uint32_t table = kArena + 0x8000u;
+  const uint32_t mgr = kArena + 0x18000u;
+  const uint32_t surfs = kArena + 0x1A000u;
+  const uint32_t vt = kArena + 0x1E000u;
+  const uint32_t out_f = kArena + 0x1F000u;
+  const uint32_t out_t = kArena + 0x1F020u;
+  const uint32_t p6144 = kArena + 0x1F100u;
+
+  std::memset(g_base + car, 0, 0x2000u);
+  std::memset(g_base + wheel, 0, 1024u);
+  std::memset(g_base + table, 0, 0x4000u);
+  std::memset(g_base + surfs, 0, 4u * 284u);
+  std::memset(g_base + p6144, 0, 512u);
+
+  W32(g_base, vt + 1192u, kVc1Addr);
+  W32(g_base, vt + 180u, kVc2Addr);
+  W32(g_base, vt + 344u, kVc3Addr);
+  W32(g_base, mgr + 48u, surfs);
+  W32(g_base, mgr + 52u, surfs + 4u * 284u);
+
+  // Fill tire force tables (same layout as TestTireEvaluator)
+  auto fill_table = [&](uint32_t base_t) {
+    WF32(g_base, base_t + 0u, 1000.0f);
+    WF32(g_base, base_t + 12u, 6000.0f);
+    WF32(g_base, base_t + 16u, 1250.0f);
+    WF32(g_base, base_t + 20u, 1.0f / 1250.0f);
+    W32(g_base, base_t + 24u, 5u);
+    WF32(g_base, base_t + 28u, 0.0f);
+    WF32(g_base, base_t + 32u, 2.0f);
+    WF32(g_base, base_t + 36u, 0.5f);
+    WF32(g_base, base_t + 40u, 2.0f);
+    W32(g_base, base_t + 44u, 5u);
+    for (uint32_t r = 0; r < 5u; ++r) {
+      WF32(g_base, base_t + r * 808u + 48u, 0.08f + r * 0.01f);
+      WF32(g_base, base_t + r * 808u + 52u, 1.1f + r * 0.05f);
+      for (uint32_t c = 0; c < 6u; ++c) {
+        WF32(g_base, base_t + ((r * 202u + c + 14u) << 2), 0.7f + 0.1f * c + 0.02f * r);
+        WF32(g_base, base_t + ((r * 202u + c + 114u) << 2), 0.8f + 0.09f * c + 0.03f * r);
+      }
+    }
+  };
+  fill_table(table + 36u);
+  fill_table(table + 1700u);
+
+  for (uint32_t s = 0; s < 4u; ++s) {
+    const uint32_t sp = surfs + s * 284u;
+    WF32(g_base, sp + 4u, 0.9f + 0.05f * s);
+    WF32(g_base, sp + 12u, 0.2f * s);
+    WF32(g_base, sp + 20u, 2.5f + s);
+    WF32(g_base, sp + 28u, 0.95f);
+    WF32(g_base, sp + 32u, 0.05f * s);
+    WF32(g_base, sp + 36u, 0.1f * s);
+    WF32(g_base, sp + 60u, 0.5f); WF32(g_base, sp + 64u, 0.1f);
+    WF32(g_base, sp + 68u, 0.2f); WF32(g_base, sp + 72u, 3.0f);
+    WF32(g_base, sp + 76u, 0.4f); WF32(g_base, sp + 80u, 0.5f);
+    WF32(g_base, sp + 84u, 0.2f); WF32(g_base, sp + 88u, 2.5f);
+    WF32(g_base, sp + 92u, 0.05f); WF32(g_base, sp + 96u, 0.15f);
+    WF32(g_base, sp + 100u, 0.35f); WF32(g_base, sp + 104u, 0.25f);
+    WF32(g_base, sp + 108u, 5.0f); WF32(g_base, sp + 112u, 30.0f);
+    WF32(g_base, sp + 116u, 0.2f); WF32(g_base, sp + 120u, 0.8f);
+  }
+
+  W32(g_base, car + 368u, mgr);
+  W32(g_base, car + 2768u, vt);
+  W32(g_base, car + 6144u, p6144);
+  WF32(g_base, car + 352u, 1450.0f);
+  WF32(g_base, car + 5896u, 12.0f);
+  WF32(g_base, car + 2772u, 25.0f);
+  WF32(g_base, car + 2852u, 80.0f);
+  WF32(g_base, car + 6112u, 0.7f);
+  WF32(g_base, car + 6116u, 0.1f);
+  WF32(g_base, car + 6120u, 1.5f);
+  WF32(g_base, car + 6124u, 2.0f);
+  WF32(g_base, car + 6128u, 25.0f);
+  WF32(g_base, car + 6688u, 0.4f);
+  WF32(g_base, 0x834AA248u + 344u, 0.2f);
+  WF32(g_base, 0x834AA248u + 352u, 1.15f);
+  WF32(g_base, 0x834AA248u + 356u, 4.0f);
+
+  std::mt19937_64 rng(0xD36DF812345ull);
+  std::uniform_real_distribution<float> uf(-3.0f, 3.0f);
+  std::uniform_real_distribution<float> uload(0.0f, 4000.0f);
+
+  constexpr int kCases = 4000;
+  int hit_zero = 0, hit_pos = 0, hit_neg = 0;
+
+  for (int i = 0; i < kCases; ++i) {
+    W8(g_base, wheel + 796u, (i % 10 == 0) ? 0u : 1u);
+    W8(g_base, wheel + 337u, uint8_t(i & 3));
+    W32(g_base, wheel + 1008u, table);
+    W32(g_base, wheel + 800u, uint32_t(i & 3));
+    W32(g_base, wheel + 808u, uint32_t(i & 1));
+    WF32(g_base, wheel + 12u, uf(rng) * 30.0f);
+    WF32(g_base, wheel + 76u, 1.0f);
+    WF32(g_base, wheel + 80u, 1.05f);
+    WF32(g_base, wheel + 84u, 0.98f);
+    WF32(g_base, wheel + 88u, 0.2f);
+    WF32(g_base, wheel + 92u, 0.15f);
+    WF32(g_base, wheel + 96u, 1.1f);
+    WF32(g_base, wheel + 100u, 1.0f);
+    WF32(g_base, wheel + 104u, 1.02f);
+    WF32(g_base, wheel + 108u, 1.0f);
+    WF32(g_base, wheel + 156u, 0.1f + (i % 5) * 0.1f);
+    WF32(g_base, wheel + 160u, 0.1f + (i % 7) * 0.08f);
+    WF32(g_base, wheel + 176u, 0.0f); WF32(g_base, wheel + 180u, 1.0f); WF32(g_base, wheel + 184u, 0.0f);
+    WF32(g_base, wheel + 208u, uf(rng)); WF32(g_base, wheel + 212u, uf(rng)); WF32(g_base, wheel + 216u, uf(rng));
+    WF32(g_base, wheel + 256u, uf(rng)); WF32(g_base, wheel + 260u, 1.0f); WF32(g_base, wheel + 264u, uf(rng));
+    WF32(g_base, wheel + 676u, uload(rng));
+    WF32(g_base, wheel + 700u, (i % 7 == 0) ? -5000.0f : uload(rng) * 0.5f);
+    WF32(g_base, wheel + 816u, 0.34f);
+    WF32(g_base, wheel + 820u, 0.5f);
+
+    WF32(g_base, car + 128u, 0.0f); WF32(g_base, car + 132u, 1.0f); WF32(g_base, car + 136u, 0.0f);
+    WF32(g_base, car + 176u, uf(rng)); WF32(g_base, car + 180u, uf(rng)); WF32(g_base, car + 184u, uf(rng));
+    WF32(g_base, car + 192u, uf(rng) * 15.0f); WF32(g_base, car + 196u, uf(rng) * 2.0f); WF32(g_base, car + 200u, uf(rng) * 15.0f);
+    WF32(g_base, car + 208u, uf(rng) * 0.5f); WF32(g_base, car + 212u, uf(rng) * 0.5f); WF32(g_base, car + 216u, uf(rng) * 0.5f);
+
+    g_vc1_ret = 1.05;
+    g_vc2_ret = uint32_t(i & 1);
+    g_vc3_ret = 15.0;
+    g_d24150_ret = 0.9f + 0.05f * float(i & 3);
+    g_d24208_ret = 0.8f + 0.04f * float(i & 3);
+    const float dt = 1.0f / 60.0f;
+
+    std::vector<uint8_t> wheel_init(g_base + wheel, g_base + wheel + 1024u);
+    std::vector<uint8_t> p6144_init(g_base + p6144, g_base + p6144 + 512u);
+
+    std::memset(g_base + out_f, 0xCC, 16u);
+    std::memset(g_base + out_t, 0xCC, 16u);
+    g_calls.clear();
+    PPCContext c_ref{};
+    c_ref.r1.u32 = kStackTop;
+    c_ref.r3.u32 = car; c_ref.r4.u32 = out_f; c_ref.r5.u32 = out_t; c_ref.r6.u32 = wheel;
+    c_ref.f1.f64 = double(dt);
+    c_ref.lr = 0x82D30888ull;
+    __imp__sub_82D36DF8(c_ref, g_base);
+    auto calls_ref = g_calls;
+    std::vector<uint8_t> wheel_ref(g_base + wheel, g_base + wheel + 1024u);
+    std::vector<uint8_t> p6144_ref(g_base + p6144, g_base + p6144 + 512u);
+    std::vector<uint8_t> outf_ref(g_base + out_f, g_base + out_f + 16u);
+    std::vector<uint8_t> outt_ref(g_base + out_t, g_base + out_t + 16u);
+
+    std::memcpy(g_base + wheel, wheel_init.data(), 1024u);
+    std::memcpy(g_base + p6144, p6144_init.data(), 512u);
+    std::memset(g_base + out_f, 0xCC, 16u);
+    std::memset(g_base + out_t, 0xCC, 16u);
+    g_calls.clear();
+    PPCContext c_nat{};
+    c_nat.r1.u32 = kStackTop;
+    c_nat.r3.u32 = car; c_nat.r4.u32 = out_f; c_nat.r5.u32 = out_t; c_nat.r6.u32 = wheel;
+    c_nat.f1.f64 = double(dt);
+    c_nat.lr = 0x82D30888ull;
+    fh1::fisica2::EvaluarFuerzasRuedaCompleta(c_nat, g_base);
+    auto calls_nat = g_calls;
+
+    const bool ok = (calls_ref == calls_nat) &&
+                    (std::memcmp(wheel_ref.data(), g_base + wheel, 1024u) == 0) &&
+                    (std::memcmp(p6144_ref.data(), g_base + p6144, 512u) == 0) &&
+                    (std::memcmp(outf_ref.data(), g_base + out_f, 16u) == 0) &&
+                    (std::memcmp(outt_ref.data(), g_base + out_t, 16u) == 0) &&
+                    (c_ref.r1.u32 == c_nat.r1.u32) && (c_ref.lr == c_nat.lr);
+    if (!ok) {
+      std::fprintf(stderr, "FAIL sub_82D36DF8 case %d (r1=%X/%X lr=%llX/%llX):\n",
+                   i, c_ref.r1.u32, c_nat.r1.u32,
+                   (unsigned long long)c_ref.lr, (unsigned long long)c_nat.lr);
+      std::fprintf(stderr, "  calls: ref=%zu nat=%zu\n", calls_ref.size(), calls_nat.size());
+      for (size_t k = 0; k < std::min(calls_ref.size(), calls_nat.size()); ++k) {
+        if (!(calls_ref[k] == calls_nat[k])) {
+          std::fprintf(stderr, "  call[%zu]: ref=(%u,0x%X,0x%X,0x%X) nat=(%u,0x%X,0x%X,0x%X)\n",
+                       k, calls_ref[k].which, calls_ref[k].r3, calls_ref[k].lr, calls_ref[k].extra,
+                       calls_nat[k].which, calls_nat[k].r3, calls_nat[k].lr, calls_nat[k].extra);
+        }
+      }
+      for (size_t off = 0; off < 16u; off += 4) {
+        uint32_t a, b;
+        std::memcpy(&a, outf_ref.data() + off, 4);
+        std::memcpy(&b, g_base + out_f + off, 4);
+        if (a != b) std::fprintf(stderr, "  out_f+%zu: ref=0x%08X nat=0x%08X\n", off, __builtin_bswap32(a), __builtin_bswap32(b));
+        std::memcpy(&a, outt_ref.data() + off, 4);
+        std::memcpy(&b, g_base + out_t + off, 4);
+        if (a != b) std::fprintf(stderr, "  out_t+%zu: ref=0x%08X nat=0x%08X\n", off, __builtin_bswap32(a), __builtin_bswap32(b));
+      }
+      int shown = 0;
+      for (size_t off = 0; off < 1024u && shown < 20; off += 4) {
+        uint32_t a, b;
+        std::memcpy(&a, wheel_ref.data() + off, 4);
+        std::memcpy(&b, g_base + wheel + off, 4);
+        if (a != b) {
+          std::fprintf(stderr, "  wheel+%zu: ref=0x%08X nat=0x%08X\n", off, __builtin_bswap32(a), __builtin_bswap32(b));
+          ++shown;
+        }
+      }
+      return false;
+    }
+    if (i % 10 == 0) ++hit_zero;
+    else {
+      bool saw_pos = false;
+      for (const auto& cl : calls_ref) if (cl.which == 33u) saw_pos = true;
+      if (saw_pos) ++hit_pos; else ++hit_neg;
+    }
+  }
+
+  // Host benchmark
+  constexpr int kBench = 100000;
+  g_record_calls = false;
+  W8(g_base, wheel + 796u, 1u);
+  WF32(g_base, wheel + 676u, 2500.0f);
+  WF32(g_base, wheel + 700u, 500.0f);
+  PPCContext cb{};
+  cb.r1.u32 = kStackTop;
+  auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBench; ++i) {
+    cb.r3.u32 = car; cb.r4.u32 = out_f; cb.r5.u32 = out_t; cb.r6.u32 = wheel;
+    cb.f1.f64 = 1.0 / 60.0;
+    __imp__sub_82D36DF8(cb, g_base);
+  }
+  auto t1 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBench; ++i) {
+    cb.r3.u32 = car; cb.r4.u32 = out_f; cb.r5.u32 = out_t; cb.r6.u32 = wheel;
+    cb.f1.f64 = 1.0 / 60.0;
+    fh1::fisica2::EvaluarFuerzasRuedaCompleta(cb, g_base);
+  }
+  auto t2 = std::chrono::steady_clock::now();
+  g_record_calls = true;
+  const double ms_ref = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const double ms_nat = std::chrono::duration<double, std::milli>(t2 - t1).count();
+  std::printf("PASS sub_82D36DF8 (full wheel force): %d cases 100%% bit-exact "
+              "(cov: zero=%d pos=%d neg=%d) | host bench: ref=%.2fms nat=%.2fms (%.2fx)\n",
+              kCases, hit_zero, hit_pos, hit_neg, ms_ref, ms_nat, ms_ref / ms_nat);
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -710,11 +1281,14 @@ int main() {
   RegisterIndirect(g_base, kVc1Addr, &MockVc1);
   RegisterIndirect(g_base, kVc2Addr, &MockVc2);
   RegisterIndirect(g_base, kVc3Addr, &MockVc3);
+  RegisterIndirect(g_base, kVc4Addr, &MockVc4);
 
   bool ok = true;
   ok = TestAtan2() && ok;
   ok = TestTimeOfDay() && ok;
   ok = TestTireEvaluator() && ok;
+  ok = TestWheelContact() && ok;
+  ok = TestFullWheelForces() && ok;
 
   munmap(g_base, 0x100000000ull);
   return ok ? 0 : 1;

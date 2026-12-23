@@ -2485,6 +2485,123 @@ def pass_localarr(text):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# pass: localarr2 — scalarize a 2-element local array with dynamic-index writes (W7)
+
+_LOCALARR2_FORBIDDEN_RHS_RE = re.compile(r'\b(texture\w*|texelFetch\w*|dFdx|dFdy|fwidth|discard|return)\b')
+
+
+def _localarr2_simple_idx(idx):
+    """A literal, a variable/selector (`_969`, `_853.w`), or nested conversions of one (`uint(float(_969))`)."""
+    s = idx.strip()
+    while True:
+        m = re.match(r'^(?:uint|int|float)\((.*)\)$', s)
+        if not m or matching(s, s.index('('), '(', ')') != len(s) - 1:
+            break
+        s = m.group(1).strip()
+    return bool(re.fullmatch(r'\d+u?|[\w.]+', s))
+
+
+def pass_localarr2(text):
+    """Like localarr, but also for a 2-element local array written at a dynamic index (`_196[_969] = _639.xyz;`)
+    (e.g. ps_BAFFA60E19C69253, 1024 B/warp scratch). The array becomes two locals `arr_0`/`arr_1`: a constant-index
+    read/write names one local; a dynamic read `arr[idx]` is `((uint(idx) == 0u) ? arr_0 : arr_1)` (the same select
+    localarr uses, so an out-of-range dynamic read names element 1 exactly as the literal-write form did); a
+    dynamic write `arr[idx]<swz> <op>= rhs;` on its own line becomes
+    `if (uint(idx) == 0u) { arr_0<swz> <op>= rhs; } else if (uint(idx) == 1u) { arr_1<swz> <op>= rhs; }`,
+    which is a no-op for an index outside {0, 1} (the GLSL/SPIR-V result there is undefined; no element is
+    invented). Only a simple index expression (a variable, a selector, `uint(x)`/`int(x)`, a literal), a
+    derivative/texture-free right-hand side evaluated in both arms, and uses that are all `arr[...]` reads or
+    such whole-line writes qualify; anything else (++/--, a write sharing its statement, a whole-array use)
+    leaves the array alone.
+
+    In a shader with a loop the index wraps (`& 1u`): XenosRecomp's cube() stores each direction at `cubeIndex++`, so
+    FH1's two environment prefilters (4096 fetches a texel) count far past the array, and without the wrap every fetch
+    after the second read the same direction. The renderer's CorregirIndiceCuboEnBucle does this for the unsplit text."""
+    def body(b):
+        envolver = 'for (' in b
+        for m in reversed(list(_LOCALARR_DECL_RE.finditer(b))):
+            ind, ty, var, args_s = m.groups()
+            args = _split_args(args_s)
+            if len(args) != 2 or f'{var}_0' in b or f'{var}_1' in b:
+                continue
+            v0, v1 = args[0].strip(), args[1].strip()
+            var_re = re.compile(r'(?<![\w.])' + re.escape(var) + r'\b')
+            edits = [(m.start(), m.end(), f'{ind}{ty} {var}_0 = {v0};\n{ind}{ty} {var}_1 = {v1};')]
+            ok = True
+            handled_write_spans = []
+            for um in var_re.finditer(b):
+                if m.start() <= um.start() < m.end():
+                    continue
+                if any(s <= um.start() < e for s, e in handled_write_spans):
+                    continue  # the use is the right-hand side of a write already rewritten below (checked there)
+                if um.end() >= len(b) or b[um.end()] != '[':
+                    ok = False
+                    break
+                cb = matching(b, um.end(), '[', ']')
+                if cb < 0:
+                    ok = False
+                    break
+                idx = b[um.end() + 1:cb].strip()
+                if var_re.search(idx) or not _localarr2_simple_idx(idx):
+                    ok = False
+                    break
+                if envolver and idx not in ('0', '0u', '1', '1u'):
+                    idx = f'({idx}) & 1u'
+                swz_m = re.match(r'\.[xyzw]+', b[cb + 1:])
+                swz = swz_m.group(0) if swz_m else ''
+                after_i = cb + 1 + len(swz)
+                after = b[after_i:after_i + 24]
+                # assignment operator text; a '==' comparison never matches (the (?!=))
+                op_m = re.match(r'\s*((?:<<|>>|[-+*/%&|^])?=(?!=))', after)
+                prefix_inc = re.search(r'(?:\+\+|--)\s*$', b[max(0, um.start() - 4):um.start()])
+                suffix_inc = re.match(r'\s*(?:\+\+|--)', b[after_i:])
+                if prefix_inc or suffix_inc:
+                    ok = False
+                    break
+                if op_m and after.lstrip().startswith(('=', '+', '-', '*', '/', '%', '&', '|', '^', '<', '>')):
+                    # a write: must be the whole statement on its own line
+                    line_start = b.rfind('\n', 0, um.start()) + 1
+                    if b[line_start:um.start()].strip():
+                        ok = False
+                        break
+                    semi = b.find(';', after_i)
+                    if semi < 0:
+                        ok = False
+                        break
+                    stmt = b[line_start:semi + 1]
+                    op = op_m.group(1)
+                    eq = (after_i - line_start) + op_m.start(1)
+                    rhs = stmt[eq + len(op):-1].strip()
+                    if var_re.search(rhs) or _LOCALARR2_FORBIDDEN_RHS_RE.search(rhs) or '\n' in stmt.strip():
+                        ok = False
+                        break
+                    if idx in ('0', '0u'):
+                        rep = f'{ind}{var}_0{swz} {op} {rhs};'
+                    elif idx in ('1', '1u'):
+                        rep = f'{ind}{var}_1{swz} {op} {rhs};'
+                    else:
+                        rep = (f'{ind}if (uint({idx}) == 0u) {{ {var}_0{swz} {op} {rhs}; }} '
+                               f'else if (uint({idx}) == 1u) {{ {var}_1{swz} {op} {rhs}; }}')
+                    edits.append((line_start, semi + 1, rep))
+                    handled_write_spans.append((line_start, semi + 1))
+                else:
+                    if idx in ('0', '0u'):
+                        rep = f'{var}_0{swz}'
+                    elif idx in ('1', '1u'):
+                        rep = f'{var}_1{swz}'
+                    else:
+                        rep = f'((uint({idx}) == 0u) ? {var}_0{swz} : {var}_1{swz})'
+                    edits.append((um.start(), after_i, rep))
+            if not ok or not handled_write_spans:
+                continue  # no dynamic write: localarr's form (literal writes only)
+            edits.sort(key=lambda x: x[0], reverse=True)
+            for s, e, rep in edits:
+                b = b[:s] + rep + b[e:]
+        return b
+    return map_main(text, body)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # pass: fltclamp — simplify half-bounded clamp(..., -FLT_MAX, FLT_MAX) to min/max (2026-11-24)
 
 _FLTCLAMP_DEF_RE = re.compile(
@@ -2634,6 +2751,294 @@ def pass_invariant(text):
     return insert_globals(text, 'invariant gl_Position;')
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# shared helper declarations for packed FP16 passes (uam patches 15-19: dk_h2op + TEXS.F16/TLDS.F16)
+
+DK_H2_DECL = (
+    '#ifndef DK_H2_OP_DEFS\n'
+    '#define DK_H2_OP_DEFS 1\n'
+    '#define DK_H2_ADD 0u\n'
+    '#define DK_H2_MUL 1u\n'
+    '#define DK_H2_FMA 2u\n'
+    '#define DK_H2_F32 1u\n'
+    '#define DK_H2_YY 3u\n'
+    '#define DK_H2_SWA(s) ((s) << 2)\n'
+    '#define DK_H2_SWB(s) ((s) << 4)\n'
+    '#define DK_H2_OUTF 16384u\n'
+    '#define DK_H2_PACK 32768u\n'
+    '#endif\n'
+)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: blockfetch_fp16 — packed FP16 (TLDS.F16 + HFMA2/HADD2) for 16-tap RMS block-fetch downsample (n764)
+
+_BLOCKFETCH_WAVE_RE = re.compile(
+    r'([ \t]*)\{\n'
+    r'(?:[ \t]*vec4 _t[0-3] = texelFetch\(dk_tex_b0, clamp\(_dk_tap_i \+ ivec2\(\d+, \d+\), ivec2\(0\), _dk_tap_max\), 0\);\n){4}'
+    r'[ \t]*_dk_tap_rgb \+= \(_t0\.xyz \* _t0\.xyz\) \+ \(_t1\.xyz \* _t1\.xyz\) \+ \(_t2\.xyz \* _t2\.xyz\) \+ \(_t3\.xyz \* _t3\.xyz\);\n'
+    r'[ \t]*_dk_tap_w \+= \(_t0\.w \+ _t1\.w\) \+ \(_t2\.w \+ _t3\.w\);\n'
+    r'[ \t]*\}'
+)
+_BLOCKFETCH_ACC_INIT_RE = re.compile(
+    r'^([ \t]*)vec3 _dk_tap_rgb = vec3\(0\.0\);\n[ \t]*float _dk_tap_w = 0\.0;$', re.M)
+_BLOCKFETCH_EPILOGUE_RE = re.compile(
+    r'^([ \t]*)vec3 (_\d+) = _dk_tap_rgb \* vec3\(0\.0625\);\n'
+    r'[ \t]*float (_\d+) = _dk_tap_w \* 0\.0625;$', re.M)
+
+
+def pass_blockfetch_fp16(text):
+    """Rewrite a 16-tap RMS texelFetch block-fetch shader (output of pass_blockfetch, e.g. ps_3290EE18EEC71B83) to
+    packed sm_53 FP16 using dk_h2op(H2_PACK) (which uam patch 19 fuses into TLDS.F16) and HFMA2/HADD2 accumulators.
+    Scales by 0.0625 in FP16 and unpacks via H2_ADD | H2_OUTF before sqrt(abs(...)) and alpha/output-trim epilogue."""
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    body = text[a:b]
+    if '_dk_tap_rgb' not in body or '_dk_tap_w' not in body or 'dk_h2op(' in body:
+        return text
+    m_init = _BLOCKFETCH_ACC_INIT_RE.search(body)
+    m_epi = _BLOCKFETCH_EPILOGUE_RE.search(body)
+    waves = list(_BLOCKFETCH_WAVE_RE.finditer(body))
+    if not m_init or not m_epi or len(waves) != 4:
+        return text
+    # Verify _dk_tap_rgb and _dk_tap_w do not appear outside the matched init, 4 waves, and epilogue.
+    masked = body
+    for s, e in sorted([(m_init.start(), m_init.end()), (m_epi.start(), m_epi.end())] +
+                       [(w.start(), w.end()) for w in waves], reverse=True):
+        masked = masked[:s] + masked[e:]
+    if '_dk_tap_rgb' in masked or '_dk_tap_w' in masked:
+        return text
+    ind = m_init.group(1)
+    rgb_out, w_out = m_epi.group(2), m_epi.group(3)
+    edits = []
+    edits.append((m_init.start(), m_init.end(),
+                  f'{ind}uint _dk_h2_rg = 0u;\n'
+                  f'{ind}uint _dk_h2_b2 = 0u;\n'
+                  f'{ind}uint _dk_h2_aw = 0u;'))
+    for w in waves:
+        wind = w.group(1)
+        fetches = re.findall(r'texelFetch\(dk_tex_b0, clamp\(_dk_tap_i \+ ivec2\(\d+, \d+\), ivec2\(0\), _dk_tap_max\), 0\)', w.group(0))
+        if len(fetches) != 4:
+            return text
+        lines = [f'{wind}{{']
+        for half in (0, 2):
+            for k in (half, half + 1):
+                lines.append(f'{wind}    vec4 _t{k} = {fetches[k]};')
+                lines.append(f'{wind}    uint _rg{k} = dk_h2op(DK_H2_PACK, floatBitsToUint(_t{k}.x), floatBitsToUint(_t{k}.y), 0u);')
+                lines.append(f'{wind}    uint _ba{k} = dk_h2op(DK_H2_PACK, floatBitsToUint(_t{k}.z), floatBitsToUint(_t{k}.w), 0u);')
+            for k in (half, half + 1):
+                lines.append(f'{wind}    _dk_h2_rg = dk_h2op(DK_H2_FMA, _rg{k}, _rg{k}, _dk_h2_rg);')
+                lines.append(f'{wind}    _dk_h2_b2 = dk_h2op(DK_H2_FMA, _ba{k}, _ba{k}, _dk_h2_b2);')
+                lines.append(f'{wind}    _dk_h2_aw = dk_h2op(DK_H2_ADD, _ba{k}, _dk_h2_aw, 0u);')
+        lines.append(f'{wind}}}')
+        edits.append((w.start(), w.end(), '\n'.join(lines)))
+    edits.append((m_epi.start(), m_epi.end(),
+                  f'{ind}uint _dk_h2_rg_s = dk_h2op(DK_H2_MUL | DK_H2_SWB(DK_H2_F32), _dk_h2_rg, floatBitsToUint(0.0625), 0u);\n'
+                  f'{ind}uint _dk_h2_b2_s = dk_h2op(DK_H2_MUL | DK_H2_SWB(DK_H2_F32), _dk_h2_b2, floatBitsToUint(0.0625), 0u);\n'
+                  f'{ind}uint _dk_h2_aw_s = dk_h2op(DK_H2_MUL | DK_H2_SWB(DK_H2_F32), _dk_h2_aw, floatBitsToUint(0.0625), 0u);\n'
+                  f'{ind}vec3 {rgb_out} = vec3(uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF, _dk_h2_rg_s, 0u, 0u)), '
+                  f'uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF | DK_H2_SWA(DK_H2_YY), _dk_h2_rg_s, 0u, 0u)), '
+                  f'uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF, _dk_h2_b2_s, 0u, 0u)));\n'
+                  f'{ind}float {w_out} = uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF | DK_H2_SWA(DK_H2_YY), _dk_h2_aw_s, 0u, 0u));'))
+    edits.sort(key=lambda x: x[0], reverse=True)
+    new_body = body
+    for s, e, rep in edits:
+        new_body = new_body[:s] + rep + new_body[e:]
+    return insert_globals(text[:a] + new_body + text[b:], DK_H2_DECL)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: fp16_final_comp — packed FP16 (TEXS.F16 + HFMA2/HMUL2) for n715 final composite (ps_2F8EB954DA5B553C)
+
+_FINAL_COMP_BLOCK = (
+    '    vec4 _196 = texture(dk_tex_b1, ((_170.xy * _161.zz) + DK_IN_in_var_TEXCOORD0.xy).xy);\n'
+    '    vec4 _201 = texture(dk_tex_b1, _180.yx);\n'
+    '    vec4 _206 = texture(dk_tex_b1, _180.zw);\n'
+    '    vec4 _211 = texture(dk_tex_b1, _177.zw);\n'
+    '    vec4 _215 = texture(dk_tex_b1, DK_IN_in_var_TEXCOORD0.xy);\n'
+    '    vec4 _220 = texture(dk_tex_b1, _177.yx);\n'
+    '    vec4 _232 = texture(dk_tex_b2, DK_IN_in_var_TEXCOORD0.zw);\n'
+    '    float _234 = _215.w;\n'
+    '    vec4 _237;\n'
+    '    _237.w = float(_220.w != _234);\n'
+    '    float _240 = float(_211.w != _234);\n'
+    '    vec4 _241;\n'
+    '    _241.w = _240;\n'
+    '    vec2 _246 = DK_IN_in_var_TEXCOORD1.xy + g_UboPixel.v[35u].xy;\n'
+    '    vec4 _247 = vec4(_246.x, _246.y, 0.0, _237.w);\n'
+    '    float _249 = exp2(DK_IN_in_var_TEXCOORD1.w);\n'
+    '    vec4 _250;\n'
+    '    _250.z = _249;\n'
+    '    vec4 _254;\n'
+    '    _254.x = float(_206.w != _234);\n'
+    '    _247.z = g_UboPixel.v[43u].y * _249;\n'
+    '    _254.y = float(_201.w != _234);\n'
+    '    float _264 = _232.x;\n'
+    '    vec4 _269;\n'
+    '    _269.x = float(_196.w != _234);\n'
+    '    float _270 = _232.y;\n'
+    '    vec3 _276 = mix(_215.zyx, _196.zyx, equal(_269.xxx, vec3(0.0)));\n'
+    '    vec3 _280 = _276.xyz;\n'
+    '    vec3 _281 = mix(_280, _201.zyx, equal(_254.yyy, vec3(0.0)));\n'
+    '    vec3 _285 = mix(_280, _206.zyx, equal(_254.xxx, vec3(0.0)));\n'
+    '    vec3 _296 = mix(_281.zxy, _220.xzy, equal(_247.www, vec3(0.0))).xzy;\n'
+    '    float _298 = _232.z;\n'
+    '    vec3 _301 = mix(_285.zxy, _211.xzy, equal(_241.www, vec3(0.0))).xzy;\n'
+    '    vec3 _305 = _276.zyx;\n'
+    '    vec3 _309 = _285.zyx;\n'
+    '    vec3 _313 = _281.zyx;\n'
+    '    vec3 _321 = (((_313 * _313) + ((_309 * _309) + ((_305 * _305) + ((_301 * _301) + (_296 * _296).xyz).xyz).xyz).xyz).xyz * _122.www) + vec4(_264 * _264, _270 * _270, _298 * _298, _240).xyz;\n'
+)
+
+_FINAL_COMP_FP16 = (
+    '    vec4 _196 = texture(dk_tex_b1, ((_170.xy * _161.zz) + DK_IN_in_var_TEXCOORD0.xy).xy);\n'
+    '    uint _196_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_196.x), floatBitsToUint(_196.y), 0u);\n'
+    '    uint _196_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_196.z), floatBitsToUint(_196.w), 0u);\n'
+    '    vec4 _201 = texture(dk_tex_b1, _180.yx);\n'
+    '    uint _201_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_201.x), floatBitsToUint(_201.y), 0u);\n'
+    '    uint _201_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_201.z), floatBitsToUint(_201.w), 0u);\n'
+    '    vec4 _206 = texture(dk_tex_b1, _180.zw);\n'
+    '    uint _206_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_206.x), floatBitsToUint(_206.y), 0u);\n'
+    '    uint _206_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_206.z), floatBitsToUint(_206.w), 0u);\n'
+    '    vec4 _211 = texture(dk_tex_b1, _177.zw);\n'
+    '    uint _211_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_211.x), floatBitsToUint(_211.y), 0u);\n'
+    '    uint _211_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_211.z), floatBitsToUint(_211.w), 0u);\n'
+    '    vec4 _215 = texture(dk_tex_b1, DK_IN_in_var_TEXCOORD0.xy);\n'
+    '    uint _215_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_215.x), floatBitsToUint(_215.y), 0u);\n'
+    '    uint _215_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_215.z), floatBitsToUint(_215.w), 0u);\n'
+    '    vec4 _220 = texture(dk_tex_b1, _177.yx);\n'
+    '    uint _220_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_220.x), floatBitsToUint(_220.y), 0u);\n'
+    '    uint _220_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_220.z), floatBitsToUint(_220.w), 0u);\n'
+    '    vec4 _232 = texture(dk_tex_b2, DK_IN_in_var_TEXCOORD0.zw);\n'
+    '    uint _232_rg = dk_h2op(DK_H2_PACK, floatBitsToUint(_232.x), floatBitsToUint(_232.y), 0u);\n'
+    '    uint _232_ba = dk_h2op(DK_H2_PACK, floatBitsToUint(_232.z), floatBitsToUint(_232.w), 0u);\n'
+    '    uint _234_h = _215_ba >> 16u;\n'
+    '    bool _c220 = (_220_ba >> 16u) == _234_h;\n'
+    '    bool _c211 = (_211_ba >> 16u) == _234_h;\n'
+    '    vec2 _246 = DK_IN_in_var_TEXCOORD1.xy + g_UboPixel.v[35u].xy;\n'
+    '    vec4 _247 = vec4(_246.x, _246.y, 0.0, 0.0);\n'
+    '    float _249 = exp2(DK_IN_in_var_TEXCOORD1.w);\n'
+    '    vec4 _250;\n'
+    '    _250.z = _249;\n'
+    '    bool _c206 = (_206_ba >> 16u) == _234_h;\n'
+    '    _247.z = g_UboPixel.v[43u].y * _249;\n'
+    '    bool _c201 = (_201_ba >> 16u) == _234_h;\n'
+    '    bool _c196 = (_196_ba >> 16u) == _234_h;\n'
+    '    uint _p276_rg = dk_sel(_c196, _196_rg, _215_rg);\n'
+    '    uint _p276_ba = dk_sel(_c196, _196_ba, _215_ba);\n'
+    '    uint _p281_rg = dk_sel(_c201, _201_rg, _p276_rg);\n'
+    '    uint _p281_ba = dk_sel(_c201, _201_ba, _p276_ba);\n'
+    '    uint _p285_rg = dk_sel(_c206, _206_rg, _p276_rg);\n'
+    '    uint _p285_ba = dk_sel(_c206, _206_ba, _p276_ba);\n'
+    '    uint _p296_rg = dk_sel(_c220, _220_rg, _p281_rg);\n'
+    '    uint _p296_ba = dk_sel(_c220, _220_ba, _p281_ba);\n'
+    '    uint _p301_rg = dk_sel(_c211, _211_rg, _p285_rg);\n'
+    '    uint _p301_ba = dk_sel(_c211, _211_ba, _p285_ba);\n'
+    '    uint _h_rg = dk_h2op(DK_H2_MUL, _p296_rg, _p296_rg, 0u);\n'
+    '    _h_rg = dk_h2op(DK_H2_FMA, _p301_rg, _p301_rg, _h_rg);\n'
+    '    _h_rg = dk_h2op(DK_H2_FMA, _p276_rg, _p276_rg, _h_rg);\n'
+    '    _h_rg = dk_h2op(DK_H2_FMA, _p285_rg, _p285_rg, _h_rg);\n'
+    '    _h_rg = dk_h2op(DK_H2_FMA, _p281_rg, _p281_rg, _h_rg);\n'
+    '    uint _h_ba = dk_h2op(DK_H2_MUL, _p296_ba, _p296_ba, 0u);\n'
+    '    _h_ba = dk_h2op(DK_H2_FMA, _p301_ba, _p301_ba, _h_ba);\n'
+    '    _h_ba = dk_h2op(DK_H2_FMA, _p276_ba, _p276_ba, _h_ba);\n'
+    '    _h_ba = dk_h2op(DK_H2_FMA, _p285_ba, _p285_ba, _h_ba);\n'
+    '    _h_ba = dk_h2op(DK_H2_FMA, _p281_ba, _p281_ba, _h_ba);\n'
+    '    _h_rg = dk_h2op(DK_H2_FMA, _232_rg, _232_rg, dk_h2op(DK_H2_MUL | DK_H2_SWB(DK_H2_F32), _h_rg, floatBitsToUint(_122.w), 0u));\n'
+    '    _h_ba = dk_h2op(DK_H2_FMA, _232_ba, _232_ba, dk_h2op(DK_H2_MUL | DK_H2_SWB(DK_H2_F32), _h_ba, floatBitsToUint(_122.w), 0u));\n'
+    '    vec3 _321 = vec3(uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF, _h_rg, 0u, 0u)), '
+    'uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF | DK_H2_SWA(DK_H2_YY), _h_rg, 0u, 0u)), '
+    'uintBitsToFloat(dk_h2op(DK_H2_ADD | DK_H2_OUTF, _h_ba, 0u, 0u)));\n'
+)
+
+
+def pass_fp16_final_comp(text):
+    """Rewrite ps_2F8EB954DA5B553C's 6-tap motion-blur + bloom RMS block to packed FP16 (TEXS.F16 via dk_h2op(H2_PACK)
+    + integer alpha compare + packed uint select + HFMA2/HMUL2 sum of squares), keeping all UVs, exp2/log2/rcp/sqrt,
+    3D LUT dk_tex_b4, filmic tone curve, vignette, and 3x3 matrix in exact FP32."""
+    if _FINAL_COMP_BLOCK not in text or 'dk_h2op(' in text:
+        return text
+    # Verify no replaced temporary is referenced outside the block.
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    body = text[a:b]
+    if _FINAL_COMP_BLOCK not in body:
+        return text
+    outside = body.replace(_FINAL_COMP_BLOCK, '', 1)
+    dead = ('_196', '_201', '_206', '_211', '_215', '_220', '_232', '_234', '_237', '_240', '_241',
+            '_254', '_264', '_269', '_270', '_276', '_280', '_281', '_285', '_296', '_298', '_301',
+            '_305', '_309', '_313')
+    if any(re.search(r'(?<![\w.])' + v + r'\b', outside) for v in dead):
+        return text
+    new_body = body.replace(_FINAL_COMP_BLOCK, _FINAL_COMP_FP16, 1)
+    return insert_globals(text[:a] + new_body + text[b:], DK_H2_DECL)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# pass: loopinv — hoist loop-invariant UBO reciprocals clamp(1.0 / (ubo_expr), -FLT_MAX, FLT_MAX) out of for loops
+
+_LOOP_INV_RCP_RE = re.compile(
+    r'clamp\(1\.0 / \((g_Ubo\w+\.v\[\d+u\]\.[xyzw] - g_Ubo\w+\.v\[\d+u\]\.[xyzw])\), -(_\d+), \2\)')
+
+
+def pass_loopinv(text):
+    """Hoist loop-invariant `clamp(1.0 / (g_UboX.v[i].a - g_UboX.v[j].b), -FLT_MAX, FLT_MAX)` out of `for (...) { ... }`
+    loops (e.g. ps_F1113C940380D3E9's 16-iteration loop: removes 15 redundant RCPs/pixel, 100% bit-exact)."""
+    span = main_span(text)
+    if not span:
+        return text
+    a, b = span
+    body = text[a:b]
+    out = []
+    pos = 0
+    counter = 0
+    changed = False
+    while True:
+        fm = re.search(r'\n([ \t]*)for \([^)]*\)\n\1\{', body[pos:])
+        if not fm:
+            out.append(body[pos:])
+            break
+        fstart = pos + fm.start() + 1
+        ind = fm.group(1)
+        open_i = pos + fm.end() - 1
+        close_i = matching(body, open_i, '{', '}')
+        if close_i < 0:
+            out.append(body[pos:])
+            break
+        loop_text = body[open_i:close_i + 1]
+        hoists = []
+        seen = {}
+        def repl(m):
+            nonlocal counter
+            expr, fmax_var = m.group(1), m.group(2)
+            # Only hoist when fmax_var is the constant 3.4028234663852886e+38.
+            if not re.search(r'float ' + re.escape(fmax_var) + r' = 3\.4028234663852886e\+38;', body):
+                return m.group(0)
+            if expr not in seen:
+                name = f'_dk_inv_{counter}'
+                counter += 1
+                seen[expr] = name
+                hoists.append(f'{ind}float {name} = clamp(1.0 / ({expr}), -3.4028234663852886e+38, 3.4028234663852886e+38);\n')
+            return seen[expr]
+        new_loop = _LOOP_INV_RCP_RE.sub(repl, loop_text)
+        out.append(body[pos:fstart])
+        if hoists:
+            out.append(''.join(hoists))
+            out.append(body[fstart:open_i])
+            out.append(new_loop)
+            changed = True
+        else:
+            out.append(body[fstart:close_i + 1])
+        pos = close_i + 1
+    if not changed:
+        return text
+    return text[:a] + ''.join(out) + text[b:]
+
+
 PASSES = [
     ('scale1', pass_scale1),
     ('fragscale', pass_fragscale),
@@ -2670,19 +3075,23 @@ PASSES = [
     ('deadbranch', pass_deadbranch),
     ('tapsplit', pass_tapsplit),
     ('blockfetch', pass_blockfetch),
+    ('blockfetch_fp16', pass_blockfetch_fp16),
+    ('fp16_final_comp', pass_fp16_final_comp),
+    ('loopinv', pass_loopinv),
     ('localarr', pass_localarr),
+    ('localarr2', pass_localarr2),
     ('fltclamp', pass_fltclamp),
     ('boundslot', pass_boundslot),
     ('invariant', pass_invariant),
 ]
 # The p4/p5/p6/p7 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
 # package for a build that does not specialise per draw (p2) stays what it was.
-OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'localarr', 'fltclamp', 'boundslot', 'invariant'}
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant'}
 DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
 # The passes for one stage only.
-STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
+STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):

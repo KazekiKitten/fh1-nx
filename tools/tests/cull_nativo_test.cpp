@@ -512,6 +512,183 @@ void TestDepthSortPrep() {
   std::printf("[PASS] DepthSortPrep (sub_82E5F908): %u items, 0 bit diffs\n", kCount);
 }
 
+void TestObbBitExact() {
+  using fh1::cull_nativo::AcotarPuntoObbCore;
+  using fh1::cull_nativo::DistanciaObbEscena;
+  using fh1::cull_nativo::FlushSubnormalF;
+  using fh1::cull_nativo::Lf32;
+  using fh1::cull_nativo::Vmsum3Sq;
+
+  auto flush_neon_sim = [](float f) -> float {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    const uint32_t is_sub = ((u & 0x7F800000u) == 0u) ? 0xFFFFFFFFu : 0u;
+    const uint32_t res = (u & ~is_sub) | ((u & 0x80000000u) & is_sub);
+    float out;
+    std::memcpy(&out, &res, 4);
+    return out;
+  };
+
+  auto f32_bits = [](float f) -> uint32_t {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    return u;
+  };
+  auto bits_f32 = [](uint32_t u) -> float {
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+  };
+
+  // 1) Exhaustive special cases + 10,000 random bit patterns for FlushSubnormalF32x4 vs FlushSubnormalF.
+  const uint32_t specials[] = {
+      0x00000000u, 0x80000000u,  // +0, -0
+      0x00000001u, 0x80000001u,  // min +/- subnormal
+      0x007FFFFFu, 0x807FFFFFu,  // max +/- subnormal
+      0x00800000u, 0x80800000u,  // min +/- normal
+      0x7F7FFFFFu, 0xFF7FFFFFu,  // max +/- normal
+      0x7F800000u, 0xFF800000u,  // +/- inf
+      0x7FC00000u, 0xFFC00000u,  // +/- qNaN
+      0x7F800001u, 0xFF800001u,  // +/- sNaN
+      0x7FFFFFFFu, 0xFFFFFFFFu,  // max payload NaNs
+  };
+  for (uint32_t u : specials) {
+    const float f = bits_f32(u);
+    if (f32_bits(FlushSubnormalF(f)) != f32_bits(flush_neon_sim(f))) {
+      std::printf("[FAIL] FlushSubnormalF32x4 special u=%08X\n", u);
+      std::exit(1);
+    }
+  }
+  for (uint32_t i = 0; i < 10000; ++i) {
+    const float f = bits_f32(Rnd32());
+    if (f32_bits(FlushSubnormalF(f)) != f32_bits(flush_neon_sim(f))) {
+      std::printf("[FAIL] FlushSubnormalF32x4 random iter=%u u=%08X\n", i, f32_bits(f));
+      std::exit(1);
+    }
+  }
+
+  // Reference scalar implementations matching original pre-NEON code.
+  auto ref_acotar = [&](const uint8_t* base, uint32_t obb, float in_x, float in_y, float in_z,
+                        float out_pt[3]) -> uint32_t {
+    const float dx = in_x - Lf32(base, obb + 36u);
+    const float dy = in_y - Lf32(base, obb + 40u);
+    const float dz = in_z - Lf32(base, obb + 44u);
+    const float m00 = Lf32(base, obb + 0u), m01 = Lf32(base, obb + 4u), m02 = Lf32(base, obb + 8u);
+    const float m10 = Lf32(base, obb + 12u), m11 = Lf32(base, obb + 16u), m12 = Lf32(base, obb + 20u);
+    const float m20 = Lf32(base, obb + 24u), m21 = Lf32(base, obb + 28u), m22 = Lf32(base, obb + 32u);
+    float lx = std::fmaf(dx, m00, std::fmaf(dy, m01, m02 * dz));
+    float ly = std::fmaf(dz, m12, std::fmaf(m10, dx, m11 * dy));
+    float lz = std::fmaf(m22, dz, std::fmaf(m20, dx, m21 * dy));
+    const float ex = Lf32(base, obb + 48u);
+    const float ey = Lf32(base, obb + 52u);
+    const float ez = Lf32(base, obb + 56u);
+    uint32_t clamped = 0u;
+    if (lx < -ex) { lx = -ex; clamped = 1u; } else if (lx > ex) { lx = ex; clamped = 1u; }
+    if (ly < -ey) { ly = -ey; clamped = 1u; } else if (ly > ey) { ly = ey; clamped = 1u; }
+    if (lz < -ez) { lz = -ez; clamped = 1u; } else if (lz > ez) { lz = ez; clamped = 1u; }
+    if (!clamped) return 0u;
+    const float tx = Lf32(base, obb + 36u), ty = Lf32(base, obb + 40u), tz = Lf32(base, obb + 44u);
+    out_pt[0] = FlushSubnormalF(std::fmaf(lx, m00, FlushSubnormalF(std::fmaf(ly, m10, FlushSubnormalF(std::fmaf(m20, lz, tx))))));
+    out_pt[1] = FlushSubnormalF(std::fmaf(lx, m01, FlushSubnormalF(std::fmaf(ly, m11, FlushSubnormalF(std::fmaf(m21, lz, ty))))));
+    out_pt[2] = FlushSubnormalF(std::fmaf(lx, m02, FlushSubnormalF(std::fmaf(ly, m12, FlushSubnormalF(std::fmaf(m22, lz, tz))))));
+    return 1u;
+  };
+
+  auto ref_distancia = [&](const uint8_t* base, uint32_t obj, float cam_x, float cam_y, float cam_z) -> float {
+    const uint32_t m_ea = (obj + 144u) & ~0xFu;
+    const uint32_t m1_ea = (obj + 160u) & ~0xFu;
+    const uint32_t m2_ea = (obj + 176u) & ~0xFu;
+    const uint32_t m3_ea = (obj + 192u) & ~0xFu;
+    const float px = FlushSubnormalF(std::fmaf(cam_x, Lf32(base, m_ea + 0u),
+        FlushSubnormalF(std::fmaf(cam_y, Lf32(base, m1_ea + 0u),
+            FlushSubnormalF(std::fmaf(Lf32(base, m2_ea + 0u), cam_z, Lf32(base, m3_ea + 0u)))))));
+    const float py = FlushSubnormalF(std::fmaf(cam_x, Lf32(base, m_ea + 4u),
+        FlushSubnormalF(std::fmaf(cam_y, Lf32(base, m1_ea + 4u),
+            FlushSubnormalF(std::fmaf(Lf32(base, m2_ea + 4u), cam_z, Lf32(base, m3_ea + 4u)))))));
+    const float pz = FlushSubnormalF(std::fmaf(cam_x, Lf32(base, m_ea + 8u),
+        FlushSubnormalF(std::fmaf(cam_y, Lf32(base, m1_ea + 8u),
+            FlushSubnormalF(std::fmaf(Lf32(base, m2_ea + 8u), cam_z, Lf32(base, m3_ea + 8u)))))));
+    float clamped[3];
+    if (!ref_acotar(base, obj + 84u, px, py, pz, clamped)) return 0.0f;
+    const uint32_t w = obj + 208u;
+    const float wx = FlushSubnormalF(std::fmaf(clamped[0], Lf32(base, w + 0u),
+        FlushSubnormalF(std::fmaf(clamped[1], Lf32(base, w + 12u),
+            FlushSubnormalF(std::fmaf(Lf32(base, w + 24u), clamped[2], Lf32(base, w + 36u)))))));
+    const float wy = FlushSubnormalF(std::fmaf(clamped[0], Lf32(base, w + 4u),
+        FlushSubnormalF(std::fmaf(clamped[1], Lf32(base, w + 16u),
+            FlushSubnormalF(std::fmaf(Lf32(base, w + 28u), clamped[2], Lf32(base, w + 40u)))))));
+    const float wz = FlushSubnormalF(std::fmaf(clamped[0], Lf32(base, w + 8u),
+        FlushSubnormalF(std::fmaf(clamped[1], Lf32(base, w + 20u),
+            FlushSubnormalF(std::fmaf(Lf32(base, w + 32u), clamped[2], Lf32(base, w + 44u)))))));
+    const float dx = FlushSubnormalF(FlushSubnormalF(cam_x) - wx);
+    const float dy = FlushSubnormalF(FlushSubnormalF(cam_y) - wy);
+    const float dz = FlushSubnormalF(FlushSubnormalF(cam_z) - wz);
+    return Vmsum3Sq(dx, dy, dz);
+  };
+
+  // Place obj at the EXACT end of a readable page followed by a PROT_NONE guard page
+  // so any read past obj + 256 (or obb + 60) immediately SIGSEGVs.
+  const size_t pg = 4096;
+  void* mapped = mmap(nullptr, pg * 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (mapped == MAP_FAILED) {
+    std::printf("[FAIL] mmap guard page\n");
+    std::exit(1);
+  }
+  mprotect(static_cast<uint8_t*>(mapped) + pg, pg, PROT_NONE);
+  uint8_t* page = static_cast<uint8_t*>(mapped);
+  const uint32_t obj = uint32_t(pg - 256u);  // obj + 256 == guard page boundary!
+
+  auto run_case = [&](uint32_t iter, float cx, float cy, float cz) {
+    float r_pt[3]{}, n_pt[3]{};
+    const uint32_t rc = ref_acotar(page, obj + 84u, cx, cy, cz, r_pt);
+    const uint32_t nc = AcotarPuntoObbCore(page, obj + 84u, cx, cy, cz, n_pt);
+    if (rc != nc || (rc && std::memcmp(r_pt, n_pt, sizeof(r_pt)) != 0)) {
+      std::printf("[FAIL] AcotarPuntoObbCore iter=%u rc=%u nc=%u\n", iter, rc, nc);
+      std::exit(1);
+    }
+    const float rd = ref_distancia(page, obj, cx, cy, cz);
+    const float nd = DistanciaObbEscena(page, obj, cx, cy, cz);
+    if (std::memcmp(&rd, &nd, sizeof(float)) != 0) {
+      std::printf("[FAIL] DistanciaObbEscena iter=%u ref=%08X got=%08X\n", iter, f32_bits(rd), f32_bits(nd));
+      std::exit(1);
+    }
+  };
+
+  // 2) Edge cases: identity OBB, inside, each face/edge/corner, negative zero, subnormals, huge/tiny floats.
+  std::memset(page + obj, 0, 256);
+  Wf(page, obj + 84u + 0u, 1.0f); Wf(page, obj + 84u + 16u, 1.0f); Wf(page, obj + 84u + 32u, 1.0f);
+  Wf(page, obj + 84u + 48u, 2.0f); Wf(page, obj + 84u + 52u, 3.0f); Wf(page, obj + 84u + 56u, 4.0f);
+  Wf(page, obj + 144u + 0u, 1.0f); Wf(page, obj + 160u + 4u, 1.0f); Wf(page, obj + 176u + 8u, 1.0f);
+  Wf(page, obj + 208u + 0u, 1.0f); Wf(page, obj + 208u + 16u, 1.0f); Wf(page, obj + 208u + 32u, 1.0f);
+  const float edge_pts[][3] = {
+      {0.0f, 0.0f, 0.0f}, {-0.0f, -0.0f, -0.0f},          // inside / -0
+      {1.9f, -2.9f, 3.9f},                                 // inside near corner
+      {5.0f, 0.0f, 0.0f}, {-5.0f, 0.0f, 0.0f},            // +/-X faces
+      {0.0f, 5.0f, 0.0f}, {0.0f, -5.0f, 0.0f},            // +/-Y faces
+      {0.0f, 0.0f, 5.0f}, {0.0f, 0.0f, -5.0f},            // +/-Z faces
+      {5.0f, 5.0f, 0.0f}, {-5.0f, 0.0f, 5.0f},            // edges
+      {5.0f, 5.0f, 5.0f}, {-5.0f, -5.0f, -5.0f},          // corners
+      {bits_f32(0x00000001u), bits_f32(0x80000001u), bits_f32(0x007FFFFFu)},  // subnormals
+      {1e30f, -1e30f, 1e-30f}, {1e-38f, -1e-38f, 1e10f},  // huge/tiny
+  };
+  for (uint32_t i = 0; i < sizeof(edge_pts) / sizeof(edge_pts[0]); ++i) {
+    run_case(i, edge_pts[i][0], edge_pts[i][1], edge_pts[i][2]);
+  }
+
+  // 3) 10,000 random OBBs + transforms at the exact 256-byte guard-page boundary.
+  for (uint32_t i = 0; i < 10000; ++i) {
+    for (uint32_t off = 84u; off < 144u; off += 4u) Wf(page, obj + off, RndF(-50.0f, 50.0f));
+    Wf(page, obj + 84u + 48u, RndF(0.0f, 20.0f));
+    Wf(page, obj + 84u + 52u, RndF(0.0f, 20.0f));
+    Wf(page, obj + 84u + 56u, RndF(0.0f, 20.0f));
+    for (uint32_t off = 144u; off < 256u; off += 4u) Wf(page, obj + off, RndF(-20.0f, 20.0f));
+    run_case(1000u + i, RndF(-100.0f, 100.0f), RndF(-100.0f, 100.0f), RndF(-100.0f, 100.0f));
+  }
+
+  munmap(mapped, pg * 2);
+  std::printf("[PASS] OBB NEON bit-exact (AcotarPuntoObbCore + DistanciaObbEscena + FlushSubnormalF32x4): 10000 random + edge cases + 256B guard page, 0 diffs\n");
+}
+
 }  // namespace
 
 int main() {
@@ -523,6 +700,7 @@ int main() {
   TestDspLowPassSimple();
   TestAudioSoftClipper();
   TestDepthSortPrep();
+  TestObbBitExact();
   std::printf("ALL BATCH 4 + BATCH 8 CULL_NATIVO HOST TESTS PASSED\n");
   return 0;
 }

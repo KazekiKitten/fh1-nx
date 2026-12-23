@@ -49,7 +49,14 @@ pinyon_shift_fh1_env_map_rate = 1.0
 fh1_dk_dr = true
 fh1_dk_dr_min = 0.75
 fh1_dk_dr_ms = 28.5
-fh1_dk_geometria_intervalo_max = 8
+# Partial submits on (2026-12-18 log, DR 0.85 + reflections 1/8): GPU work was 27.3 ms but the GPU sat idle
+# 8.2 ms a frame waiting for the next whole-frame submit, so frames averaged 35.7 ms. Kicking recorded work to
+# the GPU at pass boundaries every 500 draws (first kick at fh1_dk_envio_parcial_primero = 100) lets it start
+# while the recorder records the rest. Set 0 to roll back to one submit a frame.
+fh1_dk_envio_parcial = 500
+fh1_dk_envio_parcial_primero = 100
+fh1_nativo_huellas_muestreo = 16
+fh1_dk_geometria_intervalo_max = 32
 fh1_cull_presion_umbral = 2000
 fh1_cull_presion_max = 2.5
 
@@ -91,9 +98,15 @@ switch_system_core_entries = ""
 # Keep 82FB4AF8 at 0x2D (strictly below Audio Worker/XMA 0x2B and Horizon OS services on Core 3) and 825A6320 +
 # 82BAF5C8 at 0x2E:all so guest threads on Core 3 can never FIFO-deadlock or starve HOME/hid/vi/nvdrv/fs, while
 # CAudioThread never starves under 48 kHz FMOD mixing.
-# veinte64: promote event-driven frame-critical job workers (physics 82C0C8C8, scene cull 82DBB740 at 0x30:all;
+# veinte64: promote event-driven frame-critical job workers (physics 82C0C8C8 at 0x30:all;
 # anim/render 82589AE8 at 0x31:all) above 0x3B background threads (strictly below Main/Decoder/Recorder/FMOD/Render/Audio).
-switch_guest_priority_entries = "8255AE10:2B:mask5:pref2,825A6320:2E,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30,82DBB740:30,82589AE8:31"
+# W7: allow lower-priority (0x2E..0x3B) guest threads to spill onto Core 1 when GPU Recorder (0x2C) is idle
+# (Horizon OS fixed-priority preemption ensures 0x2C always preempts 0x2E..0x3B immediately); keep Main (0x2B)
+# on mask5 (Cores 0+2) so it never preempts GPU Recorder (0x2C), and give Render (825A6320) pref2 off Core 0.
+# 2026-12-23: 82DCA9E8 hands the scene cull to the two 82DBB740 workers and then releases the semaphore the render thread
+# blocks on (sub_82471690). It was left at 0x3B on cores 0-2, below everything: the render thread waited 10-16 ms a heavy
+# frame for ~3 ms of work. All three run level with the render thread they unblock.
+switch_guest_priority_entries = "8255AE10:2B:mask5:pref2,825A6320:2E:all:pref2,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30:all:pref3,82DCA9E8:2E:all:pref3,82DBB740:2E:all:pref3,82589AE8:31:all:pref3,82E4B478:3B:all:pref3,82E217A0:3B:all:pref3"
 switch_audio_avoid_core = 1
 
 # The renderer's geometry store at 128 MB (64 in the code): it ran 57-63 MB full, evicting ranges every frame; 128 held
@@ -104,7 +117,12 @@ fh1_dk_geometria_mb = 128
 # record_split_ compatible via PacketWriteRegistersHost). Hot-reloadable to 0 (off) or 1 (verify).
 gpu_d3d_list_compile = 2
 gpu_d3d_list_watch = 2
+# W6-A2: enable CompiledChunk zero-expiry replay (per-slot TexSlot + in-place resolved refresh + revalidation).
+# W6.1: disabled on Switch after hardware regression (+4.67 ms Recorder, 1.003 draws/chunk, ~40 MB RAM).
+fh1_dk_compiled_chunks = false
 # Replaced by D3dListCompiler's O(1) skip3_pure_skippable path (avoids 2.8-4.4 ms/f CacheMosaico full-buffer
 # hashing and decoder_capture_hook_ bypass of D3dListExecute/linear_unified_eligible).
 fh1_saltar_buffers_mosaico = false
+# W6-B4: disable per-call cross-core atomic fetch_add counters when stack sampling is off.
+switch_perf_count_calls = false
 

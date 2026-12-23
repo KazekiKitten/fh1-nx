@@ -730,9 +730,14 @@ std::unique_ptr<DekoCompiler> DekoCompiler::TryRescue(std::unique_ptr<DekoCompil
 {
 	// dmc_devil-nx (e3cbf45e, its #37, banjo flag 8388608: "TryRescue <= 40 + flag bit 64u"): from 40 registers (48 warps
 	// an SM) instead of 56, and both sets with DomCSE for the costly operations only (64), which keeps fewer values alive.
-	// The kept variant is still the one with fewer register steps (then smaller code). Without the flag: 56 and no 64.
-	const unsigned limit = (flags & 8388608u) ? 40u : 56u;
-	const unsigned costly = (flags & 8388608u) ? 64u : 0u;
+	// FH1-nx W4-B5: when flag 8388608 is set, also rescue 33..40 GPRs toward <= 32 GPRs (48 -> 64 warps/SM, +33%
+	// occupancy on Maxwell sm_53), accepting an alternative only if it strictly crosses an 8-GPR bucket without adding
+	// scratch spills and within <= ~16% code growth. Without the flag: 56 and no 64.
+	// FH1-nx W7: same strict gates also rescue 41..48 GPRs toward <= 40 GPRs (40-47 warps/SM bucket -> 48-55),
+	// strictly crossing the 40-GPR occupancy cliff (buckets 64 -> 48 -> 40 -> 32 -> 24 -> 16).
+	const bool w4_cliff = (flags & 8388608u) != 0;
+	const unsigned limit = w4_cliff ? 32u : 56u;
+	const unsigned costly = w4_cliff ? 64u : 0u;
 	if (!best || !(flags & 2048) || best->m_dkph.num_gprs <= limit || strstr(glsl, "SPIRV_CROSS_CONSTANT_ID_910 1u"))
 		return best;
 	static const unsigned add = 2048u | 4096u | 65536u | 131072u | 262144u | 524288u;
@@ -751,7 +756,19 @@ std::unique_ptr<DekoCompiler> DekoCompiler::TryRescue(std::unique_ptr<DekoCompil
 		if (!ok)
 			continue;
 		const uint32_t bb = (best->m_dkph.num_gprs + 7) / 8, ba = (alt->m_dkph.num_gprs + 7) / 8;
-		if (ba < bb || (ba == bb && alt->m_codeSize < best->m_codeSize))
+		const bool in_cliff = w4_cliff && best->m_dkph.num_gprs <= 40u;
+		const bool in_cliff40 = w4_cliff && best->m_dkph.num_gprs > 40u && best->m_dkph.num_gprs <= 48u;
+		if (in_cliff || in_cliff40)
+		{
+			if (ba < bb && (!in_cliff40 || alt->m_dkph.num_gprs <= 40u) &&
+			    alt->m_dkph.per_warp_scratch_sz <= best->m_dkph.per_warp_scratch_sz &&
+			    alt->m_codeSize <= best->m_codeSize + (best->m_codeSize / 6))
+			{
+				alt->TakeGlslProgram(*best);
+				best = std::move(alt);
+			}
+		}
+		else if (ba < bb || (ba == bb && alt->m_codeSize < best->m_codeSize))
 		{
 			alt->TakeGlslProgram(*best);
 			best = std::move(alt);

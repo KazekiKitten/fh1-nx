@@ -58,7 +58,8 @@
 # ---- Frame pipeline (veinte22, 2026-11-18) ------------------------------------------------------------------------
 # fh1_dk_envio_parcial = N: the GPU gets what is recorded every N draws instead of all of it at the frame's end, so it
 # starts the frame while the recording thread records the rest (the GPU sat idle 5-9 ms a frame between works in
-# veinte21's heavy windows). 0 = off (one submit a frame). Try 500; if the picture breaks or the game hangs, delete it.
+# veinte21's heavy windows; 8.2 ms a frame in the 2026-12-18 DR 0.85 log). Default 500 (first kick at 350 draws).
+# 0 = off (one submit a frame, the rollback); if the picture breaks or the game hangs with it on, set 0.
 # fh1_dk_copias_sin_barrera = true (default): copies in a row that touch none of each other's images go without a
 # barrier between them. fh1_smaa_mascara = true (default): SMAA's second and third passes shade only the pixels with an
 # edge or next to one (reNut's depth mask); false shades every pixel.
@@ -135,6 +136,21 @@
 # 12 kHz (the native audio output only plays 24000 and 48000: at 32000 the game's own XAudio2 converts the rate); 48000
 # is the game's own.
 #fh1_audio_mezcla_hz = 32000
+
+# Your music (AUDIO page, live): play the MP3 and WAV files from pinyon_shift_music_folder instead of the game's radio,
+# which the game then mutes (the title is told the system's music player has the music). Decoded on its own thread and
+# mixed into the 48 kHz audout stream with the game's sound; plays only in game (free roam, events, festival menus).
+#pinyon_shift_music = false
+
+# The folder (and its subfolders) your music plays from; empty: the "music" folder next to fh1nx.nro on the SD card
+# (default sdmc:/switch/fh1-nx/music). A path may be given with or without the "sdmc:" prefix.
+#pinyon_shift_music_folder = ""
+
+# Shuffle your music (live).
+#pinyon_shift_music_shuffle = false
+
+# Your music's volume, 0 to 100 (live, besides the master volume).
+#pinyon_shift_music_volume = 80
 
 # Reflection rate (PERFORMANCE page, live): how often the cube map the cars reflect is redrawn. 1.0 (default) is
 # the game's own rate; lower values redraw it less often for frame time (a manual tradeoff, not the default).

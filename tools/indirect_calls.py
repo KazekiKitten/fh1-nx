@@ -44,6 +44,7 @@ SITE = re.compile(r'^\tREX_CALL_INDIRECT_FUNC_AT\(0x[0-9A-F]{8}, \d+, ((?:ctx\.)
 PROMOTED = re.compile(r'^\tif \(REX_PROMOTED_IS\(((?:ctx\.)?ctr\.u32), 0x[0-9A-F]{8}u\)\) \[\[likely\]\] \{ '
                       r'REX_PROMOTED_CALL\(.*\} else \{ REX_CALL_INDIRECT_FUNC_AT\(.*\); \}$')
 MARKER = '// rexglue ports: indirect call sites (tools/indirect_calls.py)'
+MARKER_END = '// end of indirect call sites (tools/indirect_calls.py)\n'
 MACROS = MARKER + '''
 #ifndef REX_PROMOTED_IS
 #if defined(REX_PROMOTED_CALLS_OFF)
@@ -53,27 +54,20 @@ MACROS = MARKER + '''
 #endif
 #endif
 #ifndef REX_CALL_INDIRECT_FUNC_AT
-#if defined(__SWITCH__) || defined(REX_INDIRECT_CENSUS_OFF)
-#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) REX_CALL_INDIRECT_FUNC(x)
+#if defined(FH1_PGO_GENERATE) && !defined(REX_INDIRECT_CENSUS_OFF)
+extern "C" void RexIndirectCensus(unsigned function, unsigned site, unsigned target) noexcept;
+#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) \\
+  do { \\
+    RexIndirectCensus((function), (site), (uint32_t)(x)); \\
+    REX_CALL_INDIRECT_FUNC(x); \\
+  } while (0)
 #define REX_PROMOTED_CALL(target, function) ((void)0)
 #else
-extern "C" unsigned char g_rex_indirect_census;
-extern "C" volatile unsigned long long g_rex_promoted_calls;
-extern "C" void RexIndirectCensus(unsigned function, unsigned site, unsigned target) noexcept;
-extern "C" void RexPromotedMismatch(unsigned target) noexcept;
-#define REX_CALL_INDIRECT_FUNC_AT(function, site, x)                                              \\
-  do {                                                                                            \\
-    if (g_rex_indirect_census) [[unlikely]] RexIndirectCensus((function), (site), (uint32_t)(x)); \\
-    REX_CALL_INDIRECT_FUNC(x);                                                                    \\
-  } while (0)
-#define REX_PROMOTED_CALL(target, function)                                    \\
-  do {                                                                         \\
-    g_rex_promoted_calls = g_rex_promoted_calls + 1;                           \\
-    if (REX_LOOKUP_FUNC(base, target) != &function) [[unlikely]] RexPromotedMismatch(target); \\
-  } while (0)
+#define REX_CALL_INDIRECT_FUNC_AT(function, site, x) REX_CALL_INDIRECT_FUNC(x)
+#define REX_PROMOTED_CALL(target, function) ((void)0)
 #endif
 #endif
-'''
+''' + MARKER_END
 DECL_BEGIN = '// rexglue ports: targets of promoted indirect calls (tools/indirect_calls.py)'
 DECL_END = '// end of promoted targets'
 
@@ -117,10 +111,19 @@ def main():
                 continue
             if function is None or not (line.startswith('\tREX_CALL_INDIRECT_') or line.startswith('\tif (REX_PROMOTED_IS(')):
                 continue
-            # Only the plain `bctrl` form: the generator's other indirect calls (the forms that save and restore
-            # registers around the call, tail calls) are left as they are and not counted.
+            # Only the plain `bctrl` form: walk back past ctx.lr / leaf_locals save lines to the instruction comment.
             m = PLAIN.match(line) or SITE.match(line) or PROMOTED.match(line)
-            if not m or i == 0 or not lines[i - 1].startswith('\t// bctrl'):
+            if not m:
+                continue
+            is_bctrl = False
+            for d in range(1, 6):
+                if i - d < 0:
+                    break
+                prev = lines[i - d]
+                if prev.startswith('\t// '):
+                    is_bctrl = prev.startswith('\t// bctrl')
+                    break
+            if not is_bctrl:
                 continue
             site = ordinal
             ordinal += 1
@@ -171,8 +174,20 @@ def main():
                  (len(missing), a.promote, missing[0][0], missing[0][1]))
     pch = os.path.join(a.gen, pchs[0])
     text = open(pch, encoding='utf-8').read()
-    if MARKER not in text:
-        anchor = '//=============================================================================\n// Flush Mode'
+    anchor = '//=============================================================================\n// Flush Mode'
+    if MARKER in text:
+        start = text.index(MARKER)
+        if MARKER_END in text[start:]:
+            end = text.index(MARKER_END, start) + len(MARKER_END)
+            new_text = text[:start] + MACROS + text[end:]
+        elif anchor in text[start:]:
+            end = text.index(anchor, start)
+            new_text = text[:start] + MACROS + '\n' + text[end:]
+        else:
+            new_text = text
+        if new_text != text and not a.check:
+            open(pch, 'w', encoding='utf-8', newline='\n').write(new_text)
+    else:
         if anchor not in text:
             sys.exit('ERROR (post-codegen patch): indirect_calls: no "Flush Mode" section in %s: the generated pch '
                      'changed' % pch)

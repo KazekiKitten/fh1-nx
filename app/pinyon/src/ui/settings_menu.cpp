@@ -1089,8 +1089,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   mix("AMBIENCE", "pinyon_shift_mix_ambience");
   mix("GAME MUSIC", "pinyon_shift_mix_music");
   rows.push_back(Toggle("FULL DYNAMIC RANGE", "pinyon_shift_mix_full_dynamic_range"));
-  // FH1-nx: the host music player (music::Install) is not started on the Switch.
-#if !defined(__SWITCH__)
   // Your music (#420): the player's own files instead of the game's radio,
   // which the game mutes once the host player has the music.
   rows.push_back(Toggle("YOUR MUSIC", "pinyon_shift_music"));
@@ -1109,14 +1107,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   previous.label = "PREVIOUS TRACK";
   previous.activate = [] { music::Previous(); };
   rows.push_back(std::move(previous));
-#endif
   auto note = [restart = RestartNote(rows)] {
     const std::string pending = restart ? restart() : std::string();
-#if defined(__SWITCH__)
-    return pending;
-#else
     return pending.empty() ? music::StatusLine() : pending;
-#endif
   };
   return std::make_unique<MenuScreen>("AUDIO", std::move(rows), std::move(note));
 }

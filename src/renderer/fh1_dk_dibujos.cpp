@@ -111,6 +111,15 @@ REXCVAR_DEFINE_BOOL(fh1_dk_booleanos_constantes, true, "FH1",
                     "race frame draws each pixel shader with one set of booleans. The variant is compiled in the background and "
                     "the generic one draws meanwhile; the same pixels")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+#if defined(__SWITCH__)
+constexpr bool kChunkReplayCmdsDefault = true;
+#else
+constexpr bool kChunkReplayCmdsDefault = false;
+#endif
+REXCVAR_DEFINE_BOOL(fh1_dk_chunk_replay_cmds, kChunkReplayCmdsDefault, "Deko3D",
+                    "Replay static Maxwell pushbuffer command slices inside CompiledChunk via "
+                    "dkCmdBufBeginCaptureCmds / dkCmdBufReplayCmds (Switch hardware fast path)")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(fh1_dk_stencil_inerte, true, "FH1",
                     "A stencil test that passes everything and cannot change the stencil (compare ALWAYS with every operation KEEP "
                     "or a write mask of 0) is drawn with the stencil off: the same pixels, and the draw can use the early depth "
@@ -154,10 +163,16 @@ REXCVAR_DEFINE_BOOL(fh1_dk_constantes_sucias, true, "FH1",
                     "deko3d: with fh1_dk_constantes_por_diferencias, look only at the shader constants written since "
                     "the last draw (PeticionDibujo::constantes_sucias) instead of all of them after any write")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DECLARE(bool, fh1_dk_cubo_mip_directo);  // fh1_dk_destinos.cpp
 REXCVAR_DEFINE_BOOL(fh1_dk_constantes_por_diferencias, true, "FH1",
                     "deko3d: las constantes de los shaders se mandan por diferencias (solo los registros que cambiaron, "
                     "dentro de la lista de comandos) en vez de copiar el bloque entero en cada dibujo. false = copiar")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_omitir_cull_ambos, true, "FH1",
+                    "deko3d: descarta antes del setup los dibujos poligonales con ambas caras recortadas "
+                    "(DkFace_FrontAndBack) fuera de consultas de oclusion (Port 82). Los rectangulos (tipo 8) y "
+                    "primitivas no poligonales no se omiten")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(fh1_nativo_sin_ps_sin_color, true, "FH1",
                     "Renderizador nativo (17/09, build 157): en los dibujos que no escriben ningun color, sin etapa de "
                     "fragmentos si el pixel shader no puede descartar pixeles");
@@ -168,6 +183,9 @@ REXCVAR_DECLARE(bool, fh1_dk_perfil_barrera);
 REXCVAR_DECLARE(bool, fh1_dk_perfil_variantes);
 REXCVAR_DECLARE(int32_t, fh1_dk_volcar_copia);  // fh1_dk_destinos.cpp
 REXCVAR_DECLARE(std::string, fh1_dk_volcar_pases);  // fh1_dk_destinos.cpp
+REXCVAR_DECLARE(int32_t, fh1_dk_tiled_cache_min_dibujos);  // fh1_dk_destinos.cpp
+REXCVAR_DECLARE(int32_t, fh1_dk_envio_parcial);            // fh1_dk_destinos.cpp
+REXCVAR_DECLARE(int32_t, fh1_dk_dibujos_por_trabajo);      // fh1_dk_destinos.cpp
 REXCVAR_DECLARE(int32_t, fh1_msaa);  // fh1_dk_destinos.cpp
 REXCVAR_DECLARE(bool, fh1_nativo_ps_solo_alfa);
 // deko3d only.
@@ -207,6 +225,8 @@ constexpr uint32_t kIndicesDomoCielo = 480;
 // triangle; the shader writes exp2(-cookie * colour * ramp(|L| / range) * att) with blend src * dst, which is 1 (no
 // change) outside the light's frustum. The scissor is cut to that frustum's screen rectangle.
 constexpr uint64_t kHuellaFaroProyectado = 0x032DEA5937773AFFull;
+// W4-2: cubemap mip downsample shader (n1479): samples tex0 (VistaDeSliceCubo s) and writes slice s+1.
+constexpr uint64_t kHuellaCuboMip = 0x600CF8C0A970DD2Dull;
 
 // The light's frustum on screen, in guest window pixels (x0, y0, x1, y1), from the pixel shader's constants as the
 // shader uses them: view = (z (ndc.x - c1.x) c0.x, z (ndc.y - c1.y) c0.y, z), z = c0.w / (c0.z - 1 + depth); light
@@ -562,7 +582,25 @@ static_assert(EnRangos(kPalabraBooleanos, 8) && EnRangos(kPalabraUmbralAlfa, 1) 
                                     const uint64_t lee_const[4], bool const_dinamico, const uint64_t* lit_mask,
                                     uint64_t& empujes) {
   uint32_t empujados = 0;
-  uint32_t inicio = UINT32_MAX, fin = 0;  // strictly contiguous changed run [inicio, fin)
+  uint32_t inicio = UINT32_MAX, fin = 0;  // changed run [inicio, fin), gaps <= kHuecoMax merged
+  // A gap of 1-2 registers between changed runs is pushed too (the block gets the actual values, so it is
+  // harmless and the block shadow is updated). A literal slot in the gap stops the merge: its value in the
+  // block is the literal, not the register. 3 pushes of 4.8 registers a draw (log 2026-12-18) become one run
+  // for each shader's nearby writes without changing a texel.
+  constexpr uint32_t kHuecoMax = 2;
+  auto hueco_seguro = [&](uint32_t desde, uint32_t hasta) {
+    if (hasta - desde > kHuecoMax) {
+      return false;
+    }
+    if (lit_mask) {
+      for (uint32_t g = desde; g < hasta; ++g) {
+        if ((lit_mask[g >> 6] >> (g & 63)) & 1u) {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
   auto empujar = [&] {
     if (inicio != UINT32_MAX) {
       const uint32_t bytes = (fin - inicio) * 16;
@@ -596,7 +634,15 @@ static_assert(EnRangos(kPalabraBooleanos, 8) && EnRangos(kPalabraUmbralAlfa, 1) 
         continue;
       }
       if (inicio != UINT32_MAX && r != fin) {
-        empujar();
+        if (hueco_seguro(fin, r)) {
+          // Push the gap's actual values as part of this run and retire their dirty bits (the block holds them).
+          for (uint32_t g = fin; g < r; ++g) {
+            ActualizarRegistro16(actual + g * 4, sombra + g * 4);
+            sucias[g >> 6] &= ~(uint64_t(1) << (g & 63));
+          }
+        } else {
+          empujar();
+        }
       }
       if (inicio == UINT32_MAX) {
         inicio = r;
@@ -631,6 +677,40 @@ inline uint64_t ClaveFetch(const uint32_t* f) {
   h = (h ^ (h >> 31) ^ b) * 0x94D049BB133111EBull;
   h = (h ^ (h >> 29) ^ c) * 0xBF58476D1CE4E5B9ull;
   return h ^ (h >> 32);
+}
+
+// PS texture-cache key over the shader's active fetch slots (bit order matches GuardarFetchPs/FetchPsIgual).
+inline uint64_t ClaveFetchPs(const uint32_t* r, uint32_t mascara) {
+  uint64_t h = 0x9E3779B97F4A7C15ull ^ uint64_t(mascara);
+  for (uint32_t bits = mascara; bits; bits &= bits - 1) {
+    const uint32_t reg = uint32_t(__builtin_ctz(bits));
+    h = (h ^ ClaveFetch(r + kRegFetch + reg * 6)) * 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 32;
+  }
+  return h;
+}
+
+inline bool FetchPsIgual(uint32_t mascara_guardada, const std::array<std::array<uint32_t, 6>, 16>& fetch,
+                         const uint32_t* r, uint32_t mascara) {
+  if (mascara_guardada != mascara) {
+    return false;
+  }
+  uint32_t k = 0;
+  for (uint32_t bits = mascara; bits; bits &= bits - 1, ++k) {
+    const uint32_t reg = uint32_t(__builtin_ctz(bits));
+    if (!FetchIgual24(fetch[k].data(), r + kRegFetch + reg * 6)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline void GuardarFetchPs(std::array<std::array<uint32_t, 6>, 16>& fetch, const uint32_t* r, uint32_t mascara) {
+  uint32_t k = 0;
+  for (uint32_t bits = mascara; bits; bits &= bits - 1, ++k) {
+    const uint32_t reg = uint32_t(__builtin_ctz(bits));
+    std::memcpy(fetch[k].data(), r + kRegFetch + reg * 6, 6 * sizeof(uint32_t));
+  }
 }
 
 // layout(early_fragment_tests) in the GLSL of a pixel shader: before its first declaration, after every preprocessor
@@ -847,8 +927,65 @@ DkBlendOp OperacionDe(uint32_t op) {
 }
 
 template <class T>
-bool Iguales(const T& a, const T& b) {
-  return std::memcmp(&a, &b, sizeof(T)) == 0;
+[[gnu::always_inline]] inline bool Iguales(const T& a, const T& b) {
+  if constexpr (sizeof(T) == 4) {
+    uint32_t x, y;
+    std::memcpy(&x, &a, 4);
+    std::memcpy(&y, &b, 4);
+    return (x ^ y) == 0;
+  } else if constexpr (sizeof(T) == 8) {
+    uint64_t x, y;
+    std::memcpy(&x, &a, 8);
+    std::memcpy(&y, &b, 8);
+    return (x ^ y) == 0;
+  } else if constexpr (sizeof(T) == 12) {
+    uint64_t x0, y0;
+    uint32_t x1, y1;
+    std::memcpy(&x0, &a, 8);
+    std::memcpy(&y0, &b, 8);
+    std::memcpy(&x1, reinterpret_cast<const uint8_t*>(&a) + 8, 4);
+    std::memcpy(&y1, reinterpret_cast<const uint8_t*>(&b) + 8, 4);
+    return ((x0 ^ y0) | uint64_t(x1 ^ y1)) == 0;
+  } else if constexpr (sizeof(T) == 16) {
+    uint64_t x0, x1, y0, y1;
+    std::memcpy(&x0, &a, 8);
+    std::memcpy(&x1, reinterpret_cast<const uint8_t*>(&a) + 8, 8);
+    std::memcpy(&y0, &b, 8);
+    std::memcpy(&y1, reinterpret_cast<const uint8_t*>(&b) + 8, 8);
+    return ((x0 ^ y0) | (x1 ^ y1)) == 0;
+  } else if constexpr (sizeof(T) == 20) {
+    uint64_t x0, x1, y0, y1;
+    uint32_t x2, y2;
+    std::memcpy(&x0, &a, 8);
+    std::memcpy(&x1, reinterpret_cast<const uint8_t*>(&a) + 8, 8);
+    std::memcpy(&y0, &b, 8);
+    std::memcpy(&y1, reinterpret_cast<const uint8_t*>(&b) + 8, 8);
+    std::memcpy(&x2, reinterpret_cast<const uint8_t*>(&a) + 16, 4);
+    std::memcpy(&y2, reinterpret_cast<const uint8_t*>(&b) + 16, 4);
+    return ((x0 ^ y0) | (x1 ^ y1) | uint64_t(x2 ^ y2)) == 0;
+  } else if constexpr (sizeof(T) == 24) {
+    uint64_t x0, x1, x2, y0, y1, y2;
+    std::memcpy(&x0, &a, 8);
+    std::memcpy(&x1, reinterpret_cast<const uint8_t*>(&a) + 8, 8);
+    std::memcpy(&x2, reinterpret_cast<const uint8_t*>(&a) + 16, 8);
+    std::memcpy(&y0, &b, 8);
+    std::memcpy(&y1, reinterpret_cast<const uint8_t*>(&b) + 8, 8);
+    std::memcpy(&y2, reinterpret_cast<const uint8_t*>(&b) + 16, 8);
+    return ((x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2)) == 0;
+  } else if constexpr (sizeof(T) == 32) {
+    uint64_t x0, x1, x2, x3, y0, y1, y2, y3;
+    std::memcpy(&x0, &a, 8);
+    std::memcpy(&x1, reinterpret_cast<const uint8_t*>(&a) + 8, 8);
+    std::memcpy(&x2, reinterpret_cast<const uint8_t*>(&a) + 16, 8);
+    std::memcpy(&x3, reinterpret_cast<const uint8_t*>(&a) + 24, 8);
+    std::memcpy(&y0, &b, 8);
+    std::memcpy(&y1, reinterpret_cast<const uint8_t*>(&b) + 8, 8);
+    std::memcpy(&y2, reinterpret_cast<const uint8_t*>(&b) + 16, 8);
+    std::memcpy(&y3, reinterpret_cast<const uint8_t*>(&b) + 24, 8);
+    return ((x0 ^ y0) | (x1 ^ y1) | (x2 ^ y2) | (x3 ^ y3)) == 0;
+  } else {
+    return __builtin_memcmp(&a, &b, sizeof(T)) == 0;
+  }
 }
 
 template <class T>
@@ -920,6 +1057,40 @@ const EntradaVerticesDk* RenderDk::EntradaDe(const PeticionDibujo& p) {
   if (!CalcularEntrada(p, *entrada)) {
     entrada_actual_ = nullptr;
     return nullptr;
+  }
+  if (entrada->n_atributos) {
+    auto& bucket = dedupe_atributos_[entrada->hash_atributos];
+    uint32_t id = 0;
+    const size_t bytes = size_t(entrada->n_atributos) * sizeof(DkVtxAttribState);
+    for (const EntradaVerticesDk* prev : bucket) {
+      if (prev->n_atributos == entrada->n_atributos &&
+          std::memcmp(prev->atributos.data(), entrada->atributos.data(), bytes) == 0) {
+        id = prev->id_atributos;
+        break;
+      }
+    }
+    if (!id) {
+      id = sig_id_atributos_++;
+      bucket.push_back(entrada.get());
+    }
+    entrada->id_atributos = id;
+  }
+  if (!entrada->enlaces.empty()) {
+    auto& bucket = dedupe_bufers_[entrada->hash_bufers];
+    uint32_t id = 0;
+    const size_t bytes = entrada->enlaces.size() * sizeof(DkVtxBufferState);
+    for (const EntradaVerticesDk* prev : bucket) {
+      if (prev->enlaces.size() == entrada->enlaces.size() &&
+          std::memcmp(prev->estado_bufers.data(), entrada->estado_bufers.data(), bytes) == 0) {
+        id = prev->id_bufers;
+        break;
+      }
+    }
+    if (!id) {
+      id = sig_id_bufers_++;
+      bucket.push_back(entrada.get());
+    }
+    entrada->id_bufers = id;
   }
   entrada_actual_ = entrada.get();
   if (clave && entradas_.size() < 4096) {
@@ -1270,18 +1441,16 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch, const DkRes
   MarcarPasoBarrera(17);
   if (borrado) {
     MarcarGpu(categoria);
-    g_.valido = false;  // the scissor is the clear's: this draw emits all of its state again
-    g_.vtx_mascara = 0;
   }
   imagenes_pase_ = imagenes;
   pase_alto_cubierto_ = 0;
-  ActivarTiledCacheSiToca(imagenes, n, ancho, alto);
   // A new pass for the deferred sky's "first draw of the pass" only when the targets change, not when the same ones
-  // are bound again after a copy.
+  // are bound again after a copy. Reset the draw count before tiled cache activation so the threshold starts at 1.
   if (borrar_z || std::memcmp(claves_pase_previo_, claves, sizeof(claves_pase_previo_)) != 0) {
     std::copy(claves, claves + 5, claves_pase_previo_);
     dibujos_en_pase_ = 0;
   }
+  ActivarTiledCacheSiToca(imagenes, n, ancho, alto);
   // fh1_nativo_sombra_minimo: if this is the car pass of the shadow map, its draws are checked.
   const bool solo_profundidad = pitch >= kLadoSombrasDibujos && claves[4] && !claves[0] && !claves[1] && !claves[2] &&
                                 !claves[3];
@@ -1776,9 +1945,10 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
   // collects it (RecogerCompilaciones), instead of stopping the ring thread for 0.1-1 s a shader (the first race
   // compiled ~80 in its first minute). Nothing goes into cargados_ meanwhile, so the next draw looks again. A shader
   // that does not compile stays queued in en_fondo_ and is never drawn, as one that fails on the spot.
-  // Not so for the shaders that draw a car's lighting cubes (CorregirIndiceCuboEnBucle's): the game draws those faces
-  // once, on a loading screen, and a skipped one leaves the car wrongly lit until the place is entered again.
-  if (hot_.compilar_en_fondo && (entrada.vertices || texto.find(") & 1u]") == std::string::npos)) {
+  // Not so for the shaders that draw a car's lighting cubes (CorregirIndiceCuboEnBucle's, or localarr2's split text): the
+  // game draws those faces once, on a loading screen, and a skipped one leaves the car wrongly lit until the next visit.
+  if (hot_.compilar_en_fondo && (entrada.vertices || (texto.find(") & 1u]") == std::string::npos &&
+                                                    texto.find(") & 1u) == 0u)") == std::string::npos))) {
     esperando_compilacion_.emplace(clave, clave_cache.huella);
     if (en_fondo_.emplace(clave_cache.huella, true).second) {
       ++compilaciones_encoladas_;
@@ -1841,6 +2011,17 @@ void RenderDk::RecogerCompilaciones() {
   if (!hechas.empty() || (provisionales_pendientes_ && (fotograma_ & 7u) == 0)) {
     ++generacion_shaders_;
     provisionales_pendientes_ = false;
+    dvs_mru_ = {};
+    dps_mru_ = {};
+    dvs_mru_orden_ = {0, 1, 2, 3};
+    dps_mru_orden_ = {0, 1, 2, 3};
+    cache_bool_vs_ = {};
+    cache_bool_ps_ = {};
+    ultimo_dvs_ = {};
+    previo_dvs_ = {};
+    ultimo_dps_ = {};
+    previo_dps_ = {};
+    ultimo_dps_rapido_valido_ = false;
   }
   for (auto& [clave, dksh] : hechas) {
     cache_propia_.Anadir(clave, dksh);
@@ -1858,10 +2039,12 @@ void RenderDk::RefrescarCalientes() {
   hot_.volcar_copia = REXCVAR_GET(fh1_dk_volcar_copia);
   hot_.sombras_sesgo_const = REXCVAR_GET(fh1_nativo_sombras_sesgo_constante);
   hot_.sombras_sesgo_pend = REXCVAR_GET(fh1_nativo_sombras_sesgo_pendiente);
+  hot_.tiled_cache_min_dibujos = REXCVAR_GET(fh1_dk_tiled_cache_min_dibujos);
   hot_.tabla_entradas = REXCVAR_GET(fh1_dk_tabla_entradas) ? 1 : 0;
   hot_.compilar_en_fondo = REXCVAR_GET(fh1_dk_compilar_en_fondo) ? 1 : 0;
   hot_.anticipar_geometria = REXCVAR_GET(fh1_dk_geometria_anticipar) ? 1 : 0;
   hot_.saltar_invisibles = REXCVAR_GET(fh1_nativo_saltar_invisibles) ? 1 : 0;
+  hot_.omitir_cull_ambos = REXCVAR_GET(fh1_dk_omitir_cull_ambos) ? 1 : 0;
   hot_.sin_ps_sin_color = REXCVAR_GET(fh1_nativo_sin_ps_sin_color) ? 1 : 0;
   hot_.ps_solo_alfa = REXCVAR_GET(fh1_nativo_ps_solo_alfa) ? 1 : 0;
   hot_.sombras_sin_veg = REXCVAR_GET(fh1_sombras_sin_vegetacion) ? 1 : 0;
@@ -1885,6 +2068,7 @@ void RenderDk::RefrescarCalientes() {
   hot_.por_sucias = REXCVAR_GET(fh1_dk_constantes_sucias) ? 1 : 0;
   hot_.perfil_variantes = REXCVAR_GET(fh1_dk_perfil_variantes) ? 1 : 0;
   hot_.perfil_barrera = REXCVAR_GET(fh1_dk_perfil_barrera) ? 1 : 0;
+  hot_.cubo_mip_directo = REXCVAR_GET(fh1_dk_cubo_mip_directo) ? 1 : 0;
 }
 
 // ---- Out-of-line draw helpers (keep RenderDk::Dibujar's hot I-cache body compact even without PGO)
@@ -1926,14 +2110,16 @@ void RenderDk::RefrescarCalientes() {
     bool es_resuelta = false;
     bool fresco = false;
     uint32_t ancho = 0, alto = 0;
+    uint32_t tex_slot_id = UINT32_MAX;
     uint64_t valido_hasta = fotograma_;
     const uint32_t ranura =
-        PrepararTextura(fetch, tipo, ancho, alto, puntual, valido_hasta, es_resuelta, forzar, &fresco);
+        PrepararTextura(fetch, tipo, ancho, alto, puntual, valido_hasta, es_resuelta, forzar, &fresco, &tex_slot_id);
     cache.valido_hasta = valido_hasta;
     cache.sampler = SamplerDe(fetch, puntual);
     cache.ranura = ranura;
     cache.ancho = ancho;
     cache.alto = alto;
+    cache.tex_slot_id = tex_slot_id;
     cache.tipo = tipo;
     cache.fotograma = fotograma_;
     cache.generacion = generacion_texturas_;
@@ -1953,6 +2139,7 @@ void RenderDk::RefrescarCalientes() {
   rf.ancho = cache.ancho;
   rf.alto = cache.alto;
   rf.formato = fetch[1] & 0x3F;
+  rf.tex_slot_id = cache.tex_slot_id;
   rf.tipo = tipo;
   rf.es_resuelta = cache.es_resuelta;
   rf.validado_entero = cache.validado_entero;
@@ -1964,16 +2151,22 @@ void RenderDk::RefrescarCalientes() {
                                                  bool* tiene_resuelta_out, uint32_t (*txq_dims_out)[4],
                                                  uint32_t& tex0_ancho, uint32_t& tex0_alto,
                                                  uint32_t& tex0_formato, uint32_t& tex0_sampler,
-                                                 bool forzar, bool* frescas_out) {
+                                                 bool forzar, bool* frescas_out,
+                                                 uint32_t* resuelta_mask_out,
+                                                 uint32_t* tex_slot_ids_out) {
   n = info.n_texturas_pre;
   uint64_t valido_min = UINT64_MAX;
   bool alguna_resuelta = false;
+  uint32_t resuelta_mask = 0;
   bool todas_frescas = true;
   const auto* texs = info.texturas_pre.data();
   for (uint32_t k = 0; k < n; ++k) {
     const InfoShader::TexturaPre t = texs[k];
     if (!t.tipo) [[unlikely]] {
       handles[k] = dkMakeTextureHandle(VaciaDe(12), 0);
+      if (tex_slot_ids_out) {
+        tex_slot_ids_out[k] = UINT32_MAX;
+      }
       if (txq_dims_out) {
         txq_dims_out[k][0] = 1u;
         txq_dims_out[k][1] = 1u;
@@ -1987,25 +2180,57 @@ void RenderDk::RefrescarCalientes() {
     const uint32_t registro_sampler = t.registro_sampler;
     CacheRanuraFetch& rf = cache_ranura_fetch_[registro];
     const uint64_t sgen = fetch_slot_gen_[registro];
-    if (!(rf.slot_gen == sgen && rf.generacion == generacion_texturas_ &&
-          (!rf.es_resuelta || rf.generacion_resueltas == generacion_resueltas_) &&
-          fotograma_ <= rf.valido_hasta && rf.tipo == tipo &&
-          FrescuraSuficiente(rf.validado_entero, fotograma_, forzar))) [[unlikely]] {
-      ResolverRanuraFetchLento(r + kRegFetch + registro * 6, tipo, sgen, rf, forzar);
+    uint32_t ranura_tex = 0;
+    uint32_t ancho_tex = 0;
+    uint32_t alto_tex = 0;
+    uint32_t formato_tex = 0;
+    uint32_t tex_slot_id = UINT32_MAX;
+    uint64_t valido_tex = fotograma_;
+    uint32_t sampler = 0;
+    if (rastrear_slice_cubo_) [[unlikely]] {
+      const uint32_t* f_directo = r + kRegFetch + registro * 6;
+      bool puntual = false;
+      bool es_resuelta = false;
+      bool fresco = false;
+      ranura_tex = PrepararTextura(f_directo, tipo, ancho_tex, alto_tex, puntual, valido_tex, es_resuelta, forzar,
+                                   &fresco, &tex_slot_id);
+      sampler = SamplerDe(f_directo, puntual);
+      formato_tex = f_directo[1] & 0x3F;
+      alguna_resuelta |= es_resuelta;
+      if (es_resuelta) {
+        resuelta_mask |= (1u << k);
+      }
+      if (!fresco) {
+        todas_frescas = false;
+      }
+    } else {
+      if (!(rf.slot_gen == sgen && rf.generacion == generacion_texturas_ &&
+            (!rf.es_resuelta || rf.generacion_resueltas == generacion_resueltas_) &&
+            fotograma_ <= rf.valido_hasta && rf.tipo == tipo &&
+            FrescuraSuficiente(rf.validado_entero, fotograma_, forzar))) [[unlikely]] {
+        ResolverRanuraFetchLento(r + kRegFetch + registro * 6, tipo, sgen, rf, forzar);
+      }
+      if (rf.validado_entero != fotograma_) {
+        todas_frescas = false;
+      }
+      ranura_tex = rf.ranura;
+      ancho_tex = rf.ancho;
+      alto_tex = rf.alto;
+      formato_tex = rf.formato;
+      tex_slot_id = rf.tex_slot_id;
+      valido_tex = rf.valido_hasta;
+      alguna_resuelta |= rf.es_resuelta;
+      if (rf.es_resuelta) {
+        resuelta_mask |= (1u << k);
+      }
+      sampler = rf.sampler;
     }
-    if (rf.validado_entero != fotograma_) {
-      todas_frescas = false;
+    if (tex_slot_ids_out) {
+      tex_slot_ids_out[k] = tex_slot_id;
     }
-    const uint32_t ranura_tex = rf.ranura;
-    const uint32_t ancho_tex = rf.ancho;
-    const uint32_t alto_tex = rf.alto;
-    const uint32_t formato_tex = rf.formato;
-    const uint64_t valido_tex = rf.valido_hasta;
-    alguna_resuelta |= rf.es_resuelta;
     if (valido_tex < valido_min) {
       valido_min = valido_tex;
     }
-    uint32_t sampler = rf.sampler;
     if (registro_sampler != registro) {
       CacheRanuraFetch& rfs = cache_ranura_fetch_[registro_sampler];
       const uint64_t ssgen = fetch_slot_gen_[registro_sampler];
@@ -2042,6 +2267,7 @@ void RenderDk::RefrescarCalientes() {
   if (valido_hasta_out) *valido_hasta_out = valido_min;
   if (mascara_out) *mascara_out = info.mascara_ranuras_tex;
   if (tiene_resuelta_out) *tiene_resuelta_out = alguna_resuelta;
+  if (resuelta_mask_out) *resuelta_mask_out = resuelta_mask;
   if (frescas_out) *frescas_out = todas_frescas;
 }
 
@@ -2071,15 +2297,14 @@ void RenderDk::RefrescarCalientes() {
     if (em) {
       estado_sucio_pendiente_ |= em;
       *p.estado_sucio_mask = 0;
+      ++estado_epoca_;
     }
   } else {
     estado_sucio_pendiente_ = kEstadoSucioTodo;
+    ++estado_epoca_;
   }
   if (estado_sucio_pendiente_ & (kEstadoSucioMezcla | kEstadoSucioAlfa)) {
     inv_cache_valido_ = false;
-  }
-  if (estado_sucio_pendiente_ & (kEstadoSucioMezcla | kEstadoSucioProfundidad)) {
-    ultimo_dps_rapido_valido_ = false;
   }
   if (estado_sucio_pendiente_ & kEstadoSucioDestinos) {
     rt_cache_valido_ = false;
@@ -2088,13 +2313,40 @@ void RenderDk::RefrescarCalientes() {
   if (!r || !p.vs || !p.vs->shader) {
     return false;
   }
+  if (ultimo_dps_rapido_valido_) {
+    if ((estado_sucio_pendiente_ & kEstadoSucioMezcla) &&
+        (((r[gr::XE_GPU_REG_RB_BLENDCONTROL0] ^ ultimo_dps_mezclas_[0]) |
+          (r[gr::XE_GPU_REG_RB_BLENDCONTROL1] ^ ultimo_dps_mezclas_[1]) |
+          (r[gr::XE_GPU_REG_RB_BLENDCONTROL2] ^ ultimo_dps_mezclas_[2]) |
+          (r[gr::XE_GPU_REG_RB_BLENDCONTROL3] ^ ultimo_dps_mezclas_[3])) &
+         0x1FFF1FFFu)) {
+      ultimo_dps_rapido_valido_ = false;
+    }
+    if ((estado_sucio_pendiente_ & kEstadoSucioProfundidad) &&
+        ((r[gr::XE_GPU_REG_RB_DEPTHCONTROL] & 0x5u) != 0 ? 1u : 0u) != ultimo_dps_depth_write_raw_) {
+      ultimo_dps_rapido_valido_ = false;
+    }
+  }
   // HUD/UI pass (the front target's 2_10_10_10_AS_10_10_10_10 view): its geometry and textures are updated in place
   // by Scaleform; verify them whole every frame instead of trusting the cross-frame hashes.
   exigir_frescas_ = ((r[gr::XE_GPU_REG_RB_COLOR_INFO] >> 16) & 0xF) == 10;
   const bool es_hud = exigir_frescas_;
   if (es_hud) AnotarDibujoHud();
+  if (__builtin_expect(captura_chunk_.activo, 0) && es_hud) {
+    captura_chunk_.abortado = true;
+    captura_chunk_.motivo = 1;  // hud
+  }
   // Xenos PA_SC_VIZ_QUERY.kill_pix_post_hi_z (bit 7): pixels never reach PS or render targets (FH1RE 0013).
   if (r[gr::XE_GPU_REG_PA_SC_VIZ_QUERY] & 0x80u) [[unlikely]] {
+    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+      RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SC_VIZ_QUERY, r);
+      CompiledDraw sk{};
+      sk.flags = kCDSkipped;
+      sk.fw_begin = captura_chunk_.fw_begin;
+      sk.fw_end = captura_chunk_.fw_end;
+      captura_chunk_.temp.draws.push_back(sk);
+    }
+    if (es_hud) ++hud_saltados_[0];
     return true;
   }
   // The stage times and the recording time are read for one draw in eight (the counter reads and the waits' reads were
@@ -2119,9 +2371,11 @@ void RenderDk::RefrescarCalientes() {
   // Mode 5 (depth only): the Xenos does not run the pixel shader.
   const EntradaShader* ps = modo_edram == uint32_t(xenos::EdramMode::kColorDepth) ? p.ps : nullptr;
   if (!ps && modo_edram == uint32_t(xenos::EdramMode::kColorDepth)) {
+    if (es_hud) ++hud_saltados_[6];
     return false;
   }
   if (ps && !ps->shader) {
+    if (es_hud) ++hud_saltados_[6];
     return false;
   }
   const uint32_t iniciador = r[gr::XE_GPU_REG_VGT_DRAW_INITIATOR];
@@ -2129,7 +2383,20 @@ void RenderDk::RefrescarCalientes() {
   const uint32_t fuente = (iniciador >> 6) & 0x3;
   const bool indices32 = (iniciador >> 11) & 0x1;
   const uint32_t cuenta = iniciador >> 16;
+  const bool en_oclusion = oclusion_.Abierta();
+  if (en_oclusion && __builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    captura_chunk_.abortado = true;
+    captura_chunk_.motivo = 2;  // occlusion
+  }
   if (!cuenta) {
+    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+      CompiledDraw sk{};
+      sk.flags = kCDSkipped;
+      sk.fw_begin = captura_chunk_.fw_begin;
+      sk.fw_end = captura_chunk_.fw_end;
+      captura_chunk_.temp.draws.push_back(sk);
+    }
+    if (es_hud) ++hud_saltados_[1];
     return true;
   }
   DkPrimitive primitiva;
@@ -2181,8 +2448,25 @@ void RenderDk::RefrescarCalientes() {
   if (((modo_sc >> 3) & 0x3) == 2 && ((modo_sc >> 5) & 0x7) != 2) {
     return Rechazar(4, "polygons drawn as points or lines");
   }
+  // Port 82 (sasrt_gpu_skip_cull_both): polygonal draws with both front and back faces culled
+  // (PA_SU_SC_MODE_CNTL cull_front | cull_back == 3 -> DkFace_FrontAndBack) rasterize zero fragments.
+  // Rectangles (tipo == 8) force DkFace_None in the rasterizer state, and points/lines are never face-culled;
+  // occlusion queries keep their draws so query results match.
+  if (hot_.omitir_cull_ambos && (modo_sc & 0x3u) == 0x3u && EsPoligono(tipo) && !oclusion_.Abierta()) [[unlikely]] {
+    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+      RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_SC_MODE_CNTL, r);
+      CompiledDraw sk{};
+      sk.flags = kCDSkipped;
+      sk.fw_begin = captura_chunk_.fw_begin;
+      sk.fw_end = captura_chunk_.fw_end;
+      captura_chunk_.temp.draws.push_back(sk);
+    }
+    if (es_hud) ++hud_saltados_[2];
+    return true;
+  }
   const EntradaVerticesDk* entrada = EntradaDe(p);
   if (!entrada) {
+    if (es_hud) ++hud_saltados_[6];
     return false;
   }
   const bool anticipar = hot_.anticipar_geometria != 0;
@@ -2227,7 +2511,7 @@ void RenderDk::RefrescarCalientes() {
                                           gr::XE_GPU_REG_RB_BLENDCONTROL2, gr::XE_GPU_REG_RB_BLENDCONTROL3};
   const uint8_t ps_salidas_color = ps ? uint8_t(ps->salidas & 0xFu) : 0u;
   const uint32_t control_profundidad = r[gr::XE_GPU_REG_RB_DEPTHCONTROL];
-  const bool en_oclusion = oclusion_.Abierta();
+  const bool en_oclusion_ok = en_oclusion; (void)en_oclusion_ok;
   uint32_t pitch = 0;
   uint64_t claves[5] = {};
   uint32_t mascaras = 0;
@@ -2299,6 +2583,18 @@ void RenderDk::RefrescarCalientes() {
           !alfa_nunca && ((((control_profundidad >> 1) & 0x1) && ((control_profundidad >> 2) & 0x1)) ||
                           (control_profundidad & 0x1));
       if (!deja_rastro && (!en_oclusion || alfa_nunca)) {
+        if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+          RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLORCONTROL, r);
+          RegistrarExtRegChunk(gr::XE_GPU_REG_RB_DEPTHCONTROL, r);
+          RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLOR_MASK, r);
+          for (uint32_t i = 0; i < 4; ++i) RegistrarExtRegChunk(kMezcla[i], r);
+          CompiledDraw sk{};
+          sk.flags = kCDSkipped;
+          sk.fw_begin = captura_chunk_.fw_begin;
+          sk.fw_end = captura_chunk_.fw_end;
+          captura_chunk_.temp.draws.push_back(sk);
+        }
+        if (es_hud) ++hud_saltados_[2];
         return true;
       }
     }
@@ -2363,6 +2659,7 @@ void RenderDk::RefrescarCalientes() {
       hay_destino = true;
     }
     if (!hay_destino || !pitch) {
+      if (es_hud) ++hud_saltados_[3];
       return true;  // writes nothing visible
     }
     // fh1_msaa: the pass's samples go into the keys (bits 14-15), so a pass at another count is another pass. The 4x
@@ -2544,6 +2841,7 @@ void RenderDk::RefrescarCalientes() {
                          vmax);
     }
     if (vmin > vmax) {
+      if (es_hud) ++hud_saltados_[4];
       return true;  // resets only
     }
     con_indices = true;
@@ -2611,44 +2909,104 @@ void RenderDk::RefrescarCalientes() {
   const InfoShader* const info_ps = ps ? &InfoDe(*ps) : nullptr;
   const bool usar_txq_guest = (escala_dr_ != 1.0f && info_ps && info_ps->txq_sin_normalizar);
   std::array<DkResHandle, 32> texturas_local, texturas_vs;
+  std::array<uint32_t, 32> tex_slot_ids_local{};
+  const uint32_t* tex_slot_ids_ptr = tex_slot_ids_local.data();
+  uint32_t draw_resuelta_mask = 0;
   uint32_t txq_dims_local[32][4];
   const DkResHandle* texturas_ptr = texturas_local.data();
   uint32_t n_texturas = 0, n_texturas_vs = 0;
   uint32_t tex0_ancho = 0, tex0_alto = 0, tex0_formato = 0, tex0_sampler = 0;  // for the GPU profile
+  uint64_t draw_tex_valido_hasta = UINT64_MAX;
+  bool draw_tiene_resuelta = false;
   EntradaTexturasPs* tp_ps = nullptr;
+  const bool es_cubo_mip_ps = ps && ps->shader->huella == kHuellaCuboMip && hot_.cubo_mip_directo;
+  slice_leido_en_dibujo_ = {};
+  rastrear_slice_cubo_ = es_cubo_mip_ps;
   if (info_ps) {
-    const uint32_t idx_ps = uint32_t((uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull) >> 56);
-    EntradaTexturasPs& tp = cache_texturas_ps_[idx_ps];
-    bool reusado = false;
-    if (!usar_txq_guest && tp.ps == ps && tp.trabajo == trabajo_ && tp.generacion == generacion_texturas_ &&
-        (!tp.tiene_resuelta || tp.generacion_resueltas == generacion_resueltas_) &&
-        fotograma_ <= tp.valido_hasta && FrescuraSuficiente(tp.validado_entero, fotograma_, exigir_frescas_)) {
-      if (tp.epoca_guardada == fetch_epoca_) {
-        reusado = true;
-      } else {
-        reusado = true;
-        for (uint32_t bits = tp.mascara_ranuras; bits; bits &= bits - 1) {
-          const uint32_t reg = uint32_t(__builtin_ctz(bits));
-          if (fetch_slot_gen_[reg] > tp.epoca_guardada) {
-            reusado = false;
-            break;
+    const uint32_t mascara_ps_info = info_ps->mascara_ranuras_tex;
+    const bool cacheable_ps =
+        !es_cubo_mip_ps && !usar_txq_guest && uint32_t(__builtin_popcount(mascara_ps_info)) <= kMaxFetchPsCache;
+    uint64_t clave_fetch = 0;
+    ConjuntoTexturasPs* conjunto = nullptr;
+    EntradaTexturasPs* tp = nullptr;
+    if (cacheable_ps) {
+      // 2-entry MRU fast path (ultimo_tp_ps_ + previo_tp_ps_): consecutive draws or A/B material
+      // alternation with unchanged active fetch slots skip ClaveFetchPs, the 4-way probe and FetchPsIgual.
+      const auto probar_mru = [&](EntradaTexturasPs* const mru) -> bool {
+        if (mru && mru->ps == ps && mru->mascara_ranuras == mascara_ps_info && mru->trabajo == trabajo_ &&
+            mru->generacion == generacion_texturas_ &&
+            (!mru->tiene_resuelta || mru->generacion_resueltas == generacion_resueltas_) &&
+            fotograma_ <= mru->valido_hasta &&
+            FrescuraSuficiente(mru->validado_entero, fotograma_, exigir_frescas_)) {
+          bool fetch_fresco = true;
+          if (fetch_epoca_ != mru->epoca_guardada) {
+            for (uint32_t m = mascara_ps_info; m; m &= m - 1) {
+              const uint32_t s = uint32_t(__builtin_ctz(m));
+              if (fetch_slot_gen_[s] > mru->epoca_guardada) {
+                fetch_fresco = false;
+                break;
+              }
+            }
+          }
+          if (fetch_fresco) {
+            mru->epoca_guardada = fetch_epoca_;
+            texturas_ptr = mru->texturas.data();
+            tex_slot_ids_ptr = mru->tex_slot_ids.data();
+            draw_resuelta_mask = mru->resuelta_mask;
+            n_texturas = mru->n_texturas;
+            tex0_ancho = mru->tex0[0];
+            tex0_alto = mru->tex0[1];
+            tex0_formato = mru->tex0[2];
+            tex0_sampler = mru->tex0[3];
+            tp_ps = mru;
+            draw_tex_valido_hasta = mru->valido_hasta;
+            draw_tiene_resuelta = mru->tiene_resuelta;
+            ++texturas_reusadas_;
+            return true;
           }
         }
-        if (reusado) {
-          tp.epoca_guardada = fetch_epoca_;
+        return false;
+      };
+      if (!probar_mru(ultimo_tp_ps_) && previo_tp_ps_ != ultimo_tp_ps_) {
+        probar_mru(previo_tp_ps_);
+      }
+      if (!tp_ps) {
+        clave_fetch = ClaveFetchPs(r, mascara_ps_info);
+        const uint64_t mezcla = uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull ^
+                                clave_fetch * 0xBF58476D1CE4E5B9ull;
+        conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 58)];
+        for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
+          EntradaTexturasPs& cand = conjunto->vias[via];
+          if (cand.ps != ps || cand.clave_fetch != clave_fetch ||
+              !FetchPsIgual(cand.mascara_ranuras, cand.fetch, r, mascara_ps_info)) {
+            continue;
+          }
+          tp = &cand;
+          if (cand.trabajo == trabajo_ && cand.generacion == generacion_texturas_ &&
+              (!cand.tiene_resuelta || cand.generacion_resueltas == generacion_resueltas_) &&
+              fotograma_ <= cand.valido_hasta &&
+              FrescuraSuficiente(cand.validado_entero, fotograma_, exigir_frescas_)) {
+            // FetchPsIgual already verified all active 24-byte fetch words match bit-for-bit, so A/B material
+            // alternation across ways reuses without being rejected by fetch_slot_gen_.
+            cand.epoca_guardada = fetch_epoca_;
+            texturas_ptr = cand.texturas.data();
+            tex_slot_ids_ptr = cand.tex_slot_ids.data();
+            draw_resuelta_mask = cand.resuelta_mask;
+            n_texturas = cand.n_texturas;
+            tex0_ancho = cand.tex0[0];
+            tex0_alto = cand.tex0[1];
+            tex0_formato = cand.tex0[2];
+            tex0_sampler = cand.tex0[3];
+            tp_ps = &cand;
+            draw_tex_valido_hasta = cand.valido_hasta;
+            draw_tiene_resuelta = cand.tiene_resuelta;
+            ++texturas_reusadas_;
+          }
+          break;
         }
       }
     }
-    if (reusado) {
-      texturas_ptr = tp.texturas.data();
-      n_texturas = tp.n_texturas;
-      tex0_ancho = tp.tex0[0];
-      tex0_alto = tp.tex0[1];
-      tex0_formato = tp.tex0[2];
-      tex0_sampler = tp.tex0[3];
-      tp_ps = &tp;
-      ++texturas_reusadas_;
-    } else {
+    if (!tp_ps) {
       const uint64_t gen_antes = generacion_texturas_;
       const uint64_t gen_res_antes = generacion_resueltas_;
       uint64_t valido_hasta_ps = UINT64_MAX;
@@ -2657,34 +3015,66 @@ void RenderDk::RefrescarCalientes() {
       bool frescas_ps = false;
       EnlazarTexturas(r, *info_ps, texturas_local, n_texturas, &valido_hasta_ps, &mascara_ps, &tiene_resuelta_ps,
                       usar_txq_guest ? txq_dims_local : nullptr, tex0_ancho, tex0_alto, tex0_formato, tex0_sampler,
-                      exigir_frescas_, &frescas_ps);
-      if (!usar_txq_guest && generacion_texturas_ == gen_antes &&
+                      exigir_frescas_, &frescas_ps, &draw_resuelta_mask, tex_slot_ids_local.data());
+      draw_tex_valido_hasta = valido_hasta_ps;
+      draw_tiene_resuelta = tiene_resuelta_ps;
+      if (cacheable_ps && uint32_t(__builtin_popcount(mascara_ps)) <= kMaxFetchPsCache &&
+          generacion_texturas_ == gen_antes &&
           (!tiene_resuelta_ps || generacion_resueltas_ == gen_res_antes)) {
-        tp.ps = ps;
-        tp.trabajo = trabajo_;
-        tp.generacion = generacion_texturas_;
-        tp.generacion_resueltas = generacion_resueltas_;
-        tp.tiene_resuelta = tiene_resuelta_ps;
-        tp.valido_hasta = valido_hasta_ps;
-        tp.validado_entero = PruebaDeFrescura(frescas_ps, fotograma_);
-        tp.epoca_guardada = fetch_epoca_;
-        tp.version = ++texturas_ps_version_;
-        tp.peligro_ok_escritura = 0;
-        tp.peligro_ok_ranuras = 0;
-        tp.peligro_reg_barrera = 0;
-        tp.peligro_reg_ranuras = 0;
-        tp.mascara_ranuras = mascara_ps;
-        tp.n_texturas = n_texturas;
-        if (n_texturas) {
-          std::memcpy(tp.texturas.data(), texturas_local.data(), n_texturas * sizeof(DkResHandle));
+        if (!tp) {
+          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
+            if (conjunto->vias[via].ps == nullptr) {
+              tp = &conjunto->vias[via];
+              break;
+            }
+          }
         }
-        tp.tex0 = {tex0_ancho, tex0_alto, tex0_formato, tex0_sampler};
-        tp_ps = &tp;
-      } else {
-        tp.ps = nullptr;
+        if (!tp) {
+          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
+            if (conjunto->vias[via].trabajo != trabajo_) {
+              tp = &conjunto->vias[via];
+              break;
+            }
+          }
+        }
+        if (!tp) {
+          tp = &conjunto->vias[conjunto->victima];
+          conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
+        }
+        tp->ps = ps;
+        tp->clave_fetch = clave_fetch;
+        tp->trabajo = trabajo_;
+        tp->generacion = generacion_texturas_;
+        tp->generacion_resueltas = generacion_resueltas_;
+        tp->tiene_resuelta = tiene_resuelta_ps;
+        tp->valido_hasta = valido_hasta_ps;
+        tp->validado_entero = PruebaDeFrescura(frescas_ps, fotograma_);
+        tp->epoca_guardada = fetch_epoca_;
+        tp->version = ++texturas_ps_version_;
+        tp->peligro_ok_escritura = 0;
+        tp->peligro_ok_ranuras = 0;
+        tp->peligro_reg_barrera = 0;
+        tp->peligro_reg_ranuras = 0;
+        tp->mascara_ranuras = mascara_ps;
+        tp->resuelta_mask = draw_resuelta_mask;
+        tp->n_texturas = n_texturas;
+        if (n_texturas) {
+          std::memcpy(tp->texturas.data(), texturas_local.data(), n_texturas * sizeof(DkResHandle));
+          std::memcpy(tp->tex_slot_ids.data(), tex_slot_ids_local.data(), n_texturas * sizeof(uint32_t));
+        }
+        tp->tex0 = {tex0_ancho, tex0_alto, tex0_formato, tex0_sampler};
+        GuardarFetchPs(tp->fetch, r, mascara_ps);
+        tp_ps = tp;
+      } else if (tp) {
+        tp->ps = nullptr;
       }
     }
+    if (tp_ps != ultimo_tp_ps_) {
+      previo_tp_ps_ = ultimo_tp_ps_;
+      ultimo_tp_ps_ = tp_ps;
+    }
   }
+  rastrear_slice_cubo_ = false;
   if (!info_vs.uso.texturas.empty()) {
     EnlazarTexturas(r, info_vs, texturas_vs, n_texturas_vs, nullptr, nullptr, nullptr, nullptr, tex0_ancho, tex0_alto,
                     tex0_formato, tex0_sampler, exigir_frescas_, nullptr);
@@ -2756,11 +3146,98 @@ void RenderDk::RefrescarCalientes() {
     EnviarParcialSiToca(cambio_pase);
   }
 
-  // --- Render targets
+  // --- Render targets (W4-2: optional direct-to-cubemap-slice render for n1479 mip downsamples)
+  bool es_cubo_mip_directo = false;
+  ImagenDk* cubo_mip_img = nullptr;
+  ImagenDk* cubo_mip_scratch = nullptr;
+  uint32_t cubo_mip_dst_nivel = 0;
+  uint32_t cubo_mip_w = 0, cubo_mip_h = 0;
+  if (es_cubo_mip_ps && n_texturas == 1 && n_texturas_vs == 0 && slice_leido_en_dibujo_.valido &&
+      !en_oclusion && !perfilando_ && !cielo_pendiente_ && !info_vs.saltar_vs && !progreso_bloque_ &&
+      claves[0] != 0 && !claves[1] && !claves[2] && !claves[3] &&
+      !((control_profundidad >> 1) & 0x1) && !(control_profundidad & 0x1) &&
+      (mascaras & 0xFu) == 0xFu &&
+      r[gr::XE_GPU_REG_PA_SC_WINDOW_OFFSET] == 0 && (cambio_pase || dibujos_en_pase_ == 0)) [[unlikely]] {
+    const uint32_t m0 = r[kMezcla[0]];
+    const bool color_directo0 = (m0 & 0x1F) == 1 && ((m0 >> 8) & 0x1F) == 0 && ((m0 >> 5) & 0x7) == 0;
+    const bool alfa_directo0 = ((m0 >> 16) & 0x1F) == 1 && ((m0 >> 24) & 0x1F) == 0 && ((m0 >> 21) & 0x7) == 0;
+    if (color_directo0 && alfa_directo0) {
+      auto it_tex = texturas_.find(slice_leido_en_dibujo_.clave_cubo);
+      const uint32_t dst_nivel = uint32_t(slice_leido_en_dibujo_.nivel) + 1u;
+      if (it_tex != texturas_.end() && it_tex->second.imagen.viva &&
+          it_tex->second.imagen.serie == slice_leido_en_dibujo_.serie_cubo &&
+          !it_tex->second.imagen.comprimido && dst_nivel < it_tex->second.imagen.niveles) {
+        ImagenDk* dst_scratch = DestinoColor(uint32_t(claves[0] >> 24) & 0xFFF,
+                                             uint32_t(claves[0] >> 16) & 0xF, pitch, MuestrasDeClave(claves[0]));
+        if (dst_scratch && dst_scratch->muestras == 1 && dst_scratch->escala == 1.0f &&
+            dst_scratch->ancho <= 320 && !dst_scratch->banda_sucia &&
+            dst_scratch->formato == it_tex->second.imagen.formato) {
+          const uint32_t mw = std::max(it_tex->second.imagen.ancho >> dst_nivel, 1u);
+          const uint32_t mh = std::max(it_tex->second.imagen.alto >> dst_nivel, 1u);
+          // Validate viewport and scissor against the destination mip dimensions (mw x mh).
+          const uint32_t vte_mip = r[gr::XE_GPU_REG_PA_CL_VTE_CNTL];
+          const uint32_t saved_pw = g_.pase_ancho, saved_ph = g_.pase_alto;
+          const float saved_esc = pase_escala_;
+          g_.pase_ancho = mw;
+          g_.pase_alto = mh;
+          pase_escala_ = 1.0f;
+          float vp_mip[6]{};
+          EncuadreRenut renut_mip{};
+          DkScissor tij_mip{};
+          const uint32_t vacio_mip = CalcularEncuadre(p, vte_mip, modo_sc, vp_mip, renut_mip, tij_mip);
+          const float vy_mip = vp_mip[3] < 0.0f ? vp_mip[1] + vp_mip[3] : vp_mip[1];
+          const float vh_mip = vp_mip[3] < 0.0f ? -vp_mip[3] : vp_mip[3];
+          const bool encuadre_ok =
+              !vacio_mip && tij_mip.x == 0 && tij_mip.y == 0 && tij_mip.width >= mw && tij_mip.height >= mh &&
+              vp_mip[0] == 0.0f && vy_mip == 0.0f && vp_mip[2] == float(mw) && vh_mip == float(mh);
+          if (encuadre_ok) {
+            if (cubo_render_directo_.activo) {
+              MaterializarCuboRenderDirecto(nullptr);
+            }
+            es_cubo_mip_directo = true;
+            cubo_mip_img = &it_tex->second.imagen;
+            cubo_mip_scratch = dst_scratch;
+            cubo_mip_dst_nivel = dst_nivel;
+            cubo_mip_w = mw;
+            cubo_mip_h = mh;
+            encuadre_vacio_ = 0;
+            std::memcpy(encuadre_viewport_, vp_mip, sizeof(vp_mip));
+            encuadre_renut_ = renut_mip;
+            encuadre_tijera_ = tij_mip;
+            encuadre_pase_serie_ = UINT64_MAX;
+            DesactivarTiledCache(true);
+            pase_admite_tiled_cache_ = false;
+            AntesDe3D(&cubo_mip_img->serie, 1, texturas_ptr, n_texturas, nullptr, 0);
+            DkImageView vista_mip;
+            dkImageViewDefaults(&vista_mip, &cubo_mip_img->imagen);
+            vista_mip.type = DkImageType_2D;
+            vista_mip.mipLevelOffset = uint8_t(dst_nivel);
+            vista_mip.mipLevelCount = 1;
+            vista_mip.layerOffset = uint16_t(slice_leido_en_dibujo_.cara);
+            vista_mip.layerCount = 1;
+            FijarMuestras(1);
+            categoria_pase_ = kGpuMenores;
+            MarcarGpu(kGpuMenores);
+            dkCmdBufBindRenderTarget(nucleo_.comandos(), &vista_mip, nullptr);
+            g_.pase_valido = false;
+            g_.pase_serie = 0;
+            pase_alto_cubierto_ = mh;
+            rt_cache_valido_ = false;
+            estado_sucio_pendiente_ |= kEstadoSucioDestinos | kEstadoSucioEncuadre;
+          } else {
+            g_.pase_ancho = saved_pw;
+            g_.pase_alto = saved_ph;
+            pase_escala_ = saved_esc;
+          }
+        }
+      }
+    }
+  }
   // A change of scale is a new pass too: the framing cache keys on the pass.
   // Check !g_.pase_valido too in case CambiarDeRanura/CortarTrabajoSiToca/EnviarParcialSiToca reset g_.
-  if (!g_.pase_valido || cambio_pase) {
+  if (!es_cubo_mip_directo && (!g_.pase_valido || cambio_pase)) {
     if (!EmpezarPase(claves, pitch, texturas_ptr, n_texturas, texturas_vs.data(), n_texturas_vs)) {
+      if (es_hud) ++hud_saltados_[7];
       return false;
     }
     pase_escala_ = escala_muestras;
@@ -2778,8 +3255,9 @@ void RenderDk::RefrescarCalientes() {
 
   // --- Framing (cached while generacion_encuadre and the pass do not change)
   const uint32_t vte = r[gr::XE_GPU_REG_PA_CL_VTE_CNTL];
-  if (encuadre_generacion_ != p.generacion_encuadre || encuadre_pase_serie_ != g_.pase_serie ||
-      encuadre_primer_mosaico_ != p.primer_mosaico || encuadre_alto_destilado_ != p.alto_destilado) {
+  if (!es_cubo_mip_directo &&
+      (encuadre_generacion_ != p.generacion_encuadre || encuadre_pase_serie_ != g_.pase_serie ||
+       encuadre_primer_mosaico_ != p.primer_mosaico || encuadre_alto_destilado_ != p.alto_destilado)) {
     encuadre_vacio_ = CalcularEncuadre(p, vte, modo_sc, encuadre_viewport_, encuadre_renut_, encuadre_tijera_);
     // fh1_dk_volcar_copia: the first frame's framing, once per pass, with the registers it comes from.
     if (hot_.volcar_copia >= 0 && fotograma_ <= 1 && encuadre_pase_serie_ != g_.pase_serie) {
@@ -2799,6 +3277,11 @@ void RenderDk::RefrescarCalientes() {
     encuadre_pase_serie_ = g_.pase_serie;
   }
   if (encuadre_vacio_) {
+    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 3;  // empty viewport/scissor
+    }
+    if (es_hud) ++hud_saltados_[5];
     return true;  // empty viewport or scissor
   }
   const float* viewport = encuadre_viewport_;
@@ -2907,7 +3390,7 @@ void RenderDk::RefrescarCalientes() {
     std::memcpy(&compartidas[kPalabraBooleanos], &r[gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], 8 * sizeof(uint32_t));
 #endif
     compartidas_bool_gen_ = p.generacion_booleanos;
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioRango512;
   }
   if (!compartidas_alfa_valido_ || (estado_sucio_pendiente_ & kEstadoSucioAlfa)) {
     const uint32_t raw_alfa_ref = r[gr::XE_GPU_REG_RB_ALPHA_REF];
@@ -2921,7 +3404,7 @@ void RenderDk::RefrescarCalientes() {
       compartidas_alfa_ref_raw_ = raw_alfa_ref;
       compartidas_color_ctrl_raw_ = raw_color_ctrl;
       compartidas_alfa_valido_ = true;
-      compartidas_base_sucia_ = true;
+      compartidas_sucias_ |= kCompSucioRango512;
     }
     estado_sucio_pendiente_ &= ~kEstadoSucioAlfa;
   }
@@ -2938,17 +3421,17 @@ void RenderDk::RefrescarCalientes() {
     compartidas_primer_mosaico_ = encuadre_primer_mosaico_;
     compartidas_alto_destilado_ = encuadre_alto_destilado_;
     compartidas_pase_escala_ = pase_escala_;
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioRango512 | kCompSucioRango960 | kCompSucioRango1328;
   }
   // What the host vertex index lacks of the guest's (renutVertexRegisters): the vertices are drawn from vmin on.
   if (compartidas[kPalabraTeselado + 3] != vmin) {
     compartidas[kPalabraTeselado + 3] = vmin;
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioVmin;
   }
   if (__builtin_expect(compartidas[kPalabraFltMax] == 0, 0)) {
     const float flt_max = std::numeric_limits<float>::max();
     std::memcpy(&compartidas[kPalabraFltMax], &flt_max, sizeof(flt_max));
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioRango1328;
   }
   if (p.generacion_bucles == 0 || p.generacion_bucles != compartidas_bucles_generacion_) {
     std::memcpy(&compartidas[kPalabraBucles], &r[gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_00], 32 * sizeof(uint32_t));
@@ -2962,11 +3445,11 @@ void RenderDk::RefrescarCalientes() {
                              float(limites & 0xFFFF) / 16.0f, float(limites >> 16) / 16.0f};
     std::memcpy(&compartidas[kPalabraPuntos], estado, sizeof(estado));
     compartidas_puntos_escritos_ = true;
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioPuntos;
   } else if (compartidas_puntos_escritos_) {
     std::memset(&compartidas[kPalabraPuntos], 0, 4 * sizeof(uint32_t));
     compartidas_puntos_escritos_ = false;
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioPuntos;
   }
 
   // --- The deferred sky (fh1_nativo_cielo_aplazado; the Vulkan path's criteria, explained there). The dome is the
@@ -2992,9 +3475,25 @@ void RenderDk::RefrescarCalientes() {
   const bool escribe_z_dibujo = prueba_z_dibujo && ((control_profundidad >> 2) & 0x1) && claves[4];
   bool es_cielo = false;
   if (huella_ps == kHuellaCielo && mascaras) {
-    const bool es_el_domo = CategoriaDeDestino(pitch, claves) == kGpuEscena && opaco_en_todos && prueba_z_dibujo &&
-                            !escribe_z_dibujo && !(control_profundidad & 0x1) && !(ps->salidas & 0x10) &&
-                            con_indices && n_indices == kIndicesDomoCielo && dibujos_en_pase_ == 0;
+    ++cielo_ps_visto_;
+    const bool cat_ok = CategoriaDeDestino(pitch, claves) == kGpuEscena;
+    const bool z_ok = prueba_z_dibujo && !escribe_z_dibujo;
+    const bool stencil_ok = !(control_profundidad & 0x1);
+    const bool salidas_ok = !(ps->salidas & 0x10);
+    const bool idx_ok = con_indices && n_indices == kIndicesDomoCielo;
+    const bool dib0_ok = dibujos_en_pase_ == 0;
+    const bool es_el_domo = cat_ok && opaco_en_todos && z_ok && stencil_ok && salidas_ok && idx_ok && dib0_ok;
+    if (!es_el_domo) {
+      cielo_rej_cat_ += !cat_ok;
+      cielo_rej_opaco_ += !opaco_en_todos;
+      cielo_rej_z_ += !z_ok;
+      cielo_rej_stencil_ += !stencil_ok;
+      cielo_rej_salidas_ += !salidas_ok;
+      cielo_rej_idx_ += !idx_ok;
+      cielo_rej_dib0_ += !dib0_ok;
+    } else if (en_oclusion) {
+      ++cielo_rej_ocl_;
+    }
     if (es_el_domo && ++cielo_guardia_en_fotograma_ > 1 && cielo_guardia_ != kCieloDescartado) {
       cielo_guardia_ = kCieloDescartado;
       REXLOG_WARN("[deko3d] sky: the guard sees {} domes in the SAME frame; nothing is deferred this session",
@@ -3005,7 +3504,9 @@ void RenderDk::RefrescarCalientes() {
   if (cielo_pendiente_ && (es_cielo || !(opaco_en_todos && escribe_z_dibujo))) {
     EmitirCieloPendiente();  // before this draw binds anything
   }
-  if (!es_cielo) {
+  if (es_cubo_mip_directo) {
+    // Already synchronized against cubo_mip_img->serie before binding the slice RT.
+  } else if (!es_cielo) {
     const bool ps_peligros_ok =
         !n_texturas ||
         (tp_ps && (!tp_ps->tiene_resuelta ||
@@ -3024,7 +3525,10 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     if (pase_admite_tiled_cache_ && !tiled_cache_activo_) {
-      ActivarTiledCache();
+      const int32_t min_dibujos = hot_.tiled_cache_min_dibujos;
+      if (min_dibujos <= 1 || dibujos_en_pase_ + 1 >= uint32_t(min_dibujos)) {
+        ActivarTiledCache();
+      }
     }
   } else {
     AntesDe3D();  // a transfer recorded since the pass began (a cubemap's faces) is finished first
@@ -3074,12 +3578,19 @@ void RenderDk::RefrescarCalientes() {
   const bool especializar_vs = hot_.especializar_vs != 0;
   const bool booleanos_constantes = hot_.booleanos_constantes != 0;
   const bool salidas_vs = hot_.salidas_vs != 0;
-  const auto empaquetar_booleanos = [&](std::span<const uint16_t> booleanos) -> uint16_t {
+  // Wave 7-1: cache packed boolean bits per span while generacion_booleanos is unchanged (the same
+  // generation-equality the fast MRU paths already trust); compartidas writes bump that generation.
+  const auto empaquetar_booleanos = [&](std::span<const uint16_t> booleanos, CacheBooleanosPlano& cache) -> uint16_t {
+    if (cache.valido && cache.datos == booleanos.data() && cache.n == booleanos.size() &&
+        p.generacion_booleanos != 0 && cache.gen == p.generacion_booleanos) {
+      return cache.bits;
+    }
     uint16_t bits = 0;
     for (uint32_t j = 0; j < booleanos.size(); ++j) {
       const uint16_t b = booleanos[j];
       bits |= uint16_t(((compartidas[kPalabraBooleanos + (b >> 5)] >> (b & 31)) & 1u) << j);
     }
+    cache = {booleanos.data(), booleanos.size(), p.generacion_booleanos, bits, true};
     return bits;
   };
   const auto especializada = [&](const EntradaShader& sh, const InfoShader& info,
@@ -3124,9 +3635,33 @@ void RenderDk::RefrescarCalientes() {
     vs = ultimo_dvs_.resultado;
     vs_inputs_dibujo = ultimo_dvs_.vs_inputs;
     vs_espec_ += ultimo_dvs_.fue_espec;
-  } else {
+  } else if (!n_copias_ventana) {
+    for (uint32_t k = 1; k < dvs_mru_.size(); ++k) {
+      EntradaDrawVsMru& m = dvs_mru_[dvs_mru_orden_[k]];
+      const bool b_ok = !booleanos_constantes || info_vs.booleanos.empty() ||
+                        (p.generacion_booleanos != 0 && p.generacion_booleanos == m.bool_gen);
+      if (b_ok && m.dvs.resultado && m.dvs.generacion == generacion_shaders_ && m.dvs.vs == p.vs &&
+          m.dvs.entrada == entrada && m.dvs.flags == flags_vs && m.dvs.leidas == leidas_vs &&
+          m.dvs.fijadas == 0) {
+        // Index-tracked promotion: rotate orden bytes only, no EntradaDrawVsMru struct moves.
+        const uint8_t phys = dvs_mru_orden_[k];
+        for (uint32_t j = k; j > 0; --j) {
+          dvs_mru_orden_[j] = dvs_mru_orden_[j - 1];
+        }
+        dvs_mru_orden_[0] = phys;
+        previo_dvs_ = ultimo_dvs_;
+        ultimo_dvs_ = m.dvs;
+        ultimo_dvs_bool_gen_ = m.bool_gen;
+        vs = m.dvs.resultado;
+        vs_inputs_dibujo = m.dvs.vs_inputs;
+        vs_espec_ += m.dvs.fue_espec;
+        break;
+      }
+    }
+  }
+  if (!vs) {
     const uint16_t bool_bits_vs =
-        (booleanos_constantes && !info_vs.booleanos.empty()) ? empaquetar_booleanos(info_vs.booleanos) : 0;
+        (booleanos_constantes && !info_vs.booleanos.empty()) ? empaquetar_booleanos(info_vs.booleanos, cache_bool_vs_) : 0;
     uint32_t fijadas_vs = 0, bajas_vs = 0, altas_vs = 0;
     if (especializar_vs && n_copias_ventana) {
       for (uint32_t i = 0; i < n_copias_ventana; ++i) {
@@ -3138,6 +3673,14 @@ void RenderDk::RefrescarCalientes() {
         }
       }
     }
+    const auto registrar_dvs_mru = [&](const EntradaDrawVs& dvs_e, uint64_t bg) {
+      const uint8_t phys = dvs_mru_orden_[3];
+      dvs_mru_orden_[3] = dvs_mru_orden_[2];
+      dvs_mru_orden_[2] = dvs_mru_orden_[1];
+      dvs_mru_orden_[1] = dvs_mru_orden_[0];
+      dvs_mru_orden_[0] = phys;
+      dvs_mru_[phys] = {dvs_e, bg};
+    };
     if (ultimo_dvs_.resultado && ultimo_dvs_.generacion == generacion_shaders_ && ultimo_dvs_.vs == p.vs &&
         ultimo_dvs_.entrada == entrada && ultimo_dvs_.flags == flags_vs && ultimo_dvs_.leidas == leidas_vs &&
         ultimo_dvs_.bool_bits == bool_bits_vs && ultimo_dvs_.fijadas == fijadas_vs && ultimo_dvs_.bajas == bajas_vs &&
@@ -3146,6 +3689,7 @@ void RenderDk::RefrescarCalientes() {
       vs_inputs_dibujo = ultimo_dvs_.vs_inputs;
       vs_espec_ += ultimo_dvs_.fue_espec;
       ultimo_dvs_bool_gen_ = p.generacion_booleanos;
+      dvs_mru_[dvs_mru_orden_[0]] = {ultimo_dvs_, p.generacion_booleanos};
     } else if (previo_dvs_.resultado && previo_dvs_.generacion == generacion_shaders_ && previo_dvs_.vs == p.vs &&
                previo_dvs_.entrada == entrada && previo_dvs_.flags == flags_vs && previo_dvs_.leidas == leidas_vs &&
                previo_dvs_.bool_bits == bool_bits_vs && previo_dvs_.fijadas == fijadas_vs &&
@@ -3155,6 +3699,7 @@ void RenderDk::RefrescarCalientes() {
       vs_espec_ += previo_dvs_.fue_espec;
       std::swap(ultimo_dvs_, previo_dvs_);
       ultimo_dvs_bool_gen_ = p.generacion_booleanos;
+      registrar_dvs_mru(ultimo_dvs_, p.generacion_booleanos);
     } else {
       const uint64_t h_dvs =
           (uint64_t(uintptr_t(p.vs)) * 0x9E3779B97F4A7C15ull) ^
@@ -3174,6 +3719,7 @@ void RenderDk::RefrescarCalientes() {
         previo_dvs_ = ultimo_dvs_;
         ultimo_dvs_ = dvs;
         ultimo_dvs_bool_gen_ = p.generacion_booleanos;
+        registrar_dvs_mru(dvs, p.generacion_booleanos);
       } else {
         fh1::deko::ConstanteEspecializacion valores_vs[72];
         size_t n_vs = 0;
@@ -3249,6 +3795,7 @@ void RenderDk::RefrescarCalientes() {
           previo_dvs_ = ultimo_dvs_;
           ultimo_dvs_ = dvs;
           ultimo_dvs_bool_gen_ = p.generacion_booleanos;
+          registrar_dvs_mru(dvs, p.generacion_booleanos);
         }
       }
     }
@@ -3299,8 +3846,66 @@ void RenderDk::RefrescarCalientes() {
         ++ps_recortados_;
       }
     } else {
+      const uint8_t dw_raw = (control_profundidad & 0x5u) != 0 ? 1u : 0u;
+      for (uint32_t k = 1; k < dps_mru_.size(); ++k) {
+        EntradaDrawPsMru& m = dps_mru_[dps_mru_orden_[k]];
+        if (!m.valido || !m.dps.resultado || m.dps.generacion != generacion_shaders_ || m.dps.ps != ps ||
+            (m.dps.estado & 0xCFu) != estado_ps_base || m.dps.ceros != ceros_ps ||
+            g_.pase_serie != m.pase_serie || mascaras != m.mascaras || m.depth_write_raw != dw_raw) {
+          continue;
+        }
+        const bool b_ok = !booleanos_constantes || info_ps->booleanos.empty() ||
+                          (p.generacion_booleanos != 0 && p.generacion_booleanos == m.bool_gen);
+        if (!b_ok || m.mezclas[0] != r[kMezcla[0]] || m.mezclas[1] != r[kMezcla[1]] ||
+            m.mezclas[2] != r[kMezcla[2]] || m.mezclas[3] != r[kMezcla[3]]) {
+          continue;
+        }
+        // Index-tracked promotion: rotate orden bytes only, no EntradaDrawPsMru struct moves.
+        const uint8_t phys = dps_mru_orden_[k];
+        for (uint32_t j = k; j > 0; --j) {
+          dps_mru_orden_[j] = dps_mru_orden_[j - 1];
+        }
+        dps_mru_orden_[0] = phys;
+        previo_dps_ = ultimo_dps_;
+        ultimo_dps_ = m.dps;
+        ultimo_dps_pase_serie_ = m.pase_serie;
+        ultimo_dps_bool_gen_ = m.bool_gen;
+        ultimo_dps_mascaras_ = m.mascaras;
+        ultimo_dps_mezclas_[0] = m.mezclas[0];
+        ultimo_dps_mezclas_[1] = m.mezclas[1];
+        ultimo_dps_mezclas_[2] = m.mezclas[2];
+        ultimo_dps_mezclas_[3] = m.mezclas[3];
+        ultimo_dps_depth_write_raw_ = m.depth_write_raw;
+        ultimo_dps_rapido_valido_ = true;
+        fs = m.dps.resultado;
+        ps_espec_ += m.dps.fue_espec;
+        if (recorte_salidas && m.dps.recorte) {
+          ++ps_recortados_;
+        }
+        break;
+      }
+    }
+    if (!fs) {
+      const auto registrar_dps_mru = [&](const EntradaDrawPs& dps_e) {
+        const uint8_t phys = dps_mru_orden_[3];
+        dps_mru_orden_[3] = dps_mru_orden_[2];
+        dps_mru_orden_[2] = dps_mru_orden_[1];
+        dps_mru_orden_[1] = dps_mru_orden_[0];
+        dps_mru_orden_[0] = phys;
+        EntradaDrawPsMru& dst = dps_mru_[phys];
+        dst.dps = dps_e;
+        dst.pase_serie = g_.pase_serie;
+        dst.bool_gen = p.generacion_booleanos;
+        dst.mascaras = mascaras;
+        dst.mezclas[0] = r[kMezcla[0]];
+        dst.mezclas[1] = r[kMezcla[1]];
+        dst.mezclas[2] = r[kMezcla[2]];
+        dst.mezclas[3] = r[kMezcla[3]];
+        dst.depth_write_raw = (control_profundidad & 0x5u) != 0 ? 1u : 0u;
+        dst.valido = 1;
+      };
       const uint16_t bool_bits_ps =
-          (booleanos_constantes && !info_ps->booleanos.empty()) ? empaquetar_booleanos(info_ps->booleanos) : 0;
+          (booleanos_constantes && !info_ps->booleanos.empty()) ? empaquetar_booleanos(info_ps->booleanos, cache_bool_ps_) : 0;
       uint32_t recorte_ps = 0;
       if (recorte_salidas) {
         const uint32_t mezclas[4] = {r[kMezcla[0]], r[kMezcla[1]], r[kMezcla[2]], r[kMezcla[3]]};
@@ -3326,7 +3931,13 @@ void RenderDk::RefrescarCalientes() {
         ultimo_dps_pase_serie_ = g_.pase_serie;
         ultimo_dps_bool_gen_ = p.generacion_booleanos;
         ultimo_dps_mascaras_ = mascaras;
+        ultimo_dps_mezclas_[0] = r[kMezcla[0]];
+        ultimo_dps_mezclas_[1] = r[kMezcla[1]];
+        ultimo_dps_mezclas_[2] = r[kMezcla[2]];
+        ultimo_dps_mezclas_[3] = r[kMezcla[3]];
+        ultimo_dps_depth_write_raw_ = (control_profundidad & 0x5u) != 0 ? 1u : 0u;
         ultimo_dps_rapido_valido_ = true;
+        registrar_dps_mru(ultimo_dps_);
       } else if (previo_dps_.resultado && previo_dps_.generacion == generacion_shaders_ && previo_dps_.ps == ps &&
                  previo_dps_.estado == estado_ps && previo_dps_.bool_bits == bool_bits_ps &&
                  previo_dps_.recorte == recorte_u16 && previo_dps_.ceros == ceros_ps) {
@@ -3336,7 +3947,13 @@ void RenderDk::RefrescarCalientes() {
         ultimo_dps_pase_serie_ = g_.pase_serie;
         ultimo_dps_bool_gen_ = p.generacion_booleanos;
         ultimo_dps_mascaras_ = mascaras;
+        ultimo_dps_mezclas_[0] = r[kMezcla[0]];
+        ultimo_dps_mezclas_[1] = r[kMezcla[1]];
+        ultimo_dps_mezclas_[2] = r[kMezcla[2]];
+        ultimo_dps_mezclas_[3] = r[kMezcla[3]];
+        ultimo_dps_depth_write_raw_ = (control_profundidad & 0x5u) != 0 ? 1u : 0u;
         ultimo_dps_rapido_valido_ = true;
+        registrar_dps_mru(ultimo_dps_);
       } else {
         const uint64_t h_dps =
             (uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull) ^
@@ -3355,7 +3972,13 @@ void RenderDk::RefrescarCalientes() {
           ultimo_dps_pase_serie_ = g_.pase_serie;
           ultimo_dps_bool_gen_ = p.generacion_booleanos;
           ultimo_dps_mascaras_ = mascaras;
+          ultimo_dps_mezclas_[0] = r[kMezcla[0]];
+          ultimo_dps_mezclas_[1] = r[kMezcla[1]];
+          ultimo_dps_mezclas_[2] = r[kMezcla[2]];
+          ultimo_dps_mezclas_[3] = r[kMezcla[3]];
+          ultimo_dps_depth_write_raw_ = (control_profundidad & 0x5u) != 0 ? 1u : 0u;
           ultimo_dps_rapido_valido_ = true;
+          registrar_dps_mru(dps);
         } else {
           fh1::deko::ConstanteEspecializacion valores_ps[48] = {{908, txq_guest_u8}, {903, alfa_fn}, {909, temprana_u8}};
           constexpr size_t kN_ps_generico = 3;
@@ -3392,7 +4015,13 @@ void RenderDk::RefrescarCalientes() {
             ultimo_dps_pase_serie_ = g_.pase_serie;
             ultimo_dps_bool_gen_ = p.generacion_booleanos;
             ultimo_dps_mascaras_ = mascaras;
+            ultimo_dps_mezclas_[0] = r[kMezcla[0]];
+            ultimo_dps_mezclas_[1] = r[kMezcla[1]];
+            ultimo_dps_mezclas_[2] = r[kMezcla[2]];
+            ultimo_dps_mezclas_[3] = r[kMezcla[3]];
+            ultimo_dps_depth_write_raw_ = (control_profundidad & 0x5u) != 0 ? 1u : 0u;
             ultimo_dps_rapido_valido_ = true;
+            registrar_dps_mru(dps);
           }
         }
       }
@@ -3452,11 +4081,20 @@ void RenderDk::RefrescarCalientes() {
   const uint32_t raw_color_mask = (c_mask << 16) | (mascaras & 0xFFFFu);
   const uint32_t raw_ds_flags = (con_z ? 1u : 0u) | (stencil_inerte ? 2u : 0u) | (poligonal ? 4u : 0u);
   static_assert(sizeof(DkScissor) == 16);
+  constexpr float kSesgoClamp = 0.0f;
+  uint64_t sesgo_bits = 0, g_sesgo_bits = 0;
+  if (con_sesgo) {
+    std::memcpy(&sesgo_bits, sesgo, 8);
+    std::memcpy(&g_sesgo_bits, g_.sesgo, 8);
+  }
+  const bool sesgo_igual =
+      !con_sesgo || (g_.sesgo_valido && sesgo_bits == g_sesgo_bits && g_.sesgo_clamp == kSesgoClamp);
+  const uint64_t raw_estado_fijo =
+      Grabado::EmpaquetarEstadoFijo(raw_raster, raw_color_mask, raw_ds_flags, reinicio, p.primer_mosaico);
   const bool estado_fijo_igual =
-      g_.valido && (estado_sucio_pendiente_ & kMascaraEstadoFijo) == 0 && !con_sesgo &&
-      raw_raster == g_.raw_raster && raw_color_mask == g_.raw_color_mask && raw_ds_flags == g_.raw_ds_flags &&
-      reinicio == g_.reinicio && g_.viewport_pase_serie == g_.pase_serie &&
-      g_.viewport_primer_mosaico == p.primer_mosaico && g_.viewport_alto_destilado == p.alto_destilado &&
+      g_.valido && (estado_sucio_pendiente_ & kMascaraEstadoFijo) == 0 && sesgo_igual &&
+      raw_estado_fijo == g_.raw_estado_fijo &&
+      g_.viewport_pase_serie == g_.pase_serie && g_.viewport_alto_destilado == p.alto_destilado &&
       RegistroIgual16(reinterpret_cast<const uint32_t*>(&tijera), reinterpret_cast<const uint32_t*>(&g_.tijera));
   if (!estado_fijo_igual) {
     if (!g_.valido || raw_raster != g_.raw_raster) {
@@ -3486,39 +4124,58 @@ void RenderDk::RefrescarCalientes() {
       if (!g_.valido || raw_color_mask != g_.raw_color_mask ||
           rm0 != g_.raw_mezclas[0] || rm1 != g_.raw_mezclas[1] ||
           rm2 != g_.raw_mezclas[2] || rm3 != g_.raw_mezclas[3]) {
-        DkColorState cs = Ceros<DkColorState>();
-        dkColorStateDefaults(&cs);
-        DkColorWriteState cw = Ceros<DkColorWriteState>();
-        cw.masks = 0;
-        std::array<DkBlendState, 4> mezclas{};
-        const uint32_t rms[4] = {rm0, rm1, rm2, rm3};
-        uint32_t n_colores = 0;
-        for (uint32_t i = 0; i < 4; ++i) {
-          if (!claves[i]) {
-            continue;
+        const uint64_t kc_base = (uint64_t(raw_color_mask) << 32) ^ uint64_t(rm0);
+        uint64_t kc = (kc_base * 0x9E3779B97F4A7C15ull) ^ uint64_t(rm1);
+        kc = (kc * 0xBF58476D1CE4E5B9ull) ^ uint64_t(rm2);
+        kc = (kc * 0x94D049BB133111EBull) ^ uint64_t(rm3);
+        CacheEstadoColor& cc = cache_estado_color_[uint32_t(kc ^ (kc >> 32)) & (kCacheEstadoColor - 1)];
+        if (!cc.valido || cc.raw_color_mask != raw_color_mask || cc.rm[0] != rm0 || cc.rm[1] != rm1 ||
+            cc.rm[2] != rm2 || cc.rm[3] != rm3) {
+          cc.color = Ceros<DkColorState>();
+          dkColorStateDefaults(&cc.color);
+          cc.mascaras = Ceros<DkColorWriteState>();
+          cc.mascaras.masks = 0;
+          cc.mezclas = {};
+          const uint32_t rms[4] = {rm0, rm1, rm2, rm3};
+          uint32_t n = 0;
+          for (uint32_t i = 0; i < 4; ++i) {
+            if (!claves[i]) {
+              continue;
+            }
+            const uint32_t m = rms[i];
+            const uint32_t mascara = (mascaras >> (i * 4)) & 0xF;
+            const uint32_t fuente_c = m & 0x1F, op = (m >> 5) & 0x7, destino_c = (m >> 8) & 0x1F;
+            const uint32_t fuente_a = (m >> 16) & 0x1F, op_a = (m >> 21) & 0x7, destino_a = (m >> 24) & 0x1F;
+            // Blending only where it changes a written channel (the Vulkan backend's criterion).
+            const bool color_directo = fuente_c == 1 && destino_c == 0 && op == 0;
+            const bool alfa_directo = fuente_a == 1 && destino_a == 0 && op_a == 0;
+            const bool mezcla = ((mascara & 0x7) && !color_directo) || ((mascara & 0x8) && !alfa_directo);
+            dkColorStateSetBlendEnable(&cc.color, n, mezcla);
+            dkColorWriteStateSetMask(&cc.mascaras, n, mascara);
+            DkBlendState& b = cc.mezclas[n];
+            b = Ceros<DkBlendState>();
+            if (mezcla) {
+              b.colorBlendOp = OperacionDe(op);
+              b.srcColorBlendFactor = FactorDe(fuente_c);
+              b.dstColorBlendFactor = FactorDe(destino_c);
+              b.alphaBlendOp = OperacionDe(op_a);
+              b.srcAlphaBlendFactor = FactorDe(fuente_a);
+              b.dstAlphaBlendFactor = FactorDe(destino_a);
+            }
+            ++n;
           }
-          const uint32_t m = rms[i];
-          const uint32_t mascara = (mascaras >> (i * 4)) & 0xF;
-          const uint32_t fuente_c = m & 0x1F, op = (m >> 5) & 0x7, destino_c = (m >> 8) & 0x1F;
-          const uint32_t fuente_a = (m >> 16) & 0x1F, op_a = (m >> 21) & 0x7, destino_a = (m >> 24) & 0x1F;
-          // Blending only where it changes a written channel (the Vulkan backend's criterion).
-          const bool color_directo = fuente_c == 1 && destino_c == 0 && op == 0;
-          const bool alfa_directo = fuente_a == 1 && destino_a == 0 && op_a == 0;
-          const bool mezcla = ((mascara & 0x7) && !color_directo) || ((mascara & 0x8) && !alfa_directo);
-          dkColorStateSetBlendEnable(&cs, n_colores, mezcla);
-          dkColorWriteStateSetMask(&cw, n_colores, mascara);
-          DkBlendState& b = mezclas[n_colores];
-          b = Ceros<DkBlendState>();
-          if (mezcla) {
-            b.colorBlendOp = OperacionDe(op);
-            b.srcColorBlendFactor = FactorDe(fuente_c);
-            b.dstColorBlendFactor = FactorDe(destino_c);
-            b.alphaBlendOp = OperacionDe(op_a);
-            b.srcAlphaBlendFactor = FactorDe(fuente_a);
-            b.dstAlphaBlendFactor = FactorDe(destino_a);
-          }
-          ++n_colores;
+          cc.n_colores = n;
+          cc.raw_color_mask = raw_color_mask;
+          cc.rm[0] = rm0;
+          cc.rm[1] = rm1;
+          cc.rm[2] = rm2;
+          cc.rm[3] = rm3;
+          cc.valido = true;
         }
+        const DkColorState& cs = cc.color;
+        const DkColorWriteState& cw = cc.mascaras;
+        const std::array<DkBlendState, 4>& mezclas = cc.mezclas;
+        const uint32_t n_colores = cc.n_colores;
         if (!g_.valido || !Iguales(cs, g_.color)) {
           dkCmdBufBindColorState(cmd, &cs);
           g_.color = cs;
@@ -3545,34 +4202,47 @@ void RenderDk::RefrescarCalientes() {
     if (!g_.valido || (estado_sucio_pendiente_ & kEstadoSucioProfundidad) || raw_ds_flags != g_.raw_ds_flags) {
       const uint32_t raw_ds_ctrl = con_z ? control_profundidad : 0u;
       if (!g_.valido || raw_ds_flags != g_.raw_ds_flags || raw_ds_ctrl != g_.raw_ds_ctrl) {
-        DkDepthStencilState ds = Ceros<DkDepthStencilState>();
-        ds.depthCompareOp = DkCompareOp_Always;
-        ds.stencilFrontFailOp = ds.stencilFrontPassOp = ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
-        ds.stencilBackFailOp = ds.stencilBackPassOp = ds.stencilBackDepthFailOp = DkStencilOp_Keep;
-        ds.stencilFrontCompareOp = ds.stencilBackCompareOp = DkCompareOp_Always;
-        if (con_z) {
-          const uint32_t d = control_profundidad;
-          ds.depthTestEnable = (d >> 1) & 0x1;
-          ds.depthWriteEnable = ((d >> 1) & 0x1) && ((d >> 2) & 0x1);
-          ds.depthCompareOp = DkCompareOp(((d >> 4) & 0x7) + 1);  // the Xenos functions in deko3d's order, from 1
-          ds.stencilTestEnable = (d & 0x1) && !stencil_inerte;
-          ds.stencilFrontFailOp = DkStencilOp(((d >> 11) & 0x7) + 1);
-          ds.stencilFrontPassOp = DkStencilOp(((d >> 14) & 0x7) + 1);
-          ds.stencilFrontDepthFailOp = DkStencilOp(((d >> 17) & 0x7) + 1);
-          ds.stencilFrontCompareOp = DkCompareOp(((d >> 8) & 0x7) + 1);
-          if (((d >> 7) & 0x1) && poligonal) {
-            ds.stencilBackCompareOp = DkCompareOp(((d >> 20) & 0x7) + 1);
-            ds.stencilBackFailOp = DkStencilOp(((d >> 23) & 0x7) + 1);
-            ds.stencilBackPassOp = DkStencilOp(((d >> 26) & 0x7) + 1);
-            ds.stencilBackDepthFailOp = DkStencilOp(((d >> 29) & 0x7) + 1);
-          } else {
-            ds.stencilBackCompareOp = ds.stencilFrontCompareOp;
-            ds.stencilBackFailOp = ds.stencilFrontFailOp;
-            ds.stencilBackPassOp = ds.stencilFrontPassOp;
-            ds.stencilBackDepthFailOp = ds.stencilFrontDepthFailOp;
+        const uint32_t hds = (raw_ds_flags * 0x9E3779B1u) ^ (raw_ds_ctrl * 0x85EBCA77u);
+        CacheEstadoProfundidad& cdp =
+            cache_estado_profundidad_[(hds ^ (hds >> 15)) & (kCacheEstadoProfundidad - 1)];
+        if (!cdp.valido || cdp.raw_ds_flags != raw_ds_flags || cdp.raw_ds_ctrl != raw_ds_ctrl) {
+          DkDepthStencilState& ds = cdp.estado;
+          ds = Ceros<DkDepthStencilState>();
+          ds.depthCompareOp = DkCompareOp_Always;
+          ds.stencilFrontFailOp = ds.stencilFrontPassOp = ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
+          ds.stencilBackFailOp = ds.stencilBackPassOp = ds.stencilBackDepthFailOp = DkStencilOp_Keep;
+          ds.stencilFrontCompareOp = ds.stencilBackCompareOp = DkCompareOp_Always;
+          if (con_z) {
+            const uint32_t d = control_profundidad;
+            ds.depthTestEnable = (d >> 1) & 0x1;
+            ds.depthWriteEnable = ((d >> 1) & 0x1) && ((d >> 2) & 0x1);
+            ds.depthCompareOp = DkCompareOp(((d >> 4) & 0x7) + 1);  // the Xenos functions in deko3d's order, from 1
+            ds.stencilTestEnable = (d & 0x1) && !stencil_inerte;
+            ds.stencilFrontFailOp = DkStencilOp(((d >> 11) & 0x7) + 1);
+            ds.stencilFrontPassOp = DkStencilOp(((d >> 14) & 0x7) + 1);
+            ds.stencilFrontDepthFailOp = DkStencilOp(((d >> 17) & 0x7) + 1);
+            ds.stencilFrontCompareOp = DkCompareOp(((d >> 8) & 0x7) + 1);
+            if (((d >> 7) & 0x1) && poligonal) {
+              ds.stencilBackCompareOp = DkCompareOp(((d >> 20) & 0x7) + 1);
+              ds.stencilBackFailOp = DkStencilOp(((d >> 23) & 0x7) + 1);
+              ds.stencilBackPassOp = DkStencilOp(((d >> 26) & 0x7) + 1);
+              ds.stencilBackDepthFailOp = DkStencilOp(((d >> 29) & 0x7) + 1);
+            } else {
+              ds.stencilBackCompareOp = ds.stencilFrontCompareOp;
+              ds.stencilBackFailOp = ds.stencilFrontFailOp;
+              ds.stencilBackPassOp = ds.stencilFrontPassOp;
+              ds.stencilBackDepthFailOp = ds.stencilFrontDepthFailOp;
+            }
           }
+          cdp.raw_ds_flags = raw_ds_flags;
+          cdp.raw_ds_ctrl = raw_ds_ctrl;
+          cdp.valido = true;
+        }
+        const DkDepthStencilState& ds = cdp.estado;
+        if (con_z) {
           const uint32_t frente = r[gr::XE_GPU_REG_RB_STENCILREFMASK];
-          const uint32_t dorso = ((d >> 7) & 0x1) && poligonal ? r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] : frente;
+          const uint32_t dorso =
+              ((control_profundidad >> 7) & 0x1) && poligonal ? r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] : frente;
           if (ds.stencilTestEnable && (!g_.valido || frente != g_.stencil[0] || dorso != g_.stencil[1])) {
             if (frente == dorso) {
               dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, uint8_t(frente >> 16), uint8_t(frente),
@@ -3630,13 +4300,12 @@ void RenderDk::RefrescarCalientes() {
     }
     // No clamp, as Mesa programs it (HowToDeko3d.md, section 6, item 8); deko3d doubles the units like nvc0.
     if (con_sesgo) {
-      uint64_t s0, s1;
-      std::memcpy(&s0, sesgo, 8);
-      std::memcpy(&s1, g_.sesgo, 8);
-      if (!g_.valido || s0 != s1) {
-        dkCmdBufSetDepthBias(cmd, sesgo[0], 0.0f, sesgo[1]);
+      if (!g_.valido || !g_.sesgo_valido || sesgo_bits != g_sesgo_bits || g_.sesgo_clamp != kSesgoClamp) {
+        dkCmdBufSetDepthBias(cmd, sesgo[0], kSesgoClamp, sesgo[1]);
         g_.sesgo[0] = sesgo[0];
         g_.sesgo[1] = sesgo[1];
+        g_.sesgo_clamp = kSesgoClamp;
+        g_.sesgo_valido = true;
       }
     }
     if (!g_.valido || reinicio != g_.reinicio) {
@@ -3685,6 +4354,7 @@ void RenderDk::RefrescarCalientes() {
       dkCmdBufSetScissors(cmd, 0, &tijera, 1);
       g_.tijera = tijera;
     }
+    g_.RefrescarEstadoFijo();
   }
   const bool repetible =
       g_.color.blendEnableMask == 0 && (!con_z || (!g_.profundidad.depthWriteEnable && !g_.profundidad.stencilTestEnable));
@@ -3698,33 +4368,31 @@ void RenderDk::RefrescarCalientes() {
   if (!g_.valido || entrada != g_.entrada || eff_inputs != g_.vs_inputs_atributos) {
     const bool mismo_attrib =
         g_.valido && g_.entrada && eff_inputs == g_.vs_inputs_atributos &&
-        entrada->n_atributos == g_.entrada->n_atributos &&
-        entrada->hash_atributos == g_.entrada->hash_atributos &&
-        (entrada->n_atributos == 0 ||
-         std::memcmp(entrada->atributos.data(), g_.entrada->atributos.data(),
-                     entrada->n_atributos * sizeof(DkVtxAttribState)) == 0);
+        entrada->id_atributos == g_.entrada->id_atributos;
     if (!mismo_attrib) {
       if (drop_mask == 0) {
         dkCmdBufBindVtxAttribState(cmd, entrada->atributos.data(), entrada->n_atributos);
       } else {
-        DkVtxAttribState masked[32];
-        std::memcpy(masked, entrada->atributos.data(), entrada->n_atributos * sizeof(DkVtxAttribState));
-        for (uint32_t m = drop_mask; m; m &= m - 1) {
-          DkVtxAttribState& st = masked[__builtin_ctz(m)];
-          std::memset(&st, 0, sizeof(st));
-          st.isFixed = 1;
-          st.size = DkVtxAttribSize_1x32;
-          st.type = DkVtxAttribType_Float;
+        const uint64_t h_attr = (uint64_t(uintptr_t(entrada)) * 0x9E3779B97F4A7C15ull) ^
+                                (uint64_t(drop_mask) * 0xBF58476D1CE4E5B9ull);
+        CacheAtribEnmascarados& ca = cache_atrib_enmascarados_[uint32_t(h_attr >> 59)];
+        if (ca.entrada != entrada || ca.drop_mask != drop_mask) {
+          ca.entrada = entrada;
+          ca.drop_mask = drop_mask;
+          std::memcpy(ca.atributos, entrada->atributos.data(), entrada->n_atributos * sizeof(DkVtxAttribState));
+          for (uint32_t m = drop_mask; m; m &= m - 1) {
+            DkVtxAttribState& st = ca.atributos[__builtin_ctz(m)];
+            std::memset(&st, 0, sizeof(st));
+            st.isFixed = 1;
+            st.size = DkVtxAttribSize_1x32;
+            st.type = DkVtxAttribType_Float;
+          }
         }
-        dkCmdBufBindVtxAttribState(cmd, masked, entrada->n_atributos);
+        dkCmdBufBindVtxAttribState(cmd, ca.atributos, entrada->n_atributos);
       }
     }
     const bool mismo_bufer =
-        g_.valido && g_.entrada && entrada->enlaces.size() == g_.entrada->enlaces.size() &&
-        entrada->hash_bufers == g_.entrada->hash_bufers &&
-        (entrada->enlaces.empty() ||
-         std::memcmp(entrada->estado_bufers.data(), g_.entrada->estado_bufers.data(),
-                     entrada->enlaces.size() * sizeof(DkVtxBufferState)) == 0);
+        g_.valido && g_.entrada && entrada->id_bufers == g_.entrada->id_bufers;
     if (!mismo_bufer) {
       dkCmdBufBindVtxBufferState(cmd, entrada->estado_bufers.data(), uint32_t(entrada->enlaces.size()));
     }
@@ -3793,14 +4461,16 @@ void RenderDk::RefrescarCalientes() {
     CortarEtapaLento(2, marca_etapa, espera_etapa);
   }
   std::array<DkBufExtents, 16> bufers;  // uninitialized POD; only [0..entrada->enlaces.size()-1] read
+  std::array<deko::AlmacenGeometria::Entrada*, 16> vtx_geo_cap;  // uninitialized POD; filled during capture
+  bool all_vtx_in_geo = true;
   const uint64_t geo_epoca = geometria_activa ? geometria_.epoca() : UINT64_MAX;
   for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
     const Origen& origen = origenes[b];
     // Consecutive-draw same-geometry fast path (within the same work & geometry epoch):
     // skips AlmacenGeometria::BuscarConClave, Usar, dedupe, and dkCmdBufBindVtxBuffers.
-    if (geometria_activa && ((g_.vtx_mascara >> b) & 0x1u) && g_.vtx_epoca[b] == geo_epoca &&
-        g_.vtx_datos[b] == origen.datos && g_.vtx_bytes[b] == origen.bytes &&
-        g_.vtx_orden[b] == uint32_t(origen.orden)) [[likely]] {
+    if (!captura_chunk_.activo && geometria_activa && ((g_.vtx_mascara >> b) & 0x1u) &&
+        g_.vtx_epoca[b] == geo_epoca && g_.vtx_datos[b] == origen.datos &&
+        g_.vtx_bytes[b] == origen.bytes && g_.vtx_orden[b] == uint32_t(origen.orden)) [[likely]] {
       bufers[b] = g_.vtx[b];
       continue;
     }
@@ -3814,8 +4484,13 @@ void RenderDk::RefrescarCalientes() {
       if (en_almacen.gpu) {
         geometria_.Usar(en_almacen.entrada, trabajo_);
         bufers[b] = {en_almacen.gpu, origen.bytes};
+        vtx_geo_cap[b] = en_almacen.entrada;
         continue;
       }
+    }
+    all_vtx_in_geo = false;
+    if (captura_chunk_.activo) {
+      vtx_geo_cap[b] = nullptr;
     }
     // The same guest range in the same order already copied in this work slot: bound again, not copied.
     const uint64_t direccion = uint64_t(reinterpret_cast<uintptr_t>(origen.datos));
@@ -3932,7 +4607,7 @@ void RenderDk::RefrescarCalientes() {
     }
     if (compartidas[kPalabraBytesFetch] != bytes_base) {
       compartidas[kPalabraBytesFetch] = bytes_base;
-      compartidas_base_sucia_ = true;
+      compartidas_sucias_ |= kCompSucioRango960;
     }
     compartidas[kPalabraDatosFetch] = 0;
     compartidas[kPalabraDatosFetch + 1] = 0;
@@ -3942,7 +4617,7 @@ void RenderDk::RefrescarCalientes() {
     }
   } else if (compartidas[kPalabraBytesFetch] != 0) {
     compartidas[kPalabraBytesFetch] = 0;
-    compartidas_base_sucia_ = true;
+    compartidas_sucias_ |= kCompSucioRango960;
   }
   MarcarPasoBarrera(26);
   if (medir) [[unlikely]] {
@@ -4044,7 +4719,7 @@ void RenderDk::RefrescarCalientes() {
       bloque_vs_cubierto_ = kUboBytesVs;
       bloque_ps_cubierto_ = kUboBytesPs;
       constantes_pendientes_.fill(0);  // the blocks hold every register as it is now
-      compartidas_base_sucia_ = false;
+      compartidas_sucias_ = 0;
     } else if (sucias) {
       auto aplicar_literales_ubo = [&](DkGpuAddr bloque, uint32_t tam_bloque, uint32_t base_reg,
                                        const EntradaShader* shader, const EntradaShader*& lit_actual,
@@ -4097,11 +4772,30 @@ void RenderDk::RefrescarCalientes() {
       const bool atados_sucios = compartidas_atados_previos_ != sombra_atados_previos_;
       const bool bucles_sucios = (p.generacion_bucles == 0) || (compartidas_bucles_generacion_ != sombra_bucles_generacion_);
       const bool entrada_sucia = compartidas_entrada_previa_ != sombra_entrada_previa_;
-      if (compartidas_base_sucia_ || ranuras_sucias || atados_sucios || bucles_sucios || entrada_sucia) {
-        registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
-                                                   sombra_compartidas_.data(), compartidas_base_sucia_, ranuras_sucias,
-                                                   atados_sucios, bucles_sucios, entrada_sucia, empujes_);
-        compartidas_base_sucia_ = false;
+      if (compartidas_sucias_ || ranuras_sucias || atados_sucios || bucles_sucios || entrada_sucia) {
+        if (compartidas_sucias_ == kCompSucioVmin && !ranuras_sucias && !atados_sucios && !bucles_sucios &&
+            !entrada_sucia) {
+          if (ActualizarRegistro16(compartidas + kPalabraTeselado, sombra_compartidas_.data() + kPalabraTeselado)) {
+            dkCmdBufPushConstants(cmd, bloque_compartidas_, kBloqueCompartidas, 1040, 16,
+                                  compartidas + kPalabraTeselado);
+            ++registros_empujados_;
+            ++empujes_;
+          }
+        } else if (compartidas_sucias_ == kCompSucioPuntos && !ranuras_sucias && !atados_sucios && !bucles_sucios &&
+                   !entrada_sucia) {
+          if (ActualizarRegistro16(compartidas + kPalabraPuntos, sombra_compartidas_.data() + kPalabraPuntos)) {
+            dkCmdBufPushConstants(cmd, bloque_compartidas_, kBloqueCompartidas, 1312, 16,
+                                  compartidas + kPalabraPuntos);
+            ++registros_empujados_;
+            ++empujes_;
+          }
+        } else {
+          registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
+                                                     sombra_compartidas_.data(), compartidas_sucias_ != 0,
+                                                     ranuras_sucias, atados_sucios, bucles_sucios, entrada_sucia,
+                                                     empujes_);
+        }
+        compartidas_sucias_ = 0;
       }
     } else {
       // What changed since what was pushed, within what this draw's shaders read (fallback when sucias is off).
@@ -4157,11 +4851,30 @@ void RenderDk::RefrescarCalientes() {
       const bool atados_sucios = compartidas_atados_previos_ != sombra_atados_previos_;
       const bool bucles_sucios = (p.generacion_bucles == 0) || (compartidas_bucles_generacion_ != sombra_bucles_generacion_);
       const bool entrada_sucia = compartidas_entrada_previa_ != sombra_entrada_previa_;
-      if (compartidas_base_sucia_ || ranuras_sucias || atados_sucios || bucles_sucios || entrada_sucia) {
-        registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
-                                                   sombra_compartidas_.data(), compartidas_base_sucia_, ranuras_sucias,
-                                                   atados_sucios, bucles_sucios, entrada_sucia, empujes_);
-        compartidas_base_sucia_ = false;
+      if (compartidas_sucias_ || ranuras_sucias || atados_sucios || bucles_sucios || entrada_sucia) {
+        if (compartidas_sucias_ == kCompSucioVmin && !ranuras_sucias && !atados_sucios && !bucles_sucios &&
+            !entrada_sucia) {
+          if (ActualizarRegistro16(compartidas + kPalabraTeselado, sombra_compartidas_.data() + kPalabraTeselado)) {
+            dkCmdBufPushConstants(cmd, bloque_compartidas_, kBloqueCompartidas, 1040, 16,
+                                  compartidas + kPalabraTeselado);
+            ++registros_empujados_;
+            ++empujes_;
+          }
+        } else if (compartidas_sucias_ == kCompSucioPuntos && !ranuras_sucias && !atados_sucios && !bucles_sucios &&
+                   !entrada_sucia) {
+          if (ActualizarRegistro16(compartidas + kPalabraPuntos, sombra_compartidas_.data() + kPalabraPuntos)) {
+            dkCmdBufPushConstants(cmd, bloque_compartidas_, kBloqueCompartidas, 1312, 16,
+                                  compartidas + kPalabraPuntos);
+            ++registros_empujados_;
+            ++empujes_;
+          }
+        } else {
+          registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas,
+                                                     sombra_compartidas_.data(), compartidas_sucias_ != 0,
+                                                     ranuras_sucias, atados_sucios, bucles_sucios, entrada_sucia,
+                                                     empujes_);
+        }
+        compartidas_sucias_ = 0;
       }
     }
     ventana_previa_ = ventana_n_escritas_ != 0;  // the shadow now holds this draw's window words (or zeros)
@@ -4424,7 +5137,9 @@ void RenderDk::RefrescarCalientes() {
     ++dibujos_en_pase_;
   }
   ++dibujados_;
-  if (!es_cielo) {
+  if (es_cubo_mip_directo) {
+    // Already synchronized against cubo_mip_img->serie before binding the slice RT.
+  } else if (!es_cielo) {
     if (n_texturas) {
       if (tp_ps && (!tp_ps->tiene_resuelta ||
                     (tp_ps->peligro_reg_barrera == peligros_.EpocaBarrera() &&
@@ -4445,20 +5160,48 @@ void RenderDk::RefrescarCalientes() {
   // fh1_nativo_omitir_resueltas_repetidas: the pass's targets hold other texels now, so a resolve of one of them is
   // not the copy it last made (the stamp is what invalidates ImagenDk::ultima_copia; a draw that wrote nothing is
   // stamped too, which only costs the copy that would have been skipped).
-  const bool registrar_escrituras =
-      !es_cielo && (peligros_pase_escrito_barrera_ != peligros_.EpocaBarrera() ||
-                    peligros_pase_escrito_serie_ != g_.pase_serie);
-  for (ImagenDk* destino : imagenes_pase_) {
-    if (destino) {
-      Escribio(*destino);
-      if (registrar_escrituras) {
-        peligros_.RegistrarEscrituraNoCopia(destino->serie);
+  if (es_cubo_mip_directo) [[unlikely]] {
+    peligros_.RegistrarLectura(cubo_mip_img->serie);
+    peligros_.RegistrarEscrituraNoCopia(cubo_mip_img->serie);
+    Escribio(*cubo_mip_img);
+    cubo_render_directo_ = {true,
+                            cubo_mip_scratch,
+                            slice_leido_en_dibujo_.clave_cubo,
+                            slice_leido_en_dibujo_.serie_cubo,
+                            uint8_t(cubo_mip_dst_nivel),
+                            slice_leido_en_dibujo_.cara,
+                            uint16_t(cubo_mip_w),
+                            uint16_t(cubo_mip_h)};
+    // Since cubo_mip_scratch was NOT written by this draw, carry forward its clear record across ++dibujados_
+    // so the resolve's matching borrar_color skip still works identically.
+    if (EstadoBorrado* prev = BuscarBorradoPrevio(cubo_mip_scratch->serie); prev && prev->dibujos + 1 == dibujados_) {
+      prev->dibujos = dibujados_;
+    }
+    g_.pase_valido = false;
+    g_.pase_ancho = 0;
+    g_.pase_alto = 0;
+    g_.pase_serie = 0;
+    for (uint64_t& k : g_.pase) k = 0;
+    pase_alto_cubierto_ = 0;
+    encuadre_pase_serie_ = UINT64_MAX;
+    rt_cache_valido_ = false;
+    estado_sucio_pendiente_ |= kEstadoSucioDestinos | kEstadoSucioEncuadre;
+  } else {
+    const bool registrar_escrituras =
+        !es_cielo && (peligros_pase_escrito_barrera_ != peligros_.EpocaBarrera() ||
+                      peligros_pase_escrito_serie_ != g_.pase_serie);
+    for (ImagenDk* destino : imagenes_pase_) {
+      if (destino) {
+        Escribio(*destino);
+        if (registrar_escrituras) {
+          peligros_.RegistrarEscrituraNoCopia(destino->serie);
+        }
       }
     }
-  }
-  if (registrar_escrituras && !peligros_.Desbordado()) {
-    peligros_pase_escrito_barrera_ = peligros_.EpocaBarrera();
-    peligros_pase_escrito_serie_ = g_.pase_serie;
+    if (registrar_escrituras && !peligros_.Desbordado()) {
+      peligros_pase_escrito_barrera_ = peligros_.EpocaBarrera();
+      peligros_pase_escrito_serie_ = g_.pase_serie;
+    }
   }
   if (medir) [[unlikely]] {
     CortarEtapaLento(5, marca_etapa, espera_etapa);
@@ -4466,7 +5209,1851 @@ void RenderDk::RefrescarCalientes() {
     ++dibujos_medidos_;
     ++dibujos_medidos_cat_[std::min<uint32_t>(categoria_pase_, kGpuCategorias - 1)];  // vinte66: per-category counts
   }
+  if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    const bool faro = hot_.recorte_faros && ps && ps->shader->huella == kHuellaFaroProyectado;
+    if (g_.pase_serie != captura_chunk_.pase_serie_inicial || trabajo_ != captura_chunk_.trabajo_inicial ||
+        envios_parciales_ != captura_chunk_.envios_inicial) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 4;  // pass/work/partial-submit changed mid-chunk
+    } else if (es_cielo || faro || tipo == 1 || geometria != nullptr || usar_txq_guest || ventana) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 5;  // special draw (sky/headlight/point/gs/txq/window)
+    } else if (n_texturas > kMaxChunkTexturas || n_texturas_vs > 0) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 7;  // texture count
+    } else if (!all_vtx_in_geo) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 8;  // transient vertex upload
+    } else if (con_indices && !indices_almacen.gpu) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 9;  // transient index upload
+    } else if (perfilando_ || progreso_bloque_ || info_vs.saltar_vs) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 10;  // profiling/progress/skip-vs
+    } else if (!hot_.por_diferencias || !hot_.por_sucias || !p.constantes_sucias) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 11;  // non-diff constants
+    } else {
+      std::array<const uint8_t*, 16> vtx_datos_cap{};
+      std::array<uint32_t, 16> vtx_bytes_cap{};
+      std::array<uint32_t, 16> vtx_orden_cap{};
+      for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
+        vtx_datos_cap[b] = origenes[b].datos;
+        vtx_bytes_cap[b] = origenes[b].bytes;
+        vtx_orden_cap[b] = uint32_t(origenes[b].orden);
+      }
+      const uint32_t n_colores_cap = uint32_t(__builtin_popcount((g_.raw_color_mask >> 16) & 0xFu));
+      CapturarDibujoChunk(false, r, p, ps, info_ps, vs, fs, vs_inputs_dibujo, entrada, drop_mask, eff_inputs,
+                          bufers, vtx_datos_cap, vtx_bytes_cap, vtx_orden_cap, vtx_geo_cap, con_indices,
+                          uint32_t(indices_de_16 ? DkIdxFormat_Uint16 : DkIdxFormat_Uint32), dir_indices,
+                          indices_almacen.entrada, primitiva, n_indices, cuenta, vmin, texturas_ptr, n_texturas,
+                          tex_slot_ids_ptr, draw_resuelta_mask, tp_ps, draw_tiene_resuelta, draw_tex_valido_hasta,
+                          g_.raw_raster, g_.raw_color_mask,
+                          g_.raw_mezclas, g_.raw_ds_flags, g_.raw_ds_ctrl, n_colores_cap, con_sesgo, sesgo, con_z,
+                          g_.stencil, g_.reinicio, g_.raw_viewport, g_.viewport, g_.volteado, tijera,
+                          g_.raw_mezcla_constante, g_.mezcla_constante, renut, r[gr::XE_GPU_REG_RB_ALPHA_REF],
+                          r[gr::XE_GPU_REG_RB_COLORCONTROL], repetible, necesarios);
+    }
+  }
   return true;
+}
+
+// ============================================================================
+// R6: CompiledChunk fast-path replay for immutable kRecordRef slices
+// ============================================================================
+
+namespace {
+inline bool ChunkRegWritten(uint32_t reg, const uint64_t state_mask[16], const uint64_t high_mask[5]) {
+  if (reg >= 0x2000u && reg < 0x2400u) {
+    const uint32_t off = reg - 0x2000u;
+    return (state_mask[off >> 6] & (uint64_t(1) << (off & 63u))) != 0;
+  }
+  if (reg >= 0x4800u && reg < 0x4940u) {
+    const uint32_t off = reg - 0x4800u;
+    return (high_mask[off >> 6] & (uint64_t(1) << (off & 63u))) != 0;
+  }
+  return false;
+}
+
+inline void ApplyChunkFloatWrite(uint32_t* regs, uint64_t* pend, const uint32_t* slice,
+                                 const DestinosNativos::ChunkFloatWrite& fw) {
+  uint32_t* const dst = regs + 0x4000u + fw.start_reg;
+  const uint32_t* const src = slice + fw.slice_offset;
+  const uint32_t n = fw.count_regs;
+  if (!n) return;
+#if defined(__aarch64__)
+  if (n == 4) {
+    vst1q_u32(dst, vld1q_u32(src));
+  } else if (n == 8) {
+    const uint32x4_t v0 = vld1q_u32(src);
+    const uint32x4_t v1 = vld1q_u32(src + 4);
+    vst1q_u32(dst, v0);
+    vst1q_u32(dst + 4, v1);
+  } else if (n == 12) {
+    const uint32x4_t v0 = vld1q_u32(src);
+    const uint32x4_t v1 = vld1q_u32(src + 4);
+    const uint32x4_t v2 = vld1q_u32(src + 8);
+    vst1q_u32(dst, v0);
+    vst1q_u32(dst + 4, v1);
+    vst1q_u32(dst + 8, v2);
+  } else if (n == 16) {
+    const uint32x4_t v0 = vld1q_u32(src);
+    const uint32x4_t v1 = vld1q_u32(src + 4);
+    const uint32x4_t v2 = vld1q_u32(src + 8);
+    const uint32x4_t v3 = vld1q_u32(src + 12);
+    vst1q_u32(dst, v0);
+    vst1q_u32(dst + 4, v1);
+    vst1q_u32(dst + 8, v2);
+    vst1q_u32(dst + 12, v3);
+  } else {
+    std::memcpy(dst, src, size_t(n) * sizeof(uint32_t));
+  }
+#else
+  if (n == 4) {
+    std::memcpy(dst, src, 16);
+  } else if (n == 8) {
+    std::memcpy(dst, src, 32);
+  } else if (n == 12) {
+    std::memcpy(dst, src, 48);
+  } else if (n == 16) {
+    std::memcpy(dst, src, 64);
+  } else {
+    std::memcpy(dst, src, size_t(n) * sizeof(uint32_t));
+  }
+#endif
+  const uint32_t desde = fw.start_reg >> 2;
+  const uint32_t p0 = desde >> 6;
+  if (n == 4 && (fw.start_reg & 3u) == 0u) [[likely]] {
+    pend[p0] |= uint64_t(1) << (desde & 63u);
+  } else if (n == 16 && (fw.start_reg & 3u) == 0u && (desde & 63u) <= 60u) {
+    pend[p0] |= uint64_t(0xFu) << (desde & 63u);
+  } else {
+    const uint32_t hasta = (fw.start_reg + n - 1u) >> 2;
+    const uint32_t p1 = hasta >> 6;
+    if (p0 == p1) [[likely]] {
+      pend[p0] |= (~uint64_t(0) >> (63 - (hasta & 63))) & (~uint64_t(0) << (desde & 63));
+    } else {
+      for (uint32_t w = p0; w <= p1; ++w) {
+        const uint32_t lo = w == p0 ? (desde & 63) : 0;
+        const uint32_t hi = w == p1 ? (hasta & 63) : 63;
+        pend[w] |= (~uint64_t(0) >> (63 - hi)) & (~uint64_t(0) << lo);
+      }
+    }
+  }
+}
+
+inline void ApplyChunkSharedSlice(uint32_t* actual, uint32_t* sombra, uint32_t byte_off, uint32_t bytes,
+                                  DkCmdBuf cmd, DkGpuAddr bloque, uint32_t tam_bloque, uint64_t& empujes,
+                                  uint64_t& registros_empujados) {
+  if (bytes == 16) {
+    if (ActualizarRegistro16(actual + (byte_off >> 2), sombra + (byte_off >> 2))) {
+      dkCmdBufPushConstants(cmd, bloque, tam_bloque, byte_off, 16, actual + (byte_off >> 2));
+      ++registros_empujados;
+      ++empujes;
+    }
+    return;
+  }
+  registros_empujados += EmpujarDiferencias(cmd, bloque, tam_bloque, actual, sombra, byte_off, byte_off + bytes, empujes);
+}
+
+constexpr uint32_t kChunkFixedStateRegs[] = {
+    gr::XE_GPU_REG_RB_SURFACE_INFO,
+    gr::XE_GPU_REG_RB_COLOR_INFO,
+    gr::XE_GPU_REG_RB_DEPTH_INFO,
+    gr::XE_GPU_REG_RB_MODECONTROL,
+    gr::XE_GPU_REG_RB_COLOR_MASK,
+    gr::XE_GPU_REG_RB_COLORCONTROL,
+    gr::XE_GPU_REG_RB_BLENDCONTROL0,
+    gr::XE_GPU_REG_RB_DEPTHCONTROL,
+    gr::XE_GPU_REG_PA_SC_VIZ_QUERY,
+    gr::XE_GPU_REG_PA_SU_SC_MODE_CNTL,
+    gr::XE_GPU_REG_PA_SU_VTX_CNTL,
+    gr::XE_GPU_REG_PA_SC_WINDOW_OFFSET,
+    gr::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL,
+    gr::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR,
+    gr::XE_GPU_REG_PA_SC_SCREEN_SCISSOR_TL,
+    gr::XE_GPU_REG_PA_SC_SCREEN_SCISSOR_BR,
+    gr::XE_GPU_REG_PA_CL_VTE_CNTL,
+    gr::XE_GPU_REG_PA_CL_VPORT_XSCALE,
+    gr::XE_GPU_REG_PA_CL_VPORT_XOFFSET,
+    gr::XE_GPU_REG_PA_CL_VPORT_YSCALE,
+    gr::XE_GPU_REG_PA_CL_VPORT_YOFFSET,
+    gr::XE_GPU_REG_PA_CL_VPORT_ZSCALE,
+    gr::XE_GPU_REG_PA_CL_VPORT_ZOFFSET,
+    gr::XE_GPU_REG_PA_CL_CLIP_CNTL,
+};
+}  // namespace
+
+void RenderDk::RegistrarExtRegChunk(uint32_t reg, const uint32_t* regs) {
+  if (ChunkRegWritten(reg, captura_chunk_.written_state_mask, captura_chunk_.written_high_mask)) {
+    return;
+  }
+  for (uint32_t seen : captura_chunk_.ext_reg_seen) {
+    if (seen == reg) return;
+  }
+  captura_chunk_.ext_reg_seen.push_back(reg);
+  CompiledChunk& t = captura_chunk_.temp;
+  if (t.ext_inline_count < CompiledChunk::kExtInlineCap) {
+    t.ext_inline[t.ext_inline_count++] = {reg, regs[reg]};
+  } else {
+    t.ext_overflow.push_back({reg, regs[reg]});
+  }
+}
+
+bool RenderDk::EmpezarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                                   const ChunkReplayContext& ctx) {
+  if (!g_.pase_valido || oclusion_.Abierta() || exigir_frescas_ || cielo_pendiente_ ||
+      perfilando_ || progreso_bloque_ || !nucleo_.TrabajoAbierto() || bloques_trabajo_ != trabajo_ ||
+      !hot_.por_diferencias || !hot_.por_sucias) {
+    return false;
+  }
+  captura_chunk_.activo = true;
+  captura_chunk_.abortado = false;
+  captura_chunk_.motivo = 0;
+  captura_chunk_.fw_begin = 0;
+  captura_chunk_.fw_end = 0;
+  std::memset(captura_chunk_.written_state_mask, 0, sizeof(captura_chunk_.written_state_mask));
+  std::memset(captura_chunk_.written_high_mask, 0, sizeof(captura_chunk_.written_high_mask));
+  std::memcpy(captura_chunk_.pase_inicial, g_.pase, sizeof(g_.pase));
+  captura_chunk_.pase_serie_inicial = g_.pase_serie;
+  captura_chunk_.trabajo_inicial = trabajo_;
+  captura_chunk_.envios_inicial = uint32_t(envios_parciales_);
+  captura_chunk_.dibujos_en_pase_inicial = dibujos_en_pase_;
+  captura_chunk_.vs_esperando_inicial = vs_espec_esperando_;
+  captura_chunk_.ps_esperando_inicial = ps_espec_esperando_;
+  captura_chunk_.entry_msaa = ms_actual_;
+  captura_chunk_.entry_pase_escala = pase_escala_;
+  captura_chunk_.ext_reg_seen.clear();
+
+  CompiledChunk& t = captura_chunk_.temp;
+  t = CompiledChunk{};
+  t.slice = slice;
+  t.word_count = word_count;
+  t.tiling_override = tiling_override;
+  t.alto_destilado = ctx.alto_destilado;
+  std::memcpy(t.entry_pase_claves, g_.pase, sizeof(g_.pase));
+  t.entry_pase_escala = pase_escala_;
+  t.entry_msaa = ms_actual_;
+  t.generacion_shaders = generacion_shaders_;
+  t.generacion_texturas = generacion_texturas_;
+  t.generacion_resueltas = generacion_resueltas_;
+  t.min_tex_valido_hasta = UINT64_MAX;
+  t.min_geo_valido_hasta = UINT32_MAX;
+  t.entry_vs = ctx.active_vs;
+  t.entry_ps = ctx.active_ps;
+  return true;
+}
+
+void RenderDk::NotificarFloatWritesAntesDeDibujoChunk(uint32_t fw_begin, uint32_t fw_end,
+                                                     const uint64_t written_state_mask[16],
+                                                     const uint64_t written_high_mask[5]) {
+  captura_chunk_.fw_begin = fw_begin;
+  captura_chunk_.fw_end = fw_end;
+  std::memcpy(captura_chunk_.written_state_mask, written_state_mask, sizeof(captura_chunk_.written_state_mask));
+  std::memcpy(captura_chunk_.written_high_mask, written_high_mask, sizeof(captura_chunk_.written_high_mask));
+}
+
+void RenderDk::CapturarDibujoChunk(
+    bool skipped, const uint32_t* r, const PeticionDibujo& p, const EntradaShader* ps, const InfoShader* info_ps,
+    const DkShader* vs, const DkShader* fs, uint32_t vs_inputs_dibujo, const EntradaVerticesDk* entrada,
+    uint32_t drop_mask, uint32_t eff_inputs, const std::array<DkBufExtents, 16>& bufers,
+    const std::array<const uint8_t*, 16>& vtx_datos, const std::array<uint32_t, 16>& vtx_bytes,
+    const std::array<uint32_t, 16>& vtx_orden, const std::array<deko::AlmacenGeometria::Entrada*, 16>& vtx_geo,
+    bool con_indices, uint32_t idx_fmt, DkGpuAddr idx_gpu, deko::AlmacenGeometria::Entrada* idx_geo,
+    DkPrimitive primitiva, uint32_t n_indices, uint32_t cuenta, uint32_t vmin,
+    const DkResHandle* texturas_ptr, uint32_t n_texturas, const uint32_t* tex_slot_ids_ptr,
+    uint32_t resuelta_mask, const EntradaTexturasPs* tp_ps,
+    bool tiene_resuelta, uint64_t min_tex_valido_hasta, uint32_t raw_raster, uint32_t raw_color_mask,
+    const uint32_t raw_mezclas[4], uint32_t raw_ds_flags, uint32_t raw_ds_ctrl, uint32_t n_colores,
+    bool con_sesgo, const float sesgo[2], bool con_z, const uint32_t stencil[2], bool reinicio,
+    const float raw_viewport[6], const float viewport[6], bool volteado, const DkScissor& tijera,
+    const uint32_t raw_mezcla_constante[4], const float mezcla_constante[4], const EncuadreRenut& renut,
+    uint32_t raw_alfa_ref, uint32_t raw_color_ctrl, bool repetible, uint32_t max_necesarios) {
+  CompiledChunk& t = captura_chunk_.temp;
+  // Record external fixed-state registers read by Dibujar that were not written inside this slice before this draw.
+  for (uint32_t reg : kChunkFixedStateRegs) {
+    RegistrarExtRegChunk(reg, r);
+  }
+  // MRT RT info regs (RB_COLOR1..3_INFO) only need checking when enabled by RB_COLOR_MASK (RB_SURFACE_INFO,
+  // RB_COLOR_INFO, and RB_DEPTH_INFO are in kChunkFixedStateRegs so RT changes right before a chunk are caught
+  // before g_.pase is refreshed by AplicarDestinos).
+  const uint32_t c_mask_ext = (raw_color_mask >> 16) & 0xFu;
+  if (c_mask_ext & 0x2u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLOR1_INFO, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLENDCONTROL1, r);
+  }
+  if (c_mask_ext & 0x4u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLOR2_INFO, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLENDCONTROL2, r);
+  }
+  if (c_mask_ext & 0x8u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLOR3_INFO, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLENDCONTROL3, r);
+  }
+  if ((r[gr::XE_GPU_REG_RB_DEPTHCONTROL] & 0x1u) != 0u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_STENCILREFMASK, r);
+  }
+  if ((r[gr::XE_GPU_REG_RB_DEPTHCONTROL] & 0x81u) == 0x81u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_STENCILREFMASK_BF, r);
+  }
+  if ((r[gr::XE_GPU_REG_RB_COLORCONTROL] & 0x8u) != 0u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_ALPHA_REF, r);
+  }
+  if (con_indices || r[gr::XE_GPU_REG_VGT_INDX_OFFSET] != 0u) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_VGT_INDX_OFFSET, r);
+  }
+  if (r[gr::XE_GPU_REG_PA_SU_SC_MODE_CNTL] & (0x7u << 11)) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_SCALE, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_POLY_OFFSET_FRONT_OFFSET, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_SCALE, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_POLY_OFFSET_BACK_OFFSET, r);
+  }
+  if (reinicio) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_VGT_MULTI_PRIM_IB_RESET_INDX, r);
+  }
+  // Only record blend constant regs if a blend factor uses constant color/alpha (10..13)
+  auto uses_const_blend = [](uint32_t bc) {
+    const uint32_t fc = bc & 0x1Fu, dc = (bc >> 8) & 0x1Fu;
+    const uint32_t fa = (bc >> 16) & 0x1Fu, da = (bc >> 24) & 0x1Fu;
+    return (fc >= 10u && fc <= 13u) || (dc >= 10u && dc <= 13u) ||
+           (fa >= 10u && fa <= 13u) || (da >= 10u && da <= 13u);
+  };
+  if (uses_const_blend(raw_mezclas[0]) || uses_const_blend(raw_mezclas[1]) ||
+      uses_const_blend(raw_mezclas[2]) || uses_const_blend(raw_mezclas[3])) {
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLEND_RED, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLEND_GREEN, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLEND_BLUE, r);
+    RegistrarExtRegChunk(gr::XE_GPU_REG_RB_BLEND_ALPHA, r);
+  }
+  // Only record bool regs if VS or PS actually reads boolean constants
+  const InfoShader& info_vs_ext = InfoDe(*p.vs);
+  if (!info_vs_ext.booleanos.empty() || (info_ps && !info_ps->booleanos.empty())) {
+    for (uint32_t b = 0; b < 8; ++b) {
+      RegistrarExtRegChunk(gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 + b, r);
+    }
+  }
+  // Record external vertex fetch slots
+  for (size_t b = 0; b < entrada->enlaces.size(); ++b) {
+    const uint32_t slot_reg = kRegFetch + entrada->enlaces[b].ranura * 2u;
+    RegistrarExtRegChunk(slot_reg, r);
+    RegistrarExtRegChunk(slot_reg + 1u, r);
+    if (!vtx_geo[b] || !vtx_geo[b]->tam) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 8;
+      return;
+    }
+    t.min_geo_valido_hasta = std::min(t.min_geo_valido_hasta, vtx_geo[b]->confiar_hasta);
+  }
+  if (con_indices) {
+    if (!idx_geo || !idx_geo->tam) {
+      captura_chunk_.abortado = true;
+      captura_chunk_.motivo = 9;
+      return;
+    }
+    t.min_geo_valido_hasta = std::min(t.min_geo_valido_hasta, idx_geo->confiar_hasta);
+  }
+  // Record external texture fetch slots
+  if (info_ps) {
+    for (uint32_t m = info_ps->mascara_ranuras_tex; m; m &= m - 1u) {
+      const uint32_t s = uint32_t(__builtin_ctz(m));
+      const uint32_t base = kRegFetch + s * 6u;
+      for (uint32_t k = 0; k < 6; ++k) {
+        RegistrarExtRegChunk(base + k, r);
+      }
+    }
+  }
+  // Update chunk-level validity bounds
+  t.min_tex_valido_hasta = std::min(t.min_tex_valido_hasta, min_tex_valido_hasta);
+  t.tiene_resuelta = t.tiene_resuelta || tiene_resuelta;
+  t.max_necesarios = std::max(t.max_necesarios, max_necesarios);
+  if (t.generacion_shaders != generacion_shaders_ || t.generacion_texturas != generacion_texturas_ ||
+      (t.tiene_resuelta && t.generacion_resueltas != generacion_resueltas_)) {
+    captura_chunk_.abortado = true;
+    captura_chunk_.motivo = 12;  // generation changed mid-chunk
+    return;
+  }
+
+  CompiledDraw d{};
+  d.vs = vs;
+  d.fs = fs;
+  d.vs_lit = (p.vs && !p.vs->literales.empty()) ? p.vs : nullptr;
+  d.ps_lit = (ps && !ps->literales.empty()) ? ps : nullptr;
+  d.vs_inputs_dibujo = vs_inputs_dibujo;
+  const InfoShader& info_vs = InfoDe(*p.vs);
+  d.vs_const_bytes = std::min<uint32_t>(p.vs->constantes_bytes, kRegistrosConstantes * 4);
+  d.ps_const_bytes = ps ? std::min<uint32_t>(ps->constantes_bytes, kRegistrosConstantes * 4) : 0;
+  std::memcpy(d.lee_vs_const, info_vs.uso.lee_const, sizeof(d.lee_vs_const));
+  uint16_t flags = 0;
+  if (ps) flags |= kCDHasPs;
+  if (skipped) flags |= kCDSkipped;
+  if (con_indices) flags |= kCDConIndices;
+  if (con_sesgo) flags |= kCDConSesgo;
+  if (con_z) flags |= kCDConZ;
+  if (reinicio) flags |= kCDReinicio;
+  if (volteado) flags |= kCDVolteado;
+  if (tiene_resuelta) flags |= kCDTieneResuelta;
+  if (info_vs.uso.const_dinamico) flags |= kCDVsConstDin;
+  if (info_ps) {
+    std::memcpy(d.lee_ps_const, info_ps->uso.lee_const, sizeof(d.lee_ps_const));
+    if (info_ps->uso.const_dinamico) flags |= kCDPsConstDin;
+  }
+  if (renut.pantalla) flags |= kCDRenutPantalla;
+  d.flags = flags;
+  d.fw_begin = captura_chunk_.fw_begin;
+  d.fw_end = captura_chunk_.fw_end;
+  d.raster = g_.raster;
+  d.color = g_.color;
+  d.mascaras = g_.mascaras;
+  d.profundidad = g_.profundidad;
+  d.mezclas = g_.mezclas;
+  d.n_colores = uint8_t(n_colores);
+  std::memcpy(d.viewport, viewport, sizeof(d.viewport));
+  std::memcpy(d.raw_viewport, raw_viewport, sizeof(d.raw_viewport));
+  d.tijera = tijera;
+  std::memcpy(d.mezcla_constante, mezcla_constante, sizeof(d.mezcla_constante));
+  std::memcpy(d.raw_mezcla_constante, raw_mezcla_constante, sizeof(d.raw_mezcla_constante));
+  d.sesgo[0] = sesgo[0];
+  d.sesgo[1] = sesgo[1];
+  d.stencil[0] = stencil[0];
+  d.stencil[1] = stencil[1];
+  d.raw_raster = raw_raster;
+  d.raw_color_mask = raw_color_mask;
+  std::memcpy(d.raw_mezclas, raw_mezclas, sizeof(d.raw_mezclas));
+  d.raw_ds_flags = raw_ds_flags;
+  d.raw_ds_ctrl = raw_ds_ctrl;
+  d.entrada = entrada;
+  d.drop_mask = drop_mask;
+  d.eff_inputs = eff_inputs;
+  if (drop_mask != 0 && entrada->n_atributos <= 16) {
+    d.masked_attrib_begin = uint16_t(t.masked_attribs_pool.size());
+    const size_t base_ma = t.masked_attribs_pool.size();
+    t.masked_attribs_pool.resize(base_ma + entrada->n_atributos);
+    std::memcpy(t.masked_attribs_pool.data() + base_ma, entrada->atributos.data(),
+                entrada->n_atributos * sizeof(DkVtxAttribState));
+    for (uint32_t m = drop_mask; m; m &= m - 1u) {
+      DkVtxAttribState& st = t.masked_attribs_pool[base_ma + __builtin_ctz(m)];
+      std::memset(&st, 0, sizeof(st));
+      st.isFixed = 1;
+      st.size = DkVtxAttribSize_1x32;
+      st.type = DkVtxAttribType_Float;
+    }
+  } else if (drop_mask != 0) {
+    captura_chunk_.abortado = true;
+    captura_chunk_.motivo = 13;
+    return;
+  }
+  auto make_geo_ref = [&](deko::AlmacenGeometria::Entrada* e) -> GeoSlotRef {
+    if (!e || e->slot_id == UINT32_MAX) return {};
+    return GeoSlotRef{e->slot_id, geometria_.GeneracionSlot(e->slot_id)};
+  };
+  auto add_geo_unique = [&](GeoSlotRef ref) {
+    if (ref.slot_id == UINT32_MAX || ref.gen == 0u) return;
+    for (uint32_t i = 0; i < t.geo_inline_count; ++i) {
+      if (t.geo_inline[i].slot_id == ref.slot_id) return;
+    }
+    for (const GeoSlotRef& prev : t.geo_unique) {
+      if (prev.slot_id == ref.slot_id) return;
+    }
+    if (t.geo_inline_count < CompiledChunk::kGeoInlineCap) {
+      t.geo_inline[t.geo_inline_count++] = ref;
+    } else {
+      t.geo_unique.push_back(ref);
+    }
+  };
+  const uint32_t n_bufers = uint32_t(entrada->enlaces.size());
+  d.vtx_begin = uint16_t(t.vtx_bindings.size());
+  d.vtx_count = uint16_t(n_bufers);
+  for (uint32_t b = 0; b < n_bufers; ++b) {
+    const GeoSlotRef ref = make_geo_ref(vtx_geo[b]);
+    t.vtx_bindings.push_back({bufers[b], vtx_datos[b], vtx_bytes[b], vtx_orden[b], ref});
+    add_geo_unique(ref);
+  }
+  d.idx_fmt = idx_fmt;
+  d.idx_gpu = idx_gpu;
+  if (con_indices) {
+    const GeoSlotRef idx_ref = make_geo_ref(idx_geo);
+    d.idx_geo = idx_ref;
+    add_geo_unique(idx_ref);
+  } else {
+    d.idx_geo = {};
+  }
+  d.primitiva = primitiva;
+  d.n_indices = n_indices;
+  d.cuenta = cuenta;
+  d.vmin = vmin;
+  d.tex_begin = uint16_t(t.tex_handles.size());
+  d.tex_count = uint16_t(n_texturas);
+  const uint16_t draw_idx = uint16_t(t.draws.size());
+  auto add_tex_unique = [&](uint32_t sid) {
+    if (sid == UINT32_MAX || sid >= tex_slots_.size()) return;
+    const uint32_t gen = tex_slots_[sid].gen;
+    if (gen == 0u) return;
+    for (uint32_t i = 0; i < t.tex_inline_count; ++i) {
+      if (t.tex_inline[i].slot_id == sid) return;
+    }
+    for (const TexSlotRef& prev : t.tex_unique) {
+      if (prev.slot_id == sid) return;
+    }
+    if (t.tex_inline_count < CompiledChunk::kTexInlineCap) {
+      t.tex_inline[t.tex_inline_count++] = TexSlotRef{sid, gen};
+    } else {
+      t.tex_unique.push_back(TexSlotRef{sid, gen});
+    }
+  };
+  for (uint32_t k = 0; k < n_texturas; ++k) {
+    t.tex_handles.push_back(texturas_ptr[k]);
+    if (tex_slot_ids_ptr && tex_slot_ids_ptr[k] != UINT32_MAX) {
+      add_tex_unique(tex_slot_ids_ptr[k]);
+    }
+    if (tiene_resuelta && info_ps && k < info_ps->n_texturas_pre && (resuelta_mask & (1u << k))) {
+      const InfoShader::TexturaPre tp = info_ps->texturas_pre[k];
+      if (tp.tipo) {
+        ChunkResolvedTexRef rref{};
+        rref.draw_idx = draw_idx;
+        rref.tex_offset = uint16_t(d.tex_begin + k);
+        rref.tipo = tp.tipo;
+        rref.reg_slot = uint8_t(tp.registro);
+        rref.reg_sampler_slot = uint8_t(tp.registro_sampler);
+        std::memcpy(rref.fetch, r + kRegFetch + tp.registro * 6, sizeof(rref.fetch));
+        if (tp.registro_sampler != tp.registro) {
+          std::memcpy(rref.sampler_fetch, r + kRegFetch + tp.registro_sampler * 6, sizeof(rref.sampler_fetch));
+        }
+        t.resolved_tex_refs.push_back(rref);
+      }
+    }
+  }
+  d.tp_ps_version = tp_ps ? tp_ps->version : 0;
+  std::memcpy(d.bool_words, &r[gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031], sizeof(d.bool_words));
+  float umbral_alfa = Flotante(raw_alfa_ref);
+  const uint32_t ctrl_ef = ControlColorEfectivo(raw_color_ctrl, &umbral_alfa);
+  std::memcpy(&d.alfa_ref_bits, &umbral_alfa, sizeof(d.alfa_ref_bits));
+  d.alfa_fn = uint8_t(((ctrl_ef >> 3) & 0x1u) ? (ctrl_ef & 0x7u) : 7u);
+  d.raw_alfa_ref = raw_alfa_ref;
+  d.raw_color_ctrl = raw_color_ctrl;
+  d.renut_despl[0] = renut.desplazamiento[0];
+  d.renut_despl[1] = renut.desplazamiento[1];
+  d.renut_escala[0] = renut.escala[0];
+  d.renut_escala[1] = renut.escala[1];
+  d.renut_tamano[0] = renut.tamano[0];
+  d.renut_tamano[1] = renut.tamano[1];
+  d.max_necesarios = max_necesarios;
+  t.draws.push_back(d);
+}
+
+RenderDk::ChunkSlot* RenderDk::FindChunkSlot(const uint32_t* slice, uint32_t word_count,
+                                             int32_t tiling_override) {
+  uint32_t idx = HashChunkSlot(slice, word_count, tiling_override);
+  for (uint32_t probe = 0; probe < kChunkTableSize; ++probe, idx = (idx + 1u) & kChunkTableMask) {
+    ChunkSlot& s = chunks_compilados_[idx];
+    if (s.state == ChunkState::kEmpty) {
+      return nullptr;
+    }
+    if (s.state != ChunkState::kTombstone && s.slice == slice && s.word_count == word_count &&
+        s.tiling_override == tiling_override) {
+      return &s;
+    }
+  }
+  return nullptr;
+}
+
+void RenderDk::LinkChunkPage(uint32_t slot_idx, const uint32_t* slice) {
+  if (!slice) return;
+  const uint32_t bucket = uint32_t(uintptr_t(slice) >> 12) & kChunkPageMask;
+  const uint32_t head = chunk_page_head_[bucket];
+  chunk_page_links_[slot_idx] = {UINT32_MAX, head};
+  if (head != UINT32_MAX) {
+    chunk_page_links_[head].prev = slot_idx;
+  }
+  chunk_page_head_[bucket] = slot_idx;
+}
+
+void RenderDk::UnlinkChunkPage(uint32_t slot_idx, const uint32_t* slice) {
+  if (!slice) return;
+  const uint32_t bucket = uint32_t(uintptr_t(slice) >> 12) & kChunkPageMask;
+  ChunkPageLink& lnk = chunk_page_links_[slot_idx];
+  if (lnk.prev != UINT32_MAX) {
+    chunk_page_links_[lnk.prev].next = lnk.next;
+  } else if (chunk_page_head_[bucket] == slot_idx) {
+    chunk_page_head_[bucket] = lnk.next;
+  }
+  if (lnk.next != UINT32_MAX) {
+    chunk_page_links_[lnk.next].prev = lnk.prev;
+  }
+  lnk = {};
+}
+
+void RenderDk::RebuildChunkPageLinks() {
+  chunk_page_head_.fill(UINT32_MAX);
+  for (uint32_t i = 0; i < kChunkTableSize; ++i) {
+    chunk_page_links_[i] = {};
+  }
+  for (uint32_t i = 0; i < kChunkTableSize; ++i) {
+    const ChunkSlot& s = chunks_compilados_[i];
+    if (s.state == ChunkState::kCompiled || s.state == ChunkState::kUnsupported) {
+      LinkChunkPage(i, s.slice);
+    }
+  }
+}
+
+RenderDk::ChunkSlot* RenderDk::AllocChunkSlot(const uint32_t* slice, uint32_t word_count,
+                                              int32_t tiling_override) {
+  constexpr uint32_t kCompactLimit = (kChunkTableSize * 85u) / 100u;
+  if (chunks_live_ + chunks_tombstones_ >= kCompactLimit) {
+    if (chunks_tombstones_ > 0 && chunks_live_ < kCompactLimit) {
+      // Compact/rehash live entries in place so tombstones never wipe live CompiledChunks.
+      std::vector<ChunkSlot> live;
+      live.reserve(chunks_live_);
+      for (ChunkSlot& s : chunks_compilados_) {
+        if (s.state == ChunkState::kCompiled || s.state == ChunkState::kUnsupported) {
+          live.push_back(std::move(s));
+        }
+        s = ChunkSlot{};
+      }
+      chunks_live_ = 0;
+      chunks_tombstones_ = 0;
+      for (ChunkSlot& entry : live) {
+        uint32_t ridx = HashChunkSlot(entry.slice, entry.word_count, entry.tiling_override);
+        for (uint32_t probe = 0; probe < kChunkTableSize;
+             ++probe, ridx = (ridx + 1u) & kChunkTableMask) {
+          if (chunks_compilados_[ridx].state == ChunkState::kEmpty) {
+            chunks_compilados_[ridx] = std::move(entry);
+            ++chunks_live_;
+            break;
+          }
+        }
+      }
+      RebuildChunkPageLinks();
+    } else {
+      for (ChunkSlot& s : chunks_compilados_) {
+        s = ChunkSlot{};
+      }
+      chunks_live_ = 0;
+      chunks_tombstones_ = 0;
+      chunk_page_head_.fill(UINT32_MAX);
+      for (uint32_t i = 0; i < kChunkTableSize; ++i) {
+        chunk_page_links_[i] = {};
+      }
+    }
+  }
+  uint32_t idx = HashChunkSlot(slice, word_count, tiling_override);
+  ChunkSlot* first_tomb = nullptr;
+  for (uint32_t probe = 0; probe < kChunkTableSize; ++probe, idx = (idx + 1u) & kChunkTableMask) {
+    ChunkSlot& s = chunks_compilados_[idx];
+    if (s.state == ChunkState::kEmpty) {
+      ChunkSlot* dst = first_tomb ? first_tomb : &s;
+      const uint32_t dst_idx = uint32_t(dst - chunks_compilados_.data());
+      if (first_tomb) {
+        --chunks_tombstones_;
+      }
+      ++chunks_live_;
+      dst->slice = slice;
+      dst->word_count = word_count;
+      dst->tiling_override = tiling_override;
+      dst->retry_after_frame = 0;
+      dst->fail_count = 0;
+      LinkChunkPage(dst_idx, slice);
+      return dst;
+    }
+    if (s.state == ChunkState::kTombstone) {
+      if (!first_tomb) first_tomb = &s;
+      continue;
+    }
+    if (s.slice == slice && s.word_count == word_count && s.tiling_override == tiling_override) {
+      return &s;
+    }
+  }
+  return first_tomb;
+}
+
+bool RenderDk::FinalizarCapturaChunk(ChunkEndDesc&& desc) {
+  if (!captura_chunk_.activo) {
+    return false;
+  }
+  captura_chunk_.activo = false;
+  CompiledChunk& t = captura_chunk_.temp;
+  if (captura_chunk_.abortado || t.draws.empty() || t.draws.size() != desc.draw_count) {
+    const uint32_t m = captura_chunk_.abortado ? captura_chunk_.motivo : 14u;
+    if (chunks_retirados_pendientes_.load(std::memory_order_acquire) != 0) [[unlikely]] {
+      DrainRetiredChunks();
+    }
+    if (ChunkSlot* sp = AllocChunkSlot(t.slice, t.word_count, t.tiling_override)) {
+      sp->state = ChunkState::kUnsupported;
+      if (m == 8u || m == 9u || m == 4u) {
+        if (sp->fail_count < 6u) ++sp->fail_count;
+        sp->retry_after_frame =
+            sp->fail_count <= 5u
+                ? uint32_t(fotograma_ + (16u << std::min<uint8_t>(sp->fail_count - 1u, 4u)))
+                : 0u;
+      } else {
+        sp->fail_count = 0u;
+        sp->retry_after_frame = 0u;
+      }
+      sp->data.reset();
+    }
+    ++chunk_stats_.unsupported;
+    chunk_stats_.unsupported_reasons[m & 15u]++;
+    return false;
+  }
+  t.loads_vs_before_first_draw = desc.loads_vs_before_first_draw;
+  t.loads_ps_before_first_draw = desc.loads_ps_before_first_draw;
+  t.loads_vs = desc.loads_vs;
+  t.loads_ps = desc.loads_ps;
+  t.end_vs = desc.end_vs;
+  t.end_ps = desc.end_ps;
+  t.end_estado_sucio_mask = desc.end_estado_sucio_mask;
+  t.end_fetch_sucias_mask = desc.end_fetch_sucias_mask;
+  t.writes_vs_const = desc.writes_vs_const;
+  t.writes_ps_const = desc.writes_ps_const;
+  t.writes_bool = desc.writes_bool;
+  t.writes_loop = desc.writes_loop;
+  t.writes_encuadre = desc.writes_encuadre;
+  t.tail_fw_begin = desc.tail_fw_begin;
+  t.tail_fw_end = desc.tail_fw_end;
+  t.end_state_regs = std::move(desc.end_state_regs);
+  t.float_writes = std::move(desc.float_writes);
+  t.retry_after_frame = 0;
+  t.es_provisional = (vs_espec_esperando_ != captura_chunk_.vs_esperando_inicial) ||
+                     (ps_espec_esperando_ != captura_chunk_.ps_esperando_inicial);
+  t.verified_estado_epoca = 0;
+  t.verified_fetch_epoca = 0;
+  t.verified_bool_gen = UINT64_MAX;
+  t.state = ChunkState::kCompiled;
+  auto heap_data = std::make_unique<CompiledChunk>(std::move(t));
+  {
+    if (chunks_retirados_pendientes_.load(std::memory_order_acquire) != 0) [[unlikely]] {
+      DrainRetiredChunks();
+    }
+    if (ChunkSlot* sp = AllocChunkSlot(heap_data->slice, heap_data->word_count, heap_data->tiling_override)) {
+      sp->state = ChunkState::kCompiled;
+      sp->retry_after_frame = 0;
+      sp->fail_count = 0;
+      sp->data = std::move(heap_data);
+    }
+    ++chunk_stats_.built;
+  }
+  return true;
+}
+
+void RenderDk::AbortarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                                   uint32_t motivo) {
+  captura_chunk_.activo = false;
+  captura_chunk_.abortado = false;
+  if (chunks_retirados_pendientes_.load(std::memory_order_acquire) != 0) [[unlikely]] {
+    DrainRetiredChunks();
+  }
+  if (ChunkSlot* sp = AllocChunkSlot(slice, word_count, tiling_override)) {
+    sp->state = ChunkState::kUnsupported;
+    sp->retry_after_frame = 0u;
+    sp->data.reset();
+  }
+  ++chunk_stats_.unsupported;
+  chunk_stats_.unsupported_reasons[motivo & 15u]++;
+}
+
+void RenderDk::InvalidarChunksEnRango(const uint32_t* base, size_t word_count) {
+  if (!base || !word_count) return;
+  const uintptr_t lo = uintptr_t(base);
+  const uintptr_t hi = uintptr_t(base + word_count);
+  {
+    std::lock_guard<std::mutex> lock(chunks_mutex_);
+    chunks_retirados_.emplace_back(lo, hi);
+  }
+  chunks_retirados_pendientes_.fetch_add(1u, std::memory_order_release);
+}
+
+void RenderDk::DrainRetiredChunks() {
+  std::vector<std::pair<uintptr_t, uintptr_t>> local;
+  {
+    std::lock_guard<std::mutex> lock(chunks_mutex_);
+    local.swap(chunks_retirados_);
+    chunks_retirados_pendientes_.store(0u, std::memory_order_release);
+  }
+  if (local.empty()) return;
+  auto drain_bucket = [&](uint32_t bucket, uintptr_t lo, uintptr_t hi) {
+    uint32_t idx = chunk_page_head_[bucket];
+    while (idx != UINT32_MAX) {
+      const uint32_t next = chunk_page_links_[idx].next;
+      ChunkSlot& s = chunks_compilados_[idx];
+      const uintptr_t addr = uintptr_t(s.slice);
+      if (addr >= lo && addr < hi) {
+        UnlinkChunkPage(idx, s.slice);
+        s.state = ChunkState::kTombstone;
+        s.retry_after_frame = 0;
+        s.fail_count = 0;
+        s.slice = nullptr;
+        s.word_count = 0;
+        s.data.reset();
+        --chunks_live_;
+        ++chunks_tombstones_;
+        ++chunk_stats_.invalidated;
+      }
+      idx = next;
+    }
+  };
+  for (const auto& [lo, hi] : local) {
+    if (hi <= lo) continue;
+    const uintptr_t first_page = lo >> 12;
+    const uintptr_t last_page = (hi - 1u) >> 12;
+    if (last_page - first_page >= kChunkPageBuckets) {
+      for (uint32_t b = 0; b < kChunkPageBuckets; ++b) {
+        drain_bucket(b, lo, hi);
+      }
+    } else {
+      for (uintptr_t p = first_page; p <= last_page; ++p) {
+        drain_bucket(uint32_t(p) & kChunkPageMask, lo, hi);
+      }
+    }
+  }
+}
+
+[[gnu::hot]] DestinosNativos::ChunkReplayOut RenderDk::IntentarReproducirChunk(
+    const uint32_t* slice, uint32_t word_count, int32_t tiling_override, const ChunkReplayContext& ctx) {
+  ChunkReplayOut out{};
+  if (chunks_retirados_pendientes_.load(std::memory_order_acquire) != 0) [[unlikely]] {
+    DrainRetiredChunks();
+  }
+  ChunkSlot* found = FindChunkSlot(slice, word_count, tiling_override);
+  if (!found) {
+    ++chunk_stats_.misses;
+    out.need_compile = true;
+    return out;
+  }
+  if (found->state == ChunkState::kUnsupported) {
+    if (found->retry_after_frame != 0u && uint32_t(fotograma_) >= found->retry_after_frame) {
+      found->retry_after_frame = 0u;
+      ++chunk_stats_.expired;
+      out.need_compile = true;
+    }
+    return out;
+  }
+  CompiledChunk& slot = *found->data;
+  // Global runtime gates that prevent replay
+  if (oclusion_.Abierta() || exigir_frescas_ || cielo_pendiente_ || perfilando_ || progreso_bloque_ ||
+      !nucleo_.TrabajoAbierto() || bloques_trabajo_ != trabajo_ || !hot_.por_diferencias || !hot_.por_sucias ||
+      !ctx.constantes_sucias || ctx.alto_destilado != slot.alto_destilado) {
+    ++chunk_stats_.ctx_mismatch;
+    return out;
+  }
+  // Pass & renderer validity
+  if (!g_.pase_valido || std::memcmp(g_.pase, slot.entry_pase_claves, sizeof(slot.entry_pase_claves)) != 0 ||
+      pase_escala_ != slot.entry_pase_escala || ms_actual_ != slot.entry_msaa) {
+    ++chunk_stats_.ctx_mismatch;
+    return out;
+  }
+  // W6-A2: zero-expiry freshness & generation checks with per-slot validation and in-place revalidation.
+  if (slot.es_provisional && (generacion_shaders_ != slot.generacion_shaders)) {
+    ++chunk_stats_.exp_sh;
+    ++chunk_stats_.expired;
+    out.need_compile = true;
+    return out;
+  }
+  // Per-texture slot generation check: unrelated texture creations/evictions no longer expire this chunk.
+  if (generacion_texturas_ != slot.generacion_texturas) {
+    bool ok = true;
+    for (uint32_t i = 0; i < slot.tex_inline_count; ++i) {
+      const TexSlotRef& ref = slot.tex_inline[i];
+      const TexSlot* ts = TexSlotDe(ref.slot_id);
+      if (!ts || ts->gen != ref.gen || !ts->tex || TexturaResuelta(ts->base) != nullptr) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && !slot.tex_unique.empty()) [[unlikely]] {
+      for (const TexSlotRef& ref : slot.tex_unique) {
+        const TexSlot* ts = TexSlotDe(ref.slot_id);
+        if (!ts || ts->gen != ref.gen || !ts->tex || TexturaResuelta(ts->base) != nullptr) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (!ok) {
+      ++chunk_stats_.exp_tx;
+      ++chunk_stats_.expired;
+      out.need_compile = true;
+      return out;
+    }
+    slot.generacion_texturas = generacion_texturas_;
+  }
+  // In-place static texture trust-window revalidation when min_tex_valido_hasta expires.
+  if (fotograma_ > slot.min_tex_valido_hasta) {
+    uint64_t new_min_tex = UINT64_MAX;
+    bool ok = true;
+    auto check_tex_trust = [&](const TexSlotRef& ref) {
+      const TexSlot* ts = TexSlotDe(ref.slot_id);
+      if (!ts || ts->gen != ref.gen || !ts->tex) {
+        return false;
+      }
+      if (!RevalidarTexturaEnSitio(*ts->tex)) {
+        return false;
+      }
+      const uint64_t vh = ts->tex->siguiente > fotograma_ ? ts->tex->siguiente - 1 : fotograma_;
+      new_min_tex = std::min(new_min_tex, vh);
+      return true;
+    };
+    for (uint32_t i = 0; i < slot.tex_inline_count; ++i) {
+      if (!check_tex_trust(slot.tex_inline[i])) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok && !slot.tex_unique.empty()) [[unlikely]] {
+      for (const TexSlotRef& ref : slot.tex_unique) {
+        if (!check_tex_trust(ref)) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (!ok) {
+      ++chunk_stats_.exp_mt;
+      ++chunk_stats_.expired;
+      out.need_compile = true;
+      return out;
+    }
+    slot.min_tex_valido_hasta = new_min_tex;
+    ++chunk_stats_.mt_revalidated;
+  }
+  // In-place resolved-texture handle refresh when shadow maps / cubemaps / shadow mask swap.
+  if (slot.tiene_resuelta && generacion_resueltas_ != slot.generacion_resueltas) {
+    if (slot.resolved_tex_refs.empty()) {
+      ++chunk_stats_.exp_rs;
+      ++chunk_stats_.expired;
+      out.need_compile = true;
+      return out;
+    }
+    for (const ChunkResolvedTexRef& rref : slot.resolved_tex_refs) {
+      uint32_t w = 0, h = 0;
+      bool puntual = false;
+      bool es_res = false;
+      uint64_t vh = fotograma_;
+      const uint32_t ranura = PrepararTextura(rref.fetch, rref.tipo, w, h, puntual, vh, es_res, false, nullptr);
+      if (!es_res) {
+        ++chunk_stats_.exp_rs;
+        ++chunk_stats_.expired;
+        out.need_compile = true;
+        return out;
+      }
+      const uint32_t sampler = (rref.reg_sampler_slot != rref.reg_slot)
+                                   ? SamplerDe(rref.sampler_fetch, false)
+                                   : SamplerDe(rref.fetch, puntual);
+      slot.tex_handles[rref.tex_offset] = dkMakeTextureHandle(ranura, sampler);
+      if (rref.draw_idx < slot.draws.size()) {
+        slot.draws[rref.draw_idx].tp_ps_version = 0;
+      }
+    }
+    slot.generacion_resueltas = generacion_resueltas_;
+    ++chunk_stats_.rs_refreshed;
+  }
+  // Single pass validates this chunk's own geometry slot generations + block liveness (+ in-place trust revalidation).
+  const uint32_t fotograma_u32 = uint32_t(fotograma_);
+  const bool check_geo_trust = fotograma_u32 > slot.min_geo_valido_hasta;
+  uint32_t new_min_geo = UINT32_MAX;
+  for (uint32_t i = 0; i < slot.geo_inline_count; ++i) {
+    const GeoSlotRef& ref = slot.geo_inline[i];
+    const auto* gs = geometria_.SlotDe(ref.slot_id);
+    if (!gs || gs->gen != ref.gen || !gs->entrada || !gs->entrada->tam ||
+        (check_geo_trust && fotograma_u32 > gs->entrada->confiar_hasta &&
+         !geometria_.RevalidarEntrada(gs->entrada, fotograma_u32))) {
+      ++chunk_stats_.exp_geo;
+      ++chunk_stats_.expired;
+      out.need_compile = true;
+      return out;
+    }
+    if (check_geo_trust) {
+      new_min_geo = std::min(new_min_geo, gs->entrada->confiar_hasta);
+    }
+  }
+  if (!slot.geo_unique.empty()) [[unlikely]] {
+    for (const GeoSlotRef& ref : slot.geo_unique) {
+      const auto* gs = geometria_.SlotDe(ref.slot_id);
+      if (!gs || gs->gen != ref.gen || !gs->entrada || !gs->entrada->tam ||
+          (check_geo_trust && fotograma_u32 > gs->entrada->confiar_hasta &&
+           !geometria_.RevalidarEntrada(gs->entrada, fotograma_u32))) {
+        ++chunk_stats_.exp_geo;
+        ++chunk_stats_.expired;
+        out.need_compile = true;
+        return out;
+      }
+      if (check_geo_trust) {
+        new_min_geo = std::min(new_min_geo, gs->entrada->confiar_hasta);
+      }
+    }
+  }
+  if (check_geo_trust) {
+    slot.min_geo_valido_hasta = new_min_geo;
+    ++chunk_stats_.geo_revalidated;
+  }
+  // Entry shaders
+  if ((!slot.loads_vs_before_first_draw && ctx.active_vs != slot.entry_vs) ||
+      (!slot.loads_ps_before_first_draw && ctx.active_ps != slot.entry_ps)) {
+    ++chunk_stats_.ctx_mismatch;
+    return out;
+  }
+  // Fast-path entry external register check (inline first 32 regs: zero heap indirection!)
+  const uint32_t* const regs = ctx.regs;
+  for (uint32_t i = 0; i < slot.ext_inline_count; ++i) {
+    if (regs[slot.ext_inline[i].reg] != slot.ext_inline[i].value) {
+      ++chunk_stats_.ctx_mismatch;
+      return out;
+    }
+  }
+  if (!slot.ext_overflow.empty()) [[unlikely]] {
+    for (const ChunkStateReg& er : slot.ext_overflow) {
+      if (regs[er.reg] != er.value) {
+        ++chunk_stats_.ctx_mismatch;
+        return out;
+      }
+    }
+  }
+  // Upload space & partial-submit / work-cut boundary guard
+  const uint32_t n_draws = uint32_t(slot.draws.size());
+  if (nucleo_.SubidaLibre() < slot.max_necesarios) {
+    ++chunk_stats_.ctx_mismatch;
+    return out;
+  }
+  static const int32_t cada_trabajo = REXCVAR_GET(fh1_dk_dibujos_por_trabajo);
+  static const int32_t cada_parcial = REXCVAR_GET(fh1_dk_envio_parcial);
+  if (cada_trabajo > 0 && dibujos_trabajo_ + n_draws > uint32_t(cada_trabajo)) {
+    ++chunk_stats_.ctx_mismatch;
+    return out;
+  }
+  if (cada_parcial > 0 && dibujos_desde_envio_ + n_draws >= uint32_t(cada_parcial) * 2u) {
+    ++chunk_stats_.ctx_mismatch;
+    return out;
+  }
+
+  // Drain incoming dirty masks (exact Dibujar parity).
+  if (ctx.fetch_sucias_mask) {
+    uint32_t mask = *ctx.fetch_sucias_mask;
+    if (mask) {
+      *ctx.fetch_sucias_mask = 0;
+      const uint64_t ep = ++fetch_epoca_;
+      do {
+        fetch_slot_gen_[uint32_t(__builtin_ctz(mask))] = ep;
+        mask &= mask - 1u;
+      } while (mask);
+    }
+  }
+  if (ctx.estado_sucio_mask) {
+    const uint32_t em = *ctx.estado_sucio_mask;
+    if (em) {
+      estado_sucio_pendiente_ |= em;
+      *ctx.estado_sucio_mask = 0;
+    }
+  }
+
+  // ---- Replay fast path!
+  const bool medir = ((cuenta_medida_ += n_draws) & 7u) < n_draws;
+  const uint64_t inicio_ns = medir ? deko::AhoraNs() : 0;
+  const uint64_t espera_inicio_ns = medir ? nucleo_.NsEsperandoValla() : 0;
+
+  uint64_t* const cp = constantes_pendientes_.data();
+  for (uint32_t i = 0; i < 8; ++i) {
+    cp[i] |= ctx.constantes_sucias[i];
+    ctx.constantes_sucias[i] = 0;
+  }
+  // Chunk-level hazard check once
+  if (!slot.tiene_resuelta && !transferencia_sin_barrera_ && !copia3d_pendiente_ && !invalidar_zcull_ &&
+      trabajo_3d_sin_barrera_ && rop_sin_barrera_ && barreras_por_imagen_ && !peligros_.Desbordado()) [[likely]] {
+  } else if (!slot.tiene_resuelta) {
+    AntesDe3D();
+  }
+  nucleo_.InvalidarCodigoSiHaceFalta();
+
+  // Stamp all unique AlmacenGeometria entries once per chunk via validated slot handles.
+  for (uint32_t i = 0; i < slot.geo_inline_count; ++i) {
+    auto* e = geometria_.SlotDe(slot.geo_inline[i].slot_id)->entrada;
+    e->trabajo = trabajo_;
+    e->fotograma = fotograma_u32;
+  }
+  if (!slot.geo_unique.empty()) [[unlikely]] {
+    for (const GeoSlotRef& ref : slot.geo_unique) {
+      auto* e = geometria_.SlotDe(ref.slot_id)->entrada;
+      e->trabajo = trabajo_;
+      e->fotograma = fotograma_u32;
+    }
+  }
+  // Stamp static textures' ultimo_uso so SoltarTexturasSiHaceFalta never evicts actively replayed textures.
+  for (uint32_t i = 0; i < slot.tex_inline_count; ++i) {
+    const TexSlot* ts = TexSlotDe(slot.tex_inline[i].slot_id);
+    if (ts && ts->tex && ts->tex->ultimo_uso < fotograma_) {
+      ts->tex->ultimo_uso = fotograma_;
+    }
+  }
+  if (!slot.tex_unique.empty()) [[unlikely]] {
+    for (const TexSlotRef& ref : slot.tex_unique) {
+      const TexSlot* ts = TexSlotDe(ref.slot_id);
+      if (ts && ts->tex && ts->tex->ultimo_uso < fotograma_) {
+        ts->tex->ultimo_uso = fotograma_;
+      }
+    }
+  }
+
+  constexpr uint32_t kBloqueCompartidas = (kUboBytesCompartidas + 255) & ~255u;
+  const uint64_t geo_epoca = geometria_.epoca();
+  const int32_t min_dibujos_tc = hot_.tiled_cache_min_dibujos;
+  const bool parcial = hot_.enlace_parcial != 0;
+  const DkCmdBuf cmd = nucleo_.comandos();
+  const ChunkFloatWrite* const fw_all = slot.float_writes.data();
+  const ChunkVtxBinding* const vtx_all = slot.vtx_bindings.data();
+  const DkResHandle* const tex_all = slot.tex_handles.data();
+  const DkVtxAttribState* const ma_all = slot.masked_attribs_pool.data();
+  if (REXCVAR_GET(fh1_dk_chunk_replay_cmds) && !captura_cmdbuf_) [[unlikely]] {
+    DkCmdBufMaker maker;
+    dkCmdBufMakerDefaults(&maker, nucleo_.dispositivo());
+    captura_cmdbuf_ = dkCmdBufCreate(&maker);
+  }
+  const bool usar_replay_cmds = REXCVAR_GET(fh1_dk_chunk_replay_cmds) && captura_cmdbuf_ != nullptr;
+
+  // Lazy command capture on first replay hit (strictly using dedicated scratch captura_cmdbuf_,
+  // NEVER nucleo_.comandos(), because dkCmdBufBeginCaptureCmds calls CmdBuf::clear()).
+  if (usar_replay_cmds && !slot.cmd_capture_done) [[unlikely]] {
+    uint32_t scratch[512];
+    slot.captured_cmd_words.clear();
+    const CompiledDraw* prev_cap = nullptr;
+    for (CompiledDraw& cd : slot.draws) {
+      if (cd.flags & kCDSkipped) continue;
+      const uint16_t cdf = cd.flags;
+      const ChunkVtxBinding* const cv = vtx_all + cd.vtx_begin;
+      if (!prev_cap) {
+        // Draw 0: capture vtx + idx + draw only (state/textures depend on caller entry state).
+        dkCmdBufBeginCaptureCmds(captura_cmdbuf_, scratch, 512);
+        for (uint32_t b = 0; b < cd.vtx_count; ++b) {
+          dkCmdBufBindVtxBuffers(captura_cmdbuf_, b, &cv[b].buf, 1);
+        }
+        if (cdf & kCDConIndices) {
+          dkCmdBufBindIdxBuffer(captura_cmdbuf_, DkIdxFormat(cd.idx_fmt), cd.idx_gpu);
+        }
+        if (cdf & kCDConIndices) {
+          dkCmdBufDrawIndexed(captura_cmdbuf_, cd.primitiva, cd.n_indices, 1, 0, -int32_t(cd.vmin), 0);
+        } else {
+          dkCmdBufDraw(captura_cmdbuf_, cd.primitiva, cd.cuenta, 1, 0, 0);
+        }
+        const uint32_t n = dkCmdBufEndCaptureCmds(captura_cmdbuf_);
+        if (n > 0 && n < 512) {
+          cd.cap_begin = uint32_t(slot.captured_cmd_words.size());
+          cd.cap_words = uint16_t(n);
+          cd.cap_mode = 1;
+          slot.captured_cmd_words.insert(slot.captured_cmd_words.end(), scratch, scratch + n);
+        }
+      } else {
+        // Draw i > 0: capture full delta from prev_cap (excluding BindTextures if either has resolved textures).
+        const CompiledDraw& pc = *prev_cap;
+        const bool skip_tex = (cdf & kCDTieneResuelta) || (pc.flags & kCDTieneResuelta);
+        dkCmdBufBeginCaptureCmds(captura_cmdbuf_, scratch, 512);
+        if (cd.vs != pc.vs || cd.fs != pc.fs) {
+          if (parcial && pc.vs && pc.fs) {
+            if (cd.vs != pc.vs && cd.fs != pc.fs) {
+              const DkShader* sh[2] = {cd.vs, cd.fs};
+              dkCmdBufBindShaders(captura_cmdbuf_, DkStageFlag_Vertex | DkStageFlag_Fragment, sh, 2);
+            } else if (cd.vs != pc.vs) {
+              dkCmdBufBindShaders(captura_cmdbuf_, DkStageFlag_Vertex, &cd.vs, 1);
+            } else {
+              dkCmdBufBindShaders(captura_cmdbuf_, DkStageFlag_Fragment, &cd.fs, 1);
+            }
+          } else {
+            const DkShader* sh[2] = {cd.vs, cd.fs};
+            dkCmdBufBindShaders(captura_cmdbuf_, DkStageFlag_GraphicsMask, sh, 2);
+          }
+        }
+        if (cd.raw_raster != pc.raw_raster && !Iguales(cd.raster, pc.raster)) {
+          dkCmdBufBindRasterizerState(captura_cmdbuf_, &cd.raster);
+        }
+        if (cd.raw_color_mask != pc.raw_color_mask ||
+            cd.raw_mezclas[0] != pc.raw_mezclas[0] || cd.raw_mezclas[1] != pc.raw_mezclas[1] ||
+            cd.raw_mezclas[2] != pc.raw_mezclas[2] || cd.raw_mezclas[3] != pc.raw_mezclas[3]) {
+          if (!Iguales(cd.color, pc.color)) dkCmdBufBindColorState(captura_cmdbuf_, &cd.color);
+          if (!Iguales(cd.mascaras, pc.mascaras)) dkCmdBufBindColorWriteState(captura_cmdbuf_, &cd.mascaras);
+          for (uint32_t i = 0; i < cd.n_colores; ++i) {
+            if (((cd.color.blendEnableMask >> i) & 0x1u) &&
+                (!((pc.color.blendEnableMask >> i) & 0x1u) || !Iguales(cd.mezclas[i], pc.mezclas[i]))) {
+              dkCmdBufBindBlendState(captura_cmdbuf_, i, &cd.mezclas[i]);
+            }
+          }
+        }
+        const bool pc_stencil_on = (pc.flags & kCDConZ) && pc.profundidad.stencilTestEnable;
+        if (cd.raw_ds_flags != pc.raw_ds_flags || cd.raw_ds_ctrl != pc.raw_ds_ctrl) {
+          if ((cdf & kCDConZ) && cd.profundidad.stencilTestEnable &&
+              (!pc_stencil_on || cd.stencil[0] != pc.stencil[0] || cd.stencil[1] != pc.stencil[1])) {
+            if (cd.stencil[0] == cd.stencil[1]) {
+              dkCmdBufSetStencil(captura_cmdbuf_, DkFace_FrontAndBack, uint8_t(cd.stencil[0] >> 16),
+                                 uint8_t(cd.stencil[0]), uint8_t(cd.stencil[0] >> 8));
+            } else {
+              dkCmdBufSetStencil(captura_cmdbuf_, DkFace_Front, uint8_t(cd.stencil[0] >> 16),
+                                 uint8_t(cd.stencil[0]), uint8_t(cd.stencil[0] >> 8));
+              dkCmdBufSetStencil(captura_cmdbuf_, DkFace_Back, uint8_t(cd.stencil[1] >> 16),
+                                 uint8_t(cd.stencil[1]), uint8_t(cd.stencil[1] >> 8));
+            }
+          }
+          if (!Iguales(cd.profundidad, pc.profundidad)) {
+            dkCmdBufBindDepthStencilState(captura_cmdbuf_, &cd.profundidad);
+          }
+        } else if ((cdf & kCDConZ) && cd.profundidad.stencilTestEnable &&
+                   (!pc_stencil_on || cd.stencil[0] != pc.stencil[0] || cd.stencil[1] != pc.stencil[1])) {
+          if (cd.stencil[0] == cd.stencil[1]) {
+            dkCmdBufSetStencil(captura_cmdbuf_, DkFace_FrontAndBack, uint8_t(cd.stencil[0] >> 16),
+                               uint8_t(cd.stencil[0]), uint8_t(cd.stencil[0] >> 8));
+          } else {
+            dkCmdBufSetStencil(captura_cmdbuf_, DkFace_Front, uint8_t(cd.stencil[0] >> 16),
+                               uint8_t(cd.stencil[0]), uint8_t(cd.stencil[0] >> 8));
+            dkCmdBufSetStencil(captura_cmdbuf_, DkFace_Back, uint8_t(cd.stencil[1] >> 16),
+                               uint8_t(cd.stencil[1]), uint8_t(cd.stencil[1] >> 8));
+          }
+        }
+        if ((cd.raw_mezcla_constante[0] != pc.raw_mezcla_constante[0] ||
+             cd.raw_mezcla_constante[1] != pc.raw_mezcla_constante[1] ||
+             cd.raw_mezcla_constante[2] != pc.raw_mezcla_constante[2] ||
+             cd.raw_mezcla_constante[3] != pc.raw_mezcla_constante[3]) &&
+            !RegistroIgual16(reinterpret_cast<const uint32_t*>(cd.mezcla_constante),
+                             reinterpret_cast<const uint32_t*>(pc.mezcla_constante))) {
+          dkCmdBufSetBlendConst(captura_cmdbuf_, cd.mezcla_constante[0], cd.mezcla_constante[1],
+                                cd.mezcla_constante[2], cd.mezcla_constante[3]);
+        }
+        if (cdf & kCDConSesgo) {
+          uint64_t sb = 0, pb = 0;
+          std::memcpy(&sb, cd.sesgo, 8);
+          std::memcpy(&pb, pc.sesgo, 8);
+          if (!(pc.flags & kCDConSesgo) || sb != pb) {
+            dkCmdBufSetDepthBias(captura_cmdbuf_, cd.sesgo[0], 0.0f, cd.sesgo[1]);
+          }
+        }
+        if (((cdf & kCDReinicio) != 0) != ((pc.flags & kCDReinicio) != 0)) {
+          dkCmdBufSetPrimitiveRestart(captura_cmdbuf_, (cdf & kCDReinicio) != 0, 0xFFFFFFFFu);
+        }
+        if (slot.writes_encuadre && std::memcmp(cd.raw_viewport, pc.raw_viewport, sizeof(cd.raw_viewport)) != 0) {
+          if (std::memcmp(cd.viewport, pc.viewport, sizeof(cd.viewport)) != 0) {
+            const DkViewport v = {cd.viewport[0], cd.viewport[1], cd.viewport[2],
+                                  cd.viewport[3], cd.viewport[4], cd.viewport[5]};
+            dkCmdBufSetViewports(captura_cmdbuf_, 0, &v, 1);
+          }
+          if (((cdf & kCDVolteado) != 0) != ((pc.flags & kCDVolteado) != 0)) {
+            const DkViewportSwizzle sw = {DkSwizzle_PositiveX,
+                                          (cdf & kCDVolteado) ? DkSwizzle_NegativeY : DkSwizzle_PositiveY,
+                                          DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
+            dkCmdBufSetViewportSwizzles(captura_cmdbuf_, 0, &sw, 1);
+          }
+        }
+        if (!RegistroIgual16(reinterpret_cast<const uint32_t*>(&cd.tijera),
+                             reinterpret_cast<const uint32_t*>(&pc.tijera))) {
+          dkCmdBufSetScissors(captura_cmdbuf_, 0, &cd.tijera, 1);
+        }
+        if (cd.entrada != pc.entrada || cd.eff_inputs != pc.eff_inputs) {
+          if (cd.eff_inputs != pc.eff_inputs || cd.entrada->id_atributos != pc.entrada->id_atributos) {
+            const DkVtxAttribState* ap = cd.drop_mask ? (ma_all + cd.masked_attrib_begin) : cd.entrada->atributos.data();
+            dkCmdBufBindVtxAttribState(captura_cmdbuf_, ap, cd.entrada->n_atributos);
+          }
+          if (cd.entrada->id_bufers != pc.entrada->id_bufers) {
+            dkCmdBufBindVtxBufferState(captura_cmdbuf_, cd.entrada->estado_bufers.data(),
+                                       uint32_t(cd.entrada->enlaces.size()));
+          }
+        }
+        if (!skip_tex && cd.tex_count) {
+          if (!(cd.tp_ps_version && cd.tp_ps_version == pc.tp_ps_version)) {
+            const DkResHandle* const ct = tex_all + cd.tex_begin;
+            const DkResHandle* const pt = tex_all + pc.tex_begin;
+            uint32_t primera = 0;
+            const uint32_t conocidas = std::min<uint32_t>(cd.tex_count, pc.tex_count);
+            while (primera < conocidas && ct[primera] == pt[primera]) ++primera;
+            if (primera < cd.tex_count) {
+              uint32_t fin = cd.tex_count;
+              if (parcial) {
+                while (fin > primera && fin <= conocidas && ct[fin - 1] == pt[fin - 1]) --fin;
+              } else {
+                primera = 0;
+              }
+              dkCmdBufBindTextures(captura_cmdbuf_, DkStage_Fragment, primera, ct + primera, fin - primera);
+            }
+          }
+        }
+        const ChunkVtxBinding* const pv = vtx_all + pc.vtx_begin;
+        for (uint32_t b = 0; b < cd.vtx_count; ++b) {
+          if (b < pc.vtx_count && pv[b].buf.addr == cv[b].buf.addr && pv[b].buf.size == cv[b].buf.size) {
+            continue;
+          }
+          dkCmdBufBindVtxBuffers(captura_cmdbuf_, b, &cv[b].buf, 1);
+        }
+        if ((cdf & kCDConIndices) && (!(pc.flags & kCDConIndices) || pc.idx_gpu != cd.idx_gpu || pc.idx_fmt != cd.idx_fmt)) {
+          dkCmdBufBindIdxBuffer(captura_cmdbuf_, DkIdxFormat(cd.idx_fmt), cd.idx_gpu);
+        }
+        if (cdf & kCDConIndices) {
+          dkCmdBufDrawIndexed(captura_cmdbuf_, cd.primitiva, cd.n_indices, 1, 0, -int32_t(cd.vmin), 0);
+        } else {
+          dkCmdBufDraw(captura_cmdbuf_, cd.primitiva, cd.cuenta, 1, 0, 0);
+        }
+        const uint32_t n = dkCmdBufEndCaptureCmds(captura_cmdbuf_);
+        if (n > 0 && n < 512) {
+          cd.cap_begin = uint32_t(slot.captured_cmd_words.size());
+          cd.cap_words = uint16_t(n);
+          cd.cap_mode = skip_tex ? 0 : 2;
+          if (!skip_tex) {
+            slot.captured_cmd_words.insert(slot.captured_cmd_words.end(), scratch, scratch + n);
+          }
+        }
+      }
+      prev_cap = &cd;
+    }
+    slot.cmd_capture_done = true;
+  }
+
+  const uint32_t* const cap_words = slot.captured_cmd_words.data();
+  uint32_t n_emitted = 0;
+  uint32_t d_idx = 0;
+
+  for (const CompiledDraw& d : slot.draws) {
+    const bool is_first_draw = (d_idx++ == 0);
+    for (uint32_t fi = d.fw_begin; fi < d.fw_end; ++fi) {
+      ApplyChunkFloatWrite(ctx.regs, cp, slice, fw_all[fi]);
+    }
+    const uint16_t df = d.flags;
+    if (df & kCDSkipped) {
+      continue;
+    }
+    if (slot.tiene_resuelta) {
+      AntesDe3D(nullptr, 0, d.tex_count ? (tex_all + d.tex_begin) : nullptr, d.tex_count, nullptr, 0);
+    }
+    if (pase_admite_tiled_cache_ && !tiled_cache_activo_ &&
+        (min_dibujos_tc <= 1 || dibujos_en_pase_ + 1 >= uint32_t(min_dibujos_tc))) {
+      ActivarTiledCache();
+    }
+    const uint8_t d_cap_mode = (usar_replay_cmds && d.cap_words) ? d.cap_mode : 0;
+    const DkResHandle* const d_tex = tex_all + d.tex_begin;
+    const ChunkVtxBinding* const d_vtx = vtx_all + d.vtx_begin;
+    if (d_cap_mode != 2) {
+    // 1. Shaders
+    if (d.vs != g_.vs || d.fs != g_.ps || g_.gs != nullptr) {
+      enlaces_vs_ += d.vs != g_.vs;
+      enlaces_ps_ += d.fs != g_.ps;
+      if (parcial && g_.valido && g_.vs && g_.ps && g_.gs == nullptr) {
+        if (d.vs != g_.vs && d.fs != g_.ps) {
+          const DkShader* sh[2] = {d.vs, d.fs};
+          dkCmdBufBindShaders(cmd, DkStageFlag_Vertex | DkStageFlag_Fragment, sh, 2);
+        } else if (d.vs != g_.vs) {
+          dkCmdBufBindShaders(cmd, DkStageFlag_Vertex, &d.vs, 1);
+        } else {
+          dkCmdBufBindShaders(cmd, DkStageFlag_Fragment, &d.fs, 1);
+        }
+      } else {
+        const DkShader* sh[2] = {d.vs, d.fs};
+        dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, sh, 2);
+      }
+      g_.vs_inputs_actual = d.vs_inputs_dibujo;
+      g_.vs = d.vs;
+      g_.ps = d.fs;
+      g_.gs = nullptr;
+    }
+    // 2. Fixed state
+    if (!g_.valido || d.raw_raster != g_.raw_raster) {
+      if (!g_.valido || !Iguales(d.raster, g_.raster)) {
+        dkCmdBufBindRasterizerState(cmd, &d.raster);
+        g_.raster = d.raster;
+      }
+      g_.raw_raster = d.raw_raster;
+    }
+    if (!g_.valido || d.raw_color_mask != g_.raw_color_mask ||
+        d.raw_mezclas[0] != g_.raw_mezclas[0] || d.raw_mezclas[1] != g_.raw_mezclas[1] ||
+        d.raw_mezclas[2] != g_.raw_mezclas[2] || d.raw_mezclas[3] != g_.raw_mezclas[3]) {
+      if (!g_.valido || !Iguales(d.color, g_.color)) {
+        dkCmdBufBindColorState(cmd, &d.color);
+        g_.color = d.color;
+      }
+      if (!g_.valido || !Iguales(d.mascaras, g_.mascaras)) {
+        dkCmdBufBindColorWriteState(cmd, &d.mascaras);
+        g_.mascaras = d.mascaras;
+      }
+      for (uint32_t i = 0; i < d.n_colores; ++i) {
+        if ((d.color.blendEnableMask >> i) & 0x1u) {
+          if (!g_.valido || !Iguales(d.mezclas[i], g_.mezclas[i])) {
+            dkCmdBufBindBlendState(cmd, i, &d.mezclas[i]);
+            g_.mezclas[i] = d.mezclas[i];
+          }
+        }
+      }
+      g_.raw_color_mask = d.raw_color_mask;
+      std::memcpy(g_.raw_mezclas, d.raw_mezclas, sizeof(g_.raw_mezclas));
+    }
+    if (!g_.valido || d.raw_ds_flags != g_.raw_ds_flags || d.raw_ds_ctrl != g_.raw_ds_ctrl) {
+      if ((df & kCDConZ) && d.profundidad.stencilTestEnable &&
+          (!g_.valido || d.stencil[0] != g_.stencil[0] || d.stencil[1] != g_.stencil[1])) {
+        if (d.stencil[0] == d.stencil[1]) {
+          dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, uint8_t(d.stencil[0] >> 16), uint8_t(d.stencil[0]),
+                             uint8_t(d.stencil[0] >> 8));
+        } else {
+          dkCmdBufSetStencil(cmd, DkFace_Front, uint8_t(d.stencil[0] >> 16), uint8_t(d.stencil[0]),
+                             uint8_t(d.stencil[0] >> 8));
+          dkCmdBufSetStencil(cmd, DkFace_Back, uint8_t(d.stencil[1] >> 16), uint8_t(d.stencil[1]),
+                             uint8_t(d.stencil[1] >> 8));
+        }
+        g_.stencil[0] = d.stencil[0];
+        g_.stencil[1] = d.stencil[1];
+      }
+      if (!g_.valido || !Iguales(d.profundidad, g_.profundidad)) {
+        dkCmdBufBindDepthStencilState(cmd, &d.profundidad);
+        g_.profundidad = d.profundidad;
+      }
+      g_.raw_ds_flags = d.raw_ds_flags;
+      g_.raw_ds_ctrl = d.raw_ds_ctrl;
+    } else if ((df & kCDConZ) && g_.profundidad.stencilTestEnable &&
+               (d.stencil[0] != g_.stencil[0] || d.stencil[1] != g_.stencil[1])) {
+      if (d.stencil[0] == d.stencil[1]) {
+        dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, uint8_t(d.stencil[0] >> 16), uint8_t(d.stencil[0]),
+                           uint8_t(d.stencil[0] >> 8));
+      } else {
+        dkCmdBufSetStencil(cmd, DkFace_Front, uint8_t(d.stencil[0] >> 16), uint8_t(d.stencil[0]),
+                           uint8_t(d.stencil[0] >> 8));
+        dkCmdBufSetStencil(cmd, DkFace_Back, uint8_t(d.stencil[1] >> 16), uint8_t(d.stencil[1]),
+                           uint8_t(d.stencil[1] >> 8));
+      }
+      g_.stencil[0] = d.stencil[0];
+      g_.stencil[1] = d.stencil[1];
+    }
+    if (!g_.valido || d.raw_mezcla_constante[0] != g_.raw_mezcla_constante[0] ||
+        d.raw_mezcla_constante[1] != g_.raw_mezcla_constante[1] ||
+        d.raw_mezcla_constante[2] != g_.raw_mezcla_constante[2] ||
+        d.raw_mezcla_constante[3] != g_.raw_mezcla_constante[3]) {
+      if (!g_.valido || !RegistroIgual16(reinterpret_cast<const uint32_t*>(d.mezcla_constante),
+                                         reinterpret_cast<const uint32_t*>(g_.mezcla_constante))) {
+        dkCmdBufSetBlendConst(cmd, d.mezcla_constante[0], d.mezcla_constante[1],
+                              d.mezcla_constante[2], d.mezcla_constante[3]);
+        std::memcpy(g_.mezcla_constante, d.mezcla_constante, sizeof(g_.mezcla_constante));
+      }
+      std::memcpy(g_.raw_mezcla_constante, d.raw_mezcla_constante, sizeof(g_.raw_mezcla_constante));
+    }
+    if (df & kCDConSesgo) {
+      uint64_t sb = 0, gb = 0;
+      std::memcpy(&sb, d.sesgo, 8);
+      std::memcpy(&gb, g_.sesgo, 8);
+      if (!g_.valido || !g_.sesgo_valido || sb != gb || g_.sesgo_clamp != 0.0f) {
+        dkCmdBufSetDepthBias(cmd, d.sesgo[0], 0.0f, d.sesgo[1]);
+        g_.sesgo[0] = d.sesgo[0];
+        g_.sesgo[1] = d.sesgo[1];
+        g_.sesgo_clamp = 0.0f;
+        g_.sesgo_valido = true;
+      }
+    }
+    const bool d_reinicio = (df & kCDReinicio) != 0;
+    if (!g_.valido || d_reinicio != g_.reinicio) {
+      dkCmdBufSetPrimitiveRestart(cmd, d_reinicio, 0xFFFFFFFFu);
+      g_.reinicio = d_reinicio;
+    }
+    if (!g_.valido || ((is_first_draw || slot.writes_encuadre) &&
+                       std::memcmp(d.raw_viewport, g_.raw_viewport, sizeof(d.raw_viewport)) != 0)) {
+      if (!g_.valido || std::memcmp(d.viewport, g_.viewport, sizeof(d.viewport)) != 0) {
+        const DkViewport v = {d.viewport[0], d.viewport[1], d.viewport[2],
+                              d.viewport[3], d.viewport[4], d.viewport[5]};
+        dkCmdBufSetViewports(cmd, 0, &v, 1);
+        std::memcpy(g_.viewport, d.viewport, sizeof(g_.viewport));
+      }
+      const bool d_volteado = (df & kCDVolteado) != 0;
+      if (!g_.valido || d_volteado != g_.volteado) {
+        const DkViewportSwizzle sw = {DkSwizzle_PositiveX, d_volteado ? DkSwizzle_NegativeY : DkSwizzle_PositiveY,
+                                      DkSwizzle_PositiveZ, DkSwizzle_PositiveW};
+        dkCmdBufSetViewportSwizzles(cmd, 0, &sw, 1);
+        g_.volteado = d_volteado;
+      }
+      std::memcpy(g_.raw_viewport, d.raw_viewport, sizeof(g_.raw_viewport));
+    }
+    g_.viewport_pase_serie = g_.pase_serie;
+    g_.viewport_primer_mosaico = (ctx.alto_destilado != 0 && tiling_override == 0);
+    g_.viewport_alto_destilado = ctx.alto_destilado;
+    g_.RefrescarEstadoFijo();
+    if (!g_.valido || !RegistroIgual16(reinterpret_cast<const uint32_t*>(&d.tijera),
+                                       reinterpret_cast<const uint32_t*>(&g_.tijera))) {
+      dkCmdBufSetScissors(cmd, 0, &d.tijera, 1);
+      g_.tijera = d.tijera;
+    }
+    // 3. Vertex input state
+    if (!g_.valido || d.entrada != g_.entrada || d.eff_inputs != g_.vs_inputs_atributos) {
+      const bool mismo_attrib =
+          g_.valido && g_.entrada && d.eff_inputs == g_.vs_inputs_atributos &&
+          d.entrada->id_atributos == g_.entrada->id_atributos;
+      if (!mismo_attrib) {
+        const DkVtxAttribState* ap = d.drop_mask ? (ma_all + d.masked_attrib_begin) : d.entrada->atributos.data();
+        dkCmdBufBindVtxAttribState(cmd, ap, d.entrada->n_atributos);
+      }
+      const bool mismo_bufer =
+          g_.valido && g_.entrada && d.entrada->id_bufers == g_.entrada->id_bufers;
+      if (!mismo_bufer) {
+        dkCmdBufBindVtxBufferState(cmd, d.entrada->estado_bufers.data(), uint32_t(d.entrada->enlaces.size()));
+      }
+      g_.entrada = d.entrada;
+      g_.vs_inputs_atributos = d.eff_inputs;
+    }
+    // 4. Textures
+    if (d.tex_count) {
+      if (g_.valido && d.tp_ps_version && g_.texturas_ps_version == d.tp_ps_version) [[likely]] {
+      } else {
+        uint32_t primera = 0;
+        if (g_.valido) {
+          const uint32_t conocidas = std::min<uint32_t>(d.tex_count, g_.n_texturas);
+          while (primera < conocidas && d_tex[primera] == g_.texturas[primera]) ++primera;
+        }
+        if (primera < d.tex_count) {
+          uint32_t fin = d.tex_count;
+          if (parcial && g_.valido) {
+            const uint32_t conocidas = std::min<uint32_t>(d.tex_count, g_.n_texturas);
+            while (fin > primera && fin <= conocidas && d_tex[fin - 1] == g_.texturas[fin - 1]) --fin;
+          } else {
+            primera = 0;
+          }
+          dkCmdBufBindTextures(cmd, DkStage_Fragment, primera, d_tex + primera, fin - primera);
+          for (uint32_t k = primera; k < fin; ++k) g_.texturas[k] = d_tex[k];
+          g_.n_texturas = g_.valido ? std::max<uint32_t>(g_.n_texturas, d.tex_count) : d.tex_count;
+        }
+        g_.texturas_ps_version = d.tp_ps_version;
+      }
+      ++texturas_reusadas_;
+    } else if (!g_.valido) {
+      g_.n_texturas = 0;
+      g_.texturas_ps_version = 0;
+    }
+    g_.valido = true;
+    if (d_cap_mode == 1) {
+      for (uint32_t b = 0; b < d.vtx_count; ++b) {
+        g_.vtx[b] = d_vtx[b].buf;
+        g_.vtx_datos[b] = d_vtx[b].datos;
+        g_.vtx_bytes[b] = d_vtx[b].bytes;
+        g_.vtx_orden[b] = d_vtx[b].orden;
+        g_.vtx_epoca[b] = geo_epoca;
+        g_.vtx_mascara |= uint16_t(1u << b);
+      }
+      if (df & kCDConIndices) {
+        g_.idx_dir = d.idx_gpu;
+        g_.idx_fmt = d.idx_fmt;
+      }
+    } else {
+      // 5. Vertex buffers (strictly numBuffers = 1 per deko3d 0.5.0 rule!)
+      for (uint32_t b = 0; b < d.vtx_count; ++b) {
+        if (((g_.vtx_mascara >> b) & 0x1u) && g_.vtx[b].addr == d_vtx[b].buf.addr &&
+            g_.vtx[b].size == d_vtx[b].buf.size) {
+          g_.vtx_datos[b] = d_vtx[b].datos;
+          g_.vtx_bytes[b] = d_vtx[b].bytes;
+          g_.vtx_orden[b] = d_vtx[b].orden;
+          g_.vtx_epoca[b] = geo_epoca;
+          continue;
+        }
+        dkCmdBufBindVtxBuffers(cmd, b, &d_vtx[b].buf, 1);
+        g_.vtx[b] = d_vtx[b].buf;
+        g_.vtx_datos[b] = d_vtx[b].datos;
+        g_.vtx_bytes[b] = d_vtx[b].bytes;
+        g_.vtx_orden[b] = d_vtx[b].orden;
+        g_.vtx_epoca[b] = geo_epoca;
+        g_.vtx_mascara |= uint16_t(1u << b);
+      }
+      // 6. Index buffer
+      if (df & kCDConIndices) {
+        if (g_.idx_dir != d.idx_gpu || g_.idx_fmt != d.idx_fmt) {
+          dkCmdBufBindIdxBuffer(cmd, DkIdxFormat(d.idx_fmt), d.idx_gpu);
+          g_.idx_dir = d.idx_gpu;
+          g_.idx_fmt = d.idx_fmt;
+        }
+      }
+    }
+    } else {
+      // d_cap_mode == 2: sync g_ metadata to match the captured delta emitted at step 10.
+      g_.vs = d.vs;
+      g_.ps = d.fs;
+      g_.gs = nullptr;
+      g_.vs_inputs_actual = d.vs_inputs_dibujo;
+      g_.raster = d.raster;
+      g_.raw_raster = d.raw_raster;
+      g_.color = d.color;
+      g_.mascaras = d.mascaras;
+      for (uint32_t i = 0; i < d.n_colores; ++i) {
+        if ((d.color.blendEnableMask >> i) & 0x1u) {
+          g_.mezclas[i] = d.mezclas[i];
+        }
+      }
+      g_.raw_color_mask = d.raw_color_mask;
+      std::memcpy(g_.raw_mezclas, d.raw_mezclas, sizeof(g_.raw_mezclas));
+      g_.profundidad = d.profundidad;
+      g_.raw_ds_flags = d.raw_ds_flags;
+      g_.raw_ds_ctrl = d.raw_ds_ctrl;
+      if ((df & kCDConZ) && d.profundidad.stencilTestEnable) {
+        g_.stencil[0] = d.stencil[0];
+        g_.stencil[1] = d.stencil[1];
+      }
+      std::memcpy(g_.mezcla_constante, d.mezcla_constante, sizeof(g_.mezcla_constante));
+      std::memcpy(g_.raw_mezcla_constante, d.raw_mezcla_constante, sizeof(g_.raw_mezcla_constante));
+      if (df & kCDConSesgo) {
+        g_.sesgo[0] = d.sesgo[0];
+        g_.sesgo[1] = d.sesgo[1];
+        g_.sesgo_clamp = 0.0f;
+        g_.sesgo_valido = true;
+      }
+      g_.reinicio = (df & kCDReinicio) != 0;
+      if (slot.writes_encuadre) {
+        std::memcpy(g_.viewport, d.viewport, sizeof(g_.viewport));
+        std::memcpy(g_.raw_viewport, d.raw_viewport, sizeof(g_.raw_viewport));
+        g_.volteado = (df & kCDVolteado) != 0;
+      }
+      g_.viewport_pase_serie = g_.pase_serie;
+      g_.viewport_primer_mosaico = (ctx.alto_destilado != 0 && tiling_override == 0);
+      g_.viewport_alto_destilado = ctx.alto_destilado;
+      g_.RefrescarEstadoFijo();
+      g_.tijera = d.tijera;
+      g_.entrada = d.entrada;
+      g_.vs_inputs_atributos = d.eff_inputs;
+      if (d.tex_count) {
+        for (uint32_t k = 0; k < d.tex_count; ++k) g_.texturas[k] = d_tex[k];
+        g_.n_texturas = std::max<uint32_t>(g_.n_texturas, d.tex_count);
+        g_.texturas_ps_version = d.tp_ps_version;
+        ++texturas_reusadas_;
+      }
+      for (uint32_t b = 0; b < d.vtx_count; ++b) {
+        g_.vtx[b] = d_vtx[b].buf;
+        g_.vtx_datos[b] = d_vtx[b].datos;
+        g_.vtx_bytes[b] = d_vtx[b].bytes;
+        g_.vtx_orden[b] = d_vtx[b].orden;
+        g_.vtx_epoca[b] = geo_epoca;
+        g_.vtx_mascara |= uint16_t(1u << b);
+      }
+      if (df & kCDConIndices) {
+        g_.idx_dir = d.idx_gpu;
+        g_.idx_fmt = d.idx_fmt;
+      }
+      g_.valido = true;
+    }
+    // 7. Constants (exact Dibujar literal overlay + EmpujarSucias parity)
+    auto aplicar_literales_ubo = [&](DkGpuAddr bloque, uint32_t tam_bloque, uint32_t base_reg,
+                                     const EntradaShader* nuevo, const EntradaShader*& lit_actual,
+                                     std::array<uint64_t, 4>& lit_mask, uint64_t* pend, uint32_t* sombra) {
+      if (lit_actual) {
+        for (uint32_t w = 0; w < 4; ++w) {
+          pend[w] |= lit_mask[w];
+          lit_mask[w] = 0;
+        }
+      }
+      lit_actual = nuevo;
+      if (nuevo) {
+        for (const EntradaShader::Literal& l : nuevo->literales) {
+          if (l.registro >= base_reg && l.registro < base_reg + 1024u) {
+            const uint32_t local = (l.registro - base_reg) >> 2;
+            lit_mask[local >> 6] |= uint64_t(1) << (local & 63u);
+            if (ActualizarRegistro16(l.valores, sombra + local * 4)) {
+              dkCmdBufPushConstants(cmd, bloque, tam_bloque, local * 16, 16, l.valores);
+              ++registros_empujados_;
+              ++empujes_;
+            }
+          }
+        }
+      }
+    };
+    if (d.vs_lit != lit_vs_actual_) [[unlikely]] {
+      aplicar_literales_ubo(bloque_vs_, kUboBytesVs, kRegConstantesVs, d.vs_lit, lit_vs_actual_, lit_vs_mask_, cp,
+                            sombra_vs_.data());
+    }
+    if ((cp[0] | cp[1] | cp[2] | cp[3]) != 0) {
+      registros_empujados_ +=
+          EmpujarSucias(cmd, bloque_vs_, kUboBytesVs, ctx.regs + kRegConstantesVs, sombra_vs_.data(), cp,
+                        d.vs_const_bytes / 16, d.lee_vs_const, (df & kCDVsConstDin) != 0,
+                        lit_vs_actual_ ? lit_vs_mask_.data() : nullptr, empujes_);
+    }
+    if (df & kCDHasPs) {
+      if (d.ps_lit != lit_ps_actual_) [[unlikely]] {
+        aplicar_literales_ubo(bloque_ps_, kUboBytesPs, kRegConstantesPs, d.ps_lit, lit_ps_actual_, lit_ps_mask_,
+                              cp + 4, sombra_ps_.data());
+      }
+      if ((cp[4] | cp[5] | cp[6] | cp[7]) != 0) {
+        registros_empujados_ +=
+            EmpujarSucias(cmd, bloque_ps_, kUboBytesPs, ctx.regs + kRegConstantesPs, sombra_ps_.data(), cp + 4,
+                          d.ps_const_bytes / 16, d.lee_ps_const, (df & kCDPsConstDin) != 0,
+                          lit_ps_actual_ ? lit_ps_mask_.data() : nullptr, empujes_);
+      }
+    }
+    // 8. SharedConstants delta
+    if (d.entrada != compartidas_entrada_previa_) {
+      std::memcpy(&compartidas_[fh1::deko::kPalabraTablaEntradas], d.entrada->tabla_entradas.data(),
+                  sizeof(d.entrada->tabla_entradas));
+      compartidas_entrada_previa_ = d.entrada;
+    }
+    if (ventana_n_escritas_) {
+      for (uint32_t i = 0; i < ventana_n_escritas_; ++i) {
+        compartidas_[kPalabraRanurasFetch + ventana_ranuras_escritas_[i]] = 0;
+      }
+      ventana_n_escritas_ = 0;
+    }
+    if (compartidas_atados_previos_) {
+      std::memset(&compartidas_[kPalabraAtados], 0, 64 * sizeof(uint32_t));
+      compartidas_atados_previos_ = nullptr;
+    }
+    if (compartidas_puntos_escritos_) {
+      std::memset(&compartidas_[kPalabraPuntos], 0, 4 * sizeof(uint32_t));
+      compartidas_puntos_escritos_ = false;
+      compartidas_sucias_ |= kCompSucioPuntos;
+    }
+    if ((is_first_draw || slot.writes_bool) &&
+        std::memcmp(&compartidas_[kPalabraBooleanos], d.bool_words, sizeof(d.bool_words)) != 0) {
+      std::memcpy(&compartidas_[kPalabraBooleanos], d.bool_words, sizeof(d.bool_words));
+      compartidas_sucias_ |= kCompSucioRango512;
+    }
+    if (compartidas_[kPalabraUmbralAlfa] != d.alfa_ref_bits || compartidas_[kPalabraFuncionAlfa] != d.alfa_fn) {
+      compartidas_[kPalabraUmbralAlfa] = d.alfa_ref_bits;
+      compartidas_[kPalabraFuncionAlfa] = d.alfa_fn;
+      compartidas_alfa_ref_raw_ = d.raw_alfa_ref;
+      compartidas_color_ctrl_raw_ = d.raw_color_ctrl;
+      compartidas_alfa_valido_ = true;
+      compartidas_sucias_ |= kCompSucioRango512;
+    }
+    const uint32_t d_pantalla = (df & kCDRenutPantalla) ? 1u : 0u;
+    if ((is_first_draw || slot.writes_encuadre) &&
+        (compartidas_[kPalabraPantalla] != d_pantalla ||
+         std::memcmp(&compartidas_[kPalabraDesplazamientoPantalla], d.renut_despl, 8) != 0 ||
+         std::memcmp(&compartidas_[kPalabraEscalaPantalla], d.renut_escala, 8) != 0 ||
+         std::memcmp(&compartidas_[kPalabraTamanoViewport], d.renut_tamano, 8) != 0 ||
+         std::memcmp(&compartidas_[kPalabraEscalaResolucion], &pase_escala_, 4) != 0)) {
+      std::memcpy(&compartidas_[kPalabraDesplazamientoPantalla], d.renut_despl, 8);
+      std::memcpy(&compartidas_[kPalabraEscalaPantalla], d.renut_escala, 8);
+      compartidas_[kPalabraPantalla] = d_pantalla;
+      std::memcpy(&compartidas_[kPalabraTamanoViewport], d.renut_tamano, 8);
+      std::memcpy(&compartidas_[kPalabraEscalaResolucion], &pase_escala_, 4);
+      compartidas_sucias_ |= kCompSucioRango512 | kCompSucioRango960 | kCompSucioRango1328;
+    }
+    if (compartidas_[kPalabraTeselado + 3] != d.vmin) {
+      compartidas_[kPalabraTeselado + 3] = d.vmin;
+      compartidas_sucias_ |= kCompSucioVmin;
+    }
+    if (compartidas_[kPalabraBytesFetch] != 0) {
+      compartidas_[kPalabraBytesFetch] = 0;
+      compartidas_sucias_ |= kCompSucioRango960;
+    }
+    const bool ranuras_sucias = ventana_previa_;
+    const bool atados_sucios = sombra_atados_previos_ != nullptr;
+    const bool entrada_sucia = compartidas_entrada_previa_ != sombra_entrada_previa_;
+    if (compartidas_sucias_ || ranuras_sucias || atados_sucios || entrada_sucia) {
+      if (compartidas_sucias_ == kCompSucioVmin && !ranuras_sucias && !atados_sucios && !entrada_sucia) {
+        ApplyChunkSharedSlice(compartidas_, sombra_compartidas_.data(), 1040, 16, cmd, bloque_compartidas_,
+                              kBloqueCompartidas, empujes_, registros_empujados_);
+      } else {
+        registros_empujados_ += EmpujarCompartidas(cmd, bloque_compartidas_, kBloqueCompartidas, compartidas_,
+                                                   sombra_compartidas_.data(), compartidas_sucias_ != 0,
+                                                   ranuras_sucias, atados_sucios, false, entrada_sucia, empujes_);
+      }
+      compartidas_sucias_ = 0;
+    }
+    ventana_previa_ = false;
+    sombra_atados_previos_ = nullptr;
+    sombra_entrada_previa_ = compartidas_entrada_previa_;
+    // 9. UBOs
+    if (bloque_vs_ != g_.ubo[0]) {
+      dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 0, bloque_vs_, kUboBytesVs);
+      g_.ubo[0] = bloque_vs_;
+    }
+    if ((df & kCDHasPs) && bloque_ps_ != g_.ubo[1]) {
+      dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, bloque_ps_, kUboBytesPs);
+      g_.ubo[1] = bloque_ps_;
+    }
+    if (bloque_compartidas_ != g_.ubo[2]) {
+      dkCmdBufBindUniformBuffer(cmd, DkStage_Vertex, 2, bloque_compartidas_, kBloqueCompartidas);
+      g_.ubo[2] = bloque_compartidas_;
+    }
+    if ((df & kCDHasPs) && bloque_compartidas_ != g_.ubo_compartidas_fs) {
+      dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 2, bloque_compartidas_, kBloqueCompartidas);
+      g_.ubo_compartidas_fs = bloque_compartidas_;
+    }
+    // 10. Draw (or single pushbuffer memcpy via dkCmdBufReplayCmds when captured)
+    if (d_cap_mode != 0) {
+      dkCmdBufReplayCmds(cmd, cap_words + d.cap_begin, d.cap_words);
+      ++chunk_stats_.replay_cmds_draws;
+    } else if (df & kCDConIndices) {
+      dkCmdBufDrawIndexed(cmd, d.primitiva, d.n_indices, 1, 0, -int32_t(d.vmin), 0);
+    } else {
+      dkCmdBufDraw(cmd, d.primitiva, d.cuenta, 1, 0, 0);
+    }
+    if ((df & kCDTieneResuelta) && d.tex_count) {
+      RegistrarLecturasPeligros(d_tex, d.tex_count);
+    }
+    ++dibujos_en_pase_;
+    ++dibujados_;
+    ++n_emitted;
+  }
+
+  // Trailing float writes after the last draw in the slice
+  for (uint32_t fi = slot.tail_fw_begin; fi < slot.tail_fw_end; ++fi) {
+    ApplyChunkFloatWrite(ctx.regs, cp, slice, fw_all[fi]);
+  }
+  // Exit state regs into register_file_
+  for (const ChunkStateReg& sr : slot.end_state_regs) {
+    ctx.regs[sr.reg] = sr.value;
+  }
+  if (n_emitted) {
+    ++copia_epoca_;
+    const bool registrar_escrituras =
+        peligros_pase_escrito_barrera_ != peligros_.EpocaBarrera() ||
+        peligros_pase_escrito_serie_ != g_.pase_serie;
+    for (ImagenDk* destino : imagenes_pase_) {
+      if (destino) {
+        Escribio(*destino);
+        if (registrar_escrituras) {
+          peligros_.RegistrarEscrituraNoCopia(destino->serie);
+        }
+      }
+    }
+    if (registrar_escrituras && !peligros_.Desbordado()) {
+      peligros_pase_escrito_barrera_ = peligros_.EpocaBarrera();
+      peligros_pase_escrito_serie_ = g_.pase_serie;
+    }
+    dibujos_desde_envio_ += n_emitted;
+    if (cada_trabajo > 0) {
+      dibujos_trabajo_ += n_emitted;
+    }
+  }
+  // Conservative exit cache invalidation for the next non-chunk Dibujar
+  estado_sucio_pendiente_ |= slot.end_estado_sucio_mask;
+  if (slot.end_estado_sucio_mask & (kEstadoSucioMezcla | kEstadoSucioAlfa)) {
+    inv_cache_valido_ = false;
+  }
+  if (slot.end_estado_sucio_mask & kEstadoSucioDestinos) {
+    rt_cache_valido_ = false;
+  }
+  if (slot.writes_bool) {
+    compartidas_bool_gen_ = UINT64_MAX;
+    ultimo_dvs_bool_gen_ = UINT64_MAX;
+    ultimo_dps_bool_gen_ = UINT64_MAX;
+    for (auto& m : dvs_mru_) {
+      m.bool_gen = UINT64_MAX;
+    }
+    for (auto& m : dps_mru_) {
+      m.bool_gen = UINT64_MAX;
+    }
+    cache_bool_vs_.valido = false;
+    cache_bool_ps_.valido = false;
+  }
+  if (slot.writes_loop) {
+    compartidas_bucles_generacion_ = UINT64_MAX;
+    sombra_bucles_generacion_ = UINT64_MAX;
+  }
+  if (slot.writes_encuadre) {
+    encuadre_generacion_ = UINT64_MAX;
+    compartidas_encuadre_gen_ = UINT64_MAX;
+  }
+  ultimo_tp_ps_ = nullptr;
+  previo_tp_ps_ = nullptr;
+  g_.texturas_ps_version = 0;
+
+  if (medir) [[unlikely]] {
+    const uint64_t dt = deko::AhoraNs() - inicio_ns - (nucleo_.NsEsperandoValla() - espera_inicio_ns);
+    ns_grabando_ += dt;
+    dibujos_medidos_ += n_emitted;
+    dibujos_medidos_cat_[std::min<uint32_t>(categoria_pase_, kGpuCategorias - 1)] += n_emitted;
+  }
+
+  ++chunk_stats_.hits;
+  chunk_stats_.draws_replayed += n_emitted;
+  out.hit = true;
+  out.draws_executed = n_draws;
+  out.loads_vs = slot.loads_vs;
+  out.loads_ps = slot.loads_ps;
+  out.end_vs = slot.end_vs;
+  out.end_ps = slot.end_ps;
+  out.writes_vs_const = slot.writes_vs_const;
+  out.writes_ps_const = slot.writes_ps_const;
+  out.writes_bool = slot.writes_bool;
+  out.writes_loop = slot.writes_loop;
+  out.writes_encuadre = slot.writes_encuadre;
+  out.end_estado_sucio_mask = slot.end_estado_sucio_mask;
+  out.end_fetch_sucias_mask = slot.end_fetch_sucias_mask;
+  return out;
 }
 
 }  // namespace fh1::nativo

@@ -39,3 +39,7 @@ src/renderer/compile_flags.txt
 *.log
 /logs/
 fh1nx.toml
+# The GPU benchmark's inputs are made from the game's shaders and a screenshot.
+/tools/gpu_microbench/romfs/
+/tools/gpu_microbench/build/
+/tools/gpu_microbench/fh1gpubench.*

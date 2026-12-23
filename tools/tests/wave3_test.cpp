@@ -223,6 +223,7 @@ struct RenderWakeProtocol {
   std::condition_variable cv;
   std::atomic<uint64_t> epoch{0};
   std::atomic<uint32_t> waiters{0};
+  std::atomic<bool>* aviso_listo = nullptr;
 
   void Wake() {
     epoch.fetch_add(1, std::memory_order_seq_cst);
@@ -242,9 +243,15 @@ struct RenderWakeProtocol {
     if (epoch.load(std::memory_order_seq_cst) != seen) {
       woken = true;
     } else {
+      // Test-only handshake: signal readiness only once the waiter is registered
+      // (waiters incremented, epoch re-checked), so the producer cannot race ahead
+      // of registration and turn the test into a harness-side lost wakeup.
+      if (aviso_listo) {
+        aviso_listo->store(true, std::memory_order_release);
+      }
       std::unique_lock<std::mutex> lk(mtx);
       woken = cv.wait_for(lk, timeout, [&] {
-        return epoch.load(std::memory_order_relaxed) != seen;
+        return epoch.load(std::memory_order_seq_cst) != seen;
       });
     }
     waiters.fetch_sub(1, std::memory_order_relaxed);
@@ -264,12 +271,12 @@ void TestRenderIdleWakeProtocol() {
   // Any lost wakeup would stall 50 ms and trigger a timeout failure.
   constexpr int kRounds = 2000;
   std::atomic<bool> ready{false};
+  proto.aviso_listo = &ready;
   std::atomic<int> woken_count{0};
   std::atomic<int> timeout_count{0};
 
   std::thread sleeper([&] {
     for (int i = 0; i < kRounds; ++i) {
-      ready.store(true, std::memory_order_release);
       if (proto.SleepUntilWakeOrTimeout(std::chrono::milliseconds(50))) {
         woken_count.fetch_add(1, std::memory_order_relaxed);
       } else {
@@ -287,6 +294,7 @@ void TestRenderIdleWakeProtocol() {
     proto.Wake();
   }
   sleeper.join();
+  proto.aviso_listo = nullptr;
   const auto elapsed_ms =
       std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
 

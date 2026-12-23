@@ -112,8 +112,14 @@ int main() {
   e.gpu_ms = 37.0;
   Resultado r = Decidir(e);
   COMPROBAR(r.paso == 2);
-  // Far over: the lowest step when none fits.
+  // Far over and no step predicted to fit: only two rungs down per decision, not a plunge to the lowest
+  // (2026-12-18 log: the 1.0000 -> 0.5000 plunge recreated targets for a 255 ms frame and churned back up).
   e.gpu_ms = 70.0;
+  r = Decidir(e);
+  COMPROBAR(r.paso == 2);
+  // A far step that IS predicted to fit is still taken in one change: 40 ms predicts 33.9 ms at 0.75 (step 4)
+  // while 0.8125 (step 3) still predicts 35.2 ms, over the 34.5 ms budget.
+  e.gpu_ms = 40.0;
   r = Decidir(e);
   COMPROBAR(r.paso == 4);
   // CPU-bound (the GPU idle 8 ms or more and doing half the frame or less): stays.

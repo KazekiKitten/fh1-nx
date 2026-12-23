@@ -54,10 +54,10 @@ elseif(REXGLUE_RECOMP_DEBUG_INFO STREQUAL "line-tables-only")
 endif()
 
 # Include entrypoint generated code if codegen has been run.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../generated-v4/default/sources.cmake")
-    include(../../generated-v4/default/sources.cmake)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/default/sources.cmake")
+    include(../../generated/default/sources.cmake)
     set(REXGLUE_ENTRYPOINT_GENERATED_SOURCES ${GENERATED_SOURCES})
-    set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../generated-v4/default")
+    set(REXGLUE_ENTRYPOINT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/default")
 
     # Carried on the sources so they hold for whichever target compiles them.
     set_source_files_properties(${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
@@ -124,23 +124,23 @@ endmacro()
 # running codegen with a host SDK.
 if(TARGET rex::rexglue)
 add_custom_command(
-    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/../../generated-v4/default/codegen.build.stamp"
+    OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/default/codegen.build.stamp"
            ${REXGLUE_ENTRYPOINT_GENERATED_SOURCES}
     COMMAND $<TARGET_FILE:rex::rexglue> codegen ${CMAKE_CURRENT_SOURCE_DIR}/pinyon_shift_manifest.toml
-    DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/../../generated-v4/default/codegen.d"
+    DEPFILE "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/default/codegen.d"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Generating recompiled code for pinyon_shift"
     VERBATIM
 )
 add_custom_target(pinyon_shift_codegen
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../generated-v4/default/codegen.build.stamp")
+    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/default/codegen.build.stamp")
 elseif(NOT REXGLUE_ENTRYPOINT_GENERATED_SOURCES)
     message(FATAL_ERROR
-        "No generated sources in ../../generated-v4/default and no rexglue to produce them "
+        "No generated sources in ../../generated/default and no rexglue to produce them "
         "(cross build). Run 'rexglue codegen pinyon_shift_manifest.toml' with a host SDK first.")
 endif()
 
 # Include DLL module shared library targets if codegen has generated them
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../generated-v4/default/dll_targets.cmake")
-    include(../../generated-v4/default/dll_targets.cmake)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../generated/default/dll_targets.cmake")
+    include(../../generated/default/dll_targets.cmake)
 endif()

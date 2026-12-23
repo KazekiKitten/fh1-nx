@@ -25,6 +25,9 @@
 
 #include <deko3d.h>
 
+#if !defined(__aarch64__)
+#include <ctime>
+#endif
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -49,9 +52,15 @@ void VaciarRegistro();
 // ---- Time
 // The CPU counter (19.2 MHz) in nanoseconds: cheap enough for per-draw timers.
 inline uint64_t AhoraNs() {
+#if defined(__aarch64__)
   uint64_t tics;
   asm volatile("mrs %0, cntpct_el0" : "=r"(tics));
   return tics * 625 / 12;
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec);
+#endif
 }
 // GPU timestamps (dkCmdBufReportCounter, DkCounter_Timestamp: the second word of the 16-byte report) count
 // 1.627 ns per unit on the Switch, as NVK's (docs/measuring.md). Raw differences times this are nanoseconds; check

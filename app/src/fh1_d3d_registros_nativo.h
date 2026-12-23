@@ -32,6 +32,7 @@
 #include <rex/ppc/intrinsics.h>
 #include <rex/system/xmemory.h>
 
+extern "C" REX_FUNC(__imp__sub_82413240);
 extern "C" REX_FUNC(__imp__sub_82415EA8);
 extern "C" REX_FUNC(__imp__sub_82415D50);
 extern "C" REX_FUNC(__imp__sub_82450160);
@@ -51,6 +52,8 @@ extern "C" REX_FUNC(__imp__sub_82440CF8);
 extern "C" REX_FUNC(__imp__sub_824415F0);
 extern "C" REX_FUNC(__imp__sub_8243FA20);
 extern "C" REX_FUNC(__imp__sub_82441048);
+extern "C" REX_FUNC(__imp__sub_824416C8);
+extern "C" REX_FUNC(__imp__sub_8245BFE0);
 extern "C" REX_FUNC(rexcrt_memset);
 
 #if defined(__aarch64__)
@@ -195,6 +198,33 @@ inline void LlamarIndirecta(PPCContext& ctx, uint8_t* base, uint32_t destino) {
     f = rex::runtime::ResolveIndirectFunction(destino);
   }
   f(ctx, base);
+}
+
+// ---------------------------------------------------------------------------
+// 0. D3D9 resource/surface readiness wrapper (sub_82413240, 3.0% of Guest 825A6320)
+//    Generated: generated/default/pinyon_shift_recomp.186.cpp:199-254 (56 lines)
+//    sub_82413240(wrapper = r3) -> r3 (uint8_t: 1 if inner!=0 && vtable+52 returns 0, else 0)
+//
+//    Skips the 96-byte guest stack frame when inner pointer *(r3+4) is null and
+//    uses inline indirect dispatch table lookup when non-null.
+// ---------------------------------------------------------------------------
+inline void ComprobarObjetoSuperficie(PPCContext& ctx, uint8_t* base) {
+  const uint32_t obj = L32(base, ctx.r3.u32 + 4u);
+  if (obj == 0u) [[unlikely]] {
+    ctx.r3.u64 = 0u;
+    return;
+  }
+  const uint32_t r1_orig = ctx.r1.u32;
+  const uint64_t saved_lr = ctx.lr;
+  const uint32_t sp = r1_orig - 96u;
+  E32(base, sp, r1_orig);
+  ctx.r1.u32 = sp;
+  ctx.r3.u64 = obj;
+  ctx.lr = 0x82413268u;
+  LlamarIndirecta(ctx, base, L32(base, L32(base, obj) + 52u));
+  ctx.r3.u64 = ((ctx.r3.u32 & 0xFFu) == 0u) ? 1u : 0u;
+  ctx.r1.u32 = r1_orig;
+  ctx.lr = saved_lr;
 }
 
 // ---------------------------------------------------------------------------
@@ -1145,6 +1175,100 @@ inline void ClasificarFrustumAabb6(PPCContext& ctx, uint8_t* base) {
     }
   }
   ctx.r3.s64 = (acc == 1u) ? 1 : 2;
+}
+
+// -----------------------------------------------------------------------------
+// 13. sub_824416C8: 16-byte vector copy from *(r4 + 16) + 192 -> r3
+//     Generated: generated/default/pinyon_shift_recomp.61.cpp:322-338 (17 lines, pure leaf)
+//     Eliminates double REX_BSWAP128 on lvx128 + stvx128.
+// -----------------------------------------------------------------------------
+inline void CopiarVec16Nodo(PPCContext& ctx, uint8_t* base) {
+  const uint32_t r11 = L32(base, ctx.r4.u32 + 16u);
+  ctx.r10.s64 = 192;
+  const uint32_t src = (r11 + 192u) & ~0xFu;
+  const uint32_t dst = ctx.r3.u32 & ~0xFu;
+  if (!UnaRegion(src, 16u) || !UnaRegion(dst, 16u)) [[unlikely]] {
+    __imp__sub_824416C8(ctx, base);
+    return;
+  }
+  std::memmove(Hp(base, dst), Hp(base, src), 16u);
+}
+
+// -----------------------------------------------------------------------------
+// 14. sub_8245BFE0: Pack/clamp render-node attributes & broadcast 4x byte mask
+//     Generated: generated/default/pinyon_shift_recomp.26.cpp:623-900 (278 lines, pure leaf)
+//     Eliminates guest stack roundtrips and redundant BE/LE conversions.
+// -----------------------------------------------------------------------------
+inline void EmpaquetarNodoRender(PPCContext& ctx, uint8_t* base) {
+  if (!PPCFPSCRRegister::FixedMode() || (ctx.r1.u32 & 0xFu) != 0u) [[unlikely]] {
+    __imp__sub_8245BFE0(ctx, base);
+    return;
+  }
+  if (ctx.r4.s32 == -1) {
+    return;
+  }
+  const uint32_t r11 = L32(base, ctx.r3.u32 + 8u) + static_cast<uint32_t>(ctx.r4.u32 * 240u);
+  if (L32(base, r11 + 224u) == 0u) {
+    return;
+  }
+
+  // Store f1 to r11 + 216 (big-endian float32).
+  {
+    const float f1s = float(ctx.f1.f64);
+    uint32_t bits;
+    std::memcpy(&bits, &f1s, 4);
+    E32(base, r11 + 216u, bits);
+  }
+
+  // Build v60 = {v2.f32[3], v2.f32[2], v2.f32[1], float(f1 * 0.5)} (matching stack shuffle).
+  const float f0s = float(ctx.f1.f64 * 0.5);
+  const simde__m128 v60 = simde_mm_set_ps(f0s, ctx.v2.f32[1], ctx.v2.f32[2], ctx.v2.f32[3]);
+  const simde__m128 neg_one = simde_mm_set1_ps(-1.0f);
+  const simde__m128 pos_one = simde_mm_set1_ps(1.0f);
+  const simde__m128 scale = LoadV(Hp(base, 0x8223A6E0u));  // {127.0f, 127.0f, 127.0f, 127.0f}
+
+  const simde__m128 clamped =
+      rex::ppc::simde_mm_vminfp(pos_one, rex::ppc::simde_mm_vmaxfp(neg_one, v60));
+  const simde__m128 rounded = simde_mm_round_ps(
+      simde_mm_mul_ps(clamped, scale), SIMDE_MM_FROUND_TO_NEAREST_INT | SIMDE_MM_FROUND_NO_EXC);
+  const simde__m128i i32 = rex::ppc::simde_mm_vctsxs(rounded);
+  const simde__m128i i16 = simde_mm_packs_epi32(i32, i32);
+  const simde__m128i i8 = simde_mm_packs_epi16(i16, i16);
+  const simde__m128i splat = simde_mm_shuffle_epi32(i8, 0xFF);
+  const uint32_t packed = static_cast<uint32_t>(simde_mm_extract_epi32(splat, 3));
+  const uint8_t b0 = static_cast<uint8_t>((packed >> 24) & 0xFFu);
+  const uint8_t b1 = static_cast<uint8_t>((packed >> 16) & 0xFFu);
+  const uint8_t b2 = static_cast<uint8_t>((packed >> 8) & 0xFFu);
+  const uint8_t b3 = static_cast<uint8_t>(packed & 0xFFu);
+
+  // Store v1 at (r11 + 192) & ~0xF (big-endian 16 bytes).
+  StoreV(Hp(base, (r11 + 192u) & ~0xFu), simde_mm_load_ps(ctx.v1.f32));
+
+  // Broadcast {v1.f32[3], v1.f32[2], v1.f32[1], w3} and packed bytes {b0, b1, b2, b3} to 3 slots.
+  // Slot 0 uses 1.0f; slots 1 and 2 overwrite -36(r1) with f120*f116 and f180*f176 respectively.
+  uint32_t w0, w1, w2;
+  std::memcpy(&w0, &ctx.v1.f32[3], 4);
+  std::memcpy(&w1, &ctx.v1.f32[2], 4);
+  std::memcpy(&w2, &ctx.v1.f32[1], 4);
+  const float p1 = Lf32Raw(base, r11 + 120u) * Lf32Raw(base, r11 + 116u);
+  const float p2 = Lf32Raw(base, r11 + 180u) * Lf32Raw(base, r11 + 176u);
+  uint32_t w3_1, w3_2;
+  std::memcpy(&w3_1, &p1, 4);
+  std::memcpy(&w3_2, &p2, 4);
+  const uint32_t w3s[3] = {0x3F800000u, w3_1, w3_2};
+  const uint32_t offs[3] = {16u, 76u, 136u};
+
+  for (int s = 0; s < 3; ++s) {
+    const uint32_t off = offs[s];
+    E32(base, r11 + off + 0u, w0);
+    E32(base, r11 + off + 4u, w1);
+    E32(base, r11 + off + 8u, w2);
+    E32(base, r11 + off + 12u, w3s[s]);
+    E8(base, r11 + off + 20u, b0);
+    E8(base, r11 + off + 21u, b1);
+    E8(base, r11 + off + 22u, b2);
+    E8(base, r11 + off + 23u, b3);
+  }
 }
 
 }  // namespace fh1::d3d_registros

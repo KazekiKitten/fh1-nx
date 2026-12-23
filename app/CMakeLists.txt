@@ -77,8 +77,10 @@ else()
                             82D3A528 82FB76C0 82E47EA0 82E4CF90 824168B0
                             82415EA8 82415D50 82450160 8301CC08 82FAE0B8 8302A1B8 82FBBB40
                             823F3DF0 82D2F348 82CFD280 82CFDB38 82D04C00
+                            82D2D730 82D36DF8
+                            82413240
                             82435E78 8243EB10 82D65608 8243FF70 82526248 825265B0
-                            824415F0 8243FA20 82441048
+                            824415F0 8243FA20 82441048 824416C8 8245BFE0
                             8259D848 82C33CA0 8274BF00 827290F8 8257E090 827515E0
                             82546460 824DDCE8 82C92390 8253C9D0
                             823ED888 8289B618 828C8070 828C80A0
@@ -93,7 +95,7 @@ else()
                             82C9C440 82547EB8 82DD9D58 82586BB0
                             824B87A8 8255DE80 825581E8 82647B78 82862170 82862CD0
                             82DF77A0 8243FD70 8243F9A0 824400B0 82440FC8 82440CF8 82D0BAE0
-                            82E2D5A8 82FCEAB0 82F44C40 82E5F908
+                            82E2D5A8 82FCEAB0 82F44C40 82E5F908 82FAB740
                             823E6F88 8243EE58 829DB690 82E4CEE0 82E49C08
                     RESULT_VARIABLE _fh1_route_result)
     if(_fh1_route_result)
@@ -454,8 +456,7 @@ if(NOT FH1_TITLE_UPDATE_V4)
     set_source_files_properties(src/fh1_reverb_nativo.cpp PROPERTIES COMPILE_OPTIONS "${_fh1_reverb_opts}")
     set_source_files_properties(src/fh1_dsp_grafo_nativo.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-threadsafe-statics")
-    set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp src/fh1_fisica_nativo.cpp
-                                src/fh1_fisica_nativo2.cpp
+    set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp
                                 PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
     set(_fh1_fisica_opts "-ffp-contract=off")
     if(FH1_GEN_VMX_FAST_ESTIMATES)
@@ -464,7 +465,8 @@ if(NOT FH1_TITLE_UPDATE_V4)
     if(NOT FH1_GEN_FMA_SINGLE)
         list(APPEND _fh1_fisica_opts -DREX_FMADDS_DOUBLE_ROUNDING)
     endif()
-    set_source_files_properties(src/fh1_fisica_nativo.cpp src/fh1_d3d_registros_nativo.cpp
+    set_source_files_properties(src/fh1_fisica_nativo.cpp src/fh1_fisica_nativo2.cpp
+                                src/fh1_d3d_registros_nativo.cpp
                                 PROPERTIES COMPILE_OPTIONS "${_fh1_fisica_opts}")
 endif()
 target_include_directories(${FH1_TARGET} PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
@@ -582,6 +584,7 @@ if(FH1_PGO STREQUAL "generate")
     set(_fh1_pgo "-fprofile-generate=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}"
                  -fno-profile-values -fprofile-update=single -fprofile-info-section=gcov_info)
     target_compile_definitions(${FH1_TARGET} PRIVATE FH1_PGO_GENERATE=1)
+    target_compile_definitions(fh1nx_recomp PRIVATE FH1_PGO_GENERATE=1)
 elseif(FH1_PGO STREQUAL "use")
     if(NOT EXISTS "${_fh1_pgo_dir}")
         message(FATAL_ERROR "FH1_PGO=use: no profile in ${_fh1_pgo_dir} (tools/pgo_merge.sh)")

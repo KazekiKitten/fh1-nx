@@ -384,8 +384,19 @@ bool TestMixConnection(std::mt19937_64& rng) {
 
     const auto nat_state = save_self_and_rows();
     if (ctx_nat.r3.u32 != ctx_gen.r3.u32 || nat_state != gen_state) {
-      std::fprintf(stderr, "FAIL MixConnection state outch=%d inch=%d mode=%d len=%u r3 gen=%u nat=%u\n",
-                   sp.outch, sp.inch, sp.mode, sp.len, ctx_gen.r3.u32, ctx_nat.r3.u32);
+      std::fprintf(stderr, "FAIL MixConnection state outch=%d inch=%d mode=%d len=%u r3 gen=%u nat=%u ramp0=%u\n",
+                   sp.outch, sp.inch, sp.mode, sp.len, ctx_gen.r3.u32, ctx_nat.r3.u32, ramp);
+      std::fprintf(stderr, "  init: lvl0=0x%04X dlt0=0x%04X lvl1=0x%04X dlt1=0x%04X\n",
+                   R16(saved_state.data() + 256, 0x400), R16(saved_state.data() + 256, 0x800),
+                   R16(saved_state.data() + 256, 0x440), R16(saved_state.data() + 256, 0x840));
+      std::fprintf(stderr, "  gen : lvl0=0x%04X dlt0=0x%04X lvl1=0x%04X dlt1=0x%04X rem=%u\n",
+                   R16(gen_state.data() + 256, 0x400), R16(gen_state.data() + 256, 0x800),
+                   R16(gen_state.data() + 256, 0x440), R16(gen_state.data() + 256, 0x840),
+                   R16(gen_state.data(), 144));
+      std::fprintf(stderr, "  nat : lvl0=0x%04X dlt0=0x%04X lvl1=0x%04X dlt1=0x%04X rem=%u\n",
+                   R16(nat_state.data() + 256, 0x400), R16(nat_state.data() + 256, 0x800),
+                   R16(nat_state.data() + 256, 0x440), R16(nat_state.data() + 256, 0x840),
+                   R16(nat_state.data(), 144));
       return false;
     }
     for (uint32_t j = 0; j < out_words; ++j) {
@@ -623,6 +634,246 @@ bool TestMpegSynthWindow(std::mt19937_64& rng) {
   return true;
 }
 
+// ============================================================================
+// TEST 2b: FMOD::DSPConnectionI::mixRamp (sub_82FAB740)
+// ============================================================================
+bool TestRampMix(std::mt19937_64& rng) {
+  const uint32_t self = kArena + 0x2000u;
+  const uint32_t out_addr = kArena + 0x10000u;
+  const uint32_t in_addr = kArena + 0x20000u;
+  const uint32_t tgt_base = kArena + 0x2F000u;
+  const uint32_t lvl_base = kArena + 0x30000u;
+  const uint32_t dlt_base = kArena + 0x31000u;
+
+  std::uniform_real_distribution<float> fdist(-2.0f, 2.0f);
+  const float special_floats[] = {
+      0.0f, -0.0f, 1.0f, -1.0f, 0.5f, -0.5f, 1e-6f, -1e-6f,
+      1e-38f, 1e-42f, -1e-42f,  // subnormals
+      65504.0f, -65504.0f, 65536.0f, -100000.0f,  // f16 max / saturation
+      std::numeric_limits<float>::infinity(),
+      -std::numeric_limits<float>::infinity(),
+      std::numeric_limits<float>::quiet_NaN(),
+      -std::numeric_limits<float>::quiet_NaN(),
+  };
+
+  auto rand_f16_bits = [&](bool allow_special) -> uint16_t {
+    if (allow_special && (rng() % 8 == 0)) {
+      const uint16_t specials[] = {
+          0x0000u, 0x8000u, 0x0001u, 0x8001u, 0x03FFu,  // zero / subnormal
+          0x0400u, 0x3C00u, 0xBC00u, 0x7BFFu, 0xFBFFu,  // min normal / +-1 / +-65504
+          0x7C00u, 0xFC00u, 0x7E00u, 0xFFFFu,           // +-inf / NaN
+      };
+      return specials[rng() % (sizeof(specials) / sizeof(specials[0]))];
+    }
+    return FloatToF16D3D(fdist(rng));
+  };
+
+  auto rand_f32 = [&](bool allow_special) -> float {
+    if (allow_special && (rng() % 12 == 0)) {
+      return special_floats[rng() % (sizeof(special_floats) / sizeof(special_floats[0]))];
+    }
+    return fdist(rng);
+  };
+
+  // Also test PackF16D3D standalone across special values and 100k random floats
+  // against the scalar REX_VPKD3D_FLOAT16_4 formula.
+  for (int i = 0; i < 100000; ++i) {
+    uint32_t bits = (i < int(sizeof(special_floats) / sizeof(special_floats[0])))
+                        ? [&]() { uint32_t u; std::memcpy(&u, &special_floats[i], 4); return u; }()
+                        : uint32_t(rng());
+    float f;
+    std::memcpy(&f, &bits, 4);
+    const uint16_t got = fh1::fmod::PackF16D3D(f);
+    // Exact scalar REX_VPKD3D_FLOAT16_4 reference:
+    uint32_t absu = bits & 0x7FFFFFFFu;
+    float absf;
+    std::memcpy(&absf, &absu, 4);
+    uint8_t exp = (absf != absf || absf > 65504.0f) ? 0xFF : uint8_t((bits & 0x7F800000u) >> 23);
+    uint16_t mant = exp != 0xFF ? uint16_t((bits & 0x007FE000u) >> 13) : 0;
+    uint16_t ref = exp != 0xFF
+                       ? (exp > 0x70 ? uint16_t(((exp - 0x70) << 10) + mant)
+                                     : (0x71 - exp > 31 ? uint16_t(0)
+                                                        : uint16_t((0x400 + mant) >> (0x71 - exp))))
+                       : uint16_t(0x7FFF);
+    ref |= uint16_t((bits & 0x80000000u) >> 16);
+    if (got != ref) {
+      std::fprintf(stderr, "FAIL PackF16D3D bits=0x%08X got=0x%04X ref=0x%04X\n", bits, got, ref);
+      return false;
+    }
+  }
+
+  constexpr int kVectors = 12000;
+  int p4_hits = 0;
+  int zero_len_hits = 0;
+  for (int v = 0; v < kVectors; ++v) {
+    const int32_t outch = int32_t((rng() % 8) + 1);
+    const int32_t inch = int32_t((rng() % 16) + 1);
+    const int32_t max_out = std::max(outch, int32_t((rng() % 8) + 1));
+    const int32_t max_in = std::max(inch, int32_t((rng() % 16) + 1));
+
+    // Cover len == 0, ramp_n < len, ramp_n == len, ramp_n > len, ramp_s16 == 0.
+    uint32_t len = 0;
+    uint16_t ramp_rem = 0;
+    const uint32_t mode = uint32_t(v % 6);
+    if (mode == 0) {
+      len = uint32_t((rng() % 32) + 1);
+      ramp_rem = uint16_t(len);  // triggers Phase 4!
+    } else if (mode == 1) {
+      len = uint32_t((rng() % 32) + 1);
+      ramp_rem = uint16_t(len + (rng() % 32) + 1);  // ramp_n < ramp_rem
+    } else if (mode == 2) {
+      len = uint32_t((rng() % 32) + 1);
+      ramp_rem = uint16_t((rng() % len) + 1);  // ramp_n > ramp_rem
+    } else if (mode == 3) {
+      len = 0;
+      ramp_rem = uint16_t(rng() % 8);
+      ++zero_len_hits;
+    } else if (mode == 4) {
+      len = uint32_t((rng() % 16) + 1);
+      ramp_rem = 0;
+    } else {
+      len = uint32_t((rng() % 64) + 1);
+      ramp_rem = uint16_t((rng() % 64) + 1);
+    }
+    if (uint16_t(ramp_rem - uint16_t(len)) == 0) ++p4_hits;
+
+    const bool allow_special = (v % 3 == 0);
+    const float vol = rand_f32(allow_special);
+
+    std::vector<uint8_t> init_self(256, 0);
+    std::vector<uint8_t> init_out(std::max<uint32_t>(4, len * uint32_t(outch) * 4u));
+    std::vector<uint8_t> init_in(std::max<uint32_t>(4, len * uint32_t(inch) * 4u));
+    std::vector<uint8_t> init_tgt(8 * 32, 0);
+    std::vector<uint8_t> init_lvl(8 * 32, 0);
+    std::vector<uint8_t> init_dlt(8 * 32, 0);
+
+    W16(init_self.data(), 36u, uint16_t(max_out));
+    W16(init_self.data(), 38u, uint16_t(max_in));
+    W16(init_self.data(), 144u, ramp_rem);
+    Wf(init_self.data(), 148u, vol);
+    for (int32_t o = 0; o < max_out; ++o) {
+      W32(init_self.data(), 40u + uint32_t(o) * 4u, tgt_base + uint32_t(o) * 32u);
+      W32(init_self.data(), 72u + uint32_t(o) * 4u, lvl_base + uint32_t(o) * 32u);
+      W32(init_self.data(), 104u + uint32_t(o) * 4u, dlt_base + uint32_t(o) * 32u);
+      for (int32_t i = 0; i < max_in; ++i) {
+        W16(init_tgt.data(), uint32_t(o) * 32u + uint32_t(i) * 2u, rand_f16_bits(allow_special));
+        W16(init_lvl.data(), uint32_t(o) * 32u + uint32_t(i) * 2u, rand_f16_bits(allow_special));
+        W16(init_dlt.data(), uint32_t(o) * 32u + uint32_t(i) * 2u, rand_f16_bits(allow_special));
+      }
+    }
+    for (uint32_t k = 0; k < len * uint32_t(outch); ++k) {
+      Wf(init_out.data(), k * 4u, rand_f32(allow_special));
+    }
+    for (uint32_t k = 0; k < len * uint32_t(inch); ++k) {
+      Wf(init_in.data(), k * 4u, rand_f32(allow_special));
+    }
+
+    auto load_state = [&]() {
+      std::memcpy(g_base + self, init_self.data(), init_self.size());
+      std::memcpy(g_base + out_addr, init_out.data(), init_out.size());
+      std::memcpy(g_base + in_addr, init_in.data(), init_in.size());
+      std::memcpy(g_base + tgt_base, init_tgt.data(), init_tgt.size());
+      std::memcpy(g_base + lvl_base, init_lvl.data(), init_lvl.size());
+      std::memcpy(g_base + dlt_base, init_dlt.data(), init_dlt.size());
+    };
+
+    // Run generated __imp__sub_82FAB740
+    load_state();
+    PPCContext gctx{};
+    gctx.r1.u64 = kStack;
+    gctx.r3.u64 = self;
+    gctx.r4.u64 = out_addr;
+    gctx.r5.u64 = in_addr;
+    gctx.r6.u64 = uint32_t(outch);
+    gctx.r7.u64 = uint32_t(inch);
+    gctx.r8.u64 = len;
+    __imp__sub_82FAB740(gctx, g_base);
+    std::vector<uint8_t> gen_self(g_base + self, g_base + self + init_self.size());
+    std::vector<uint8_t> gen_out(g_base + out_addr, g_base + out_addr + init_out.size());
+    std::vector<uint8_t> gen_lvl(g_base + lvl_base, g_base + lvl_base + init_lvl.size());
+    std::vector<uint8_t> gen_dlt(g_base + dlt_base, g_base + dlt_base + init_dlt.size());
+
+    // Run native fh1::fmod::RampMix
+    load_state();
+    PPCContext nctx{};
+    nctx.r1.u64 = kStack;
+    nctx.r3.u64 = self;
+    nctx.r4.u64 = out_addr;
+    nctx.r5.u64 = in_addr;
+    nctx.r6.u64 = uint32_t(outch);
+    nctx.r7.u64 = uint32_t(inch);
+    nctx.r8.u64 = len;
+    fh1::fmod::RampMix(nctx, g_base);
+
+    const bool same =
+        nctx.r3.u64 == gctx.r3.u64 &&
+        std::memcmp(g_base + self, gen_self.data(), init_self.size()) == 0 &&
+        std::memcmp(g_base + out_addr, gen_out.data(), init_out.size()) == 0 &&
+        std::memcmp(g_base + lvl_base, gen_lvl.data(), init_lvl.size()) == 0 &&
+        std::memcmp(g_base + dlt_base, gen_dlt.data(), init_dlt.size()) == 0;
+    if (!same) {
+      std::fprintf(stderr,
+                   "FAIL RampMix v=%d outch=%d inch=%d max_out=%d max_in=%d len=%u old_rem=%u "
+                   "r3=%llu/%llu self=%d out=%d lvl=%d dlt=%d\n",
+                   v, outch, inch, max_out, max_in, len, ramp_rem,
+                   (unsigned long long)nctx.r3.u64, (unsigned long long)gctx.r3.u64,
+                   std::memcmp(g_base + self, gen_self.data(), init_self.size()) == 0,
+                   std::memcmp(g_base + out_addr, gen_out.data(), init_out.size()) == 0,
+                   std::memcmp(g_base + lvl_base, gen_lvl.data(), init_lvl.size()) == 0,
+                   std::memcmp(g_base + dlt_base, gen_dlt.data(), init_dlt.size()) == 0);
+      return false;
+    }
+  }
+
+  // Test overlap fallback returns false from RampMixDirect (so caller falls back cleanly).
+  {
+    const bool ok_overlap = fh1::fmod::RampMixDirect(g_base, self, out_addr, out_addr, 2, 2, 16);
+    if (ok_overlap) {
+      std::fprintf(stderr, "FAIL RampMixDirect did not reject overlapping out/in!\n");
+      return false;
+    }
+  }
+
+  // Benchmark: outch=2, inch=6, len=256.
+  constexpr int kBenchIters = 2000;
+  auto bench = [&](bool native) {
+    W16(g_base, self + 36u, 2u);
+    W16(g_base, self + 38u, 6u);
+    Wf(g_base, self + 148u, 0.75f);
+    for (int o = 0; o < 2; ++o) {
+      W32(g_base, self + 40u + uint32_t(o) * 4u, tgt_base + uint32_t(o) * 32u);
+      W32(g_base, self + 72u + uint32_t(o) * 4u, lvl_base + uint32_t(o) * 32u);
+      W32(g_base, self + 104u + uint32_t(o) * 4u, dlt_base + uint32_t(o) * 32u);
+      for (int i = 0; i < 6; ++i) {
+        W16(g_base, tgt_base + uint32_t(o) * 32u + uint32_t(i) * 2u, FloatToF16D3D(0.5f));
+        W16(g_base, lvl_base + uint32_t(o) * 32u + uint32_t(i) * 2u, FloatToF16D3D(0.25f));
+        W16(g_base, dlt_base + uint32_t(o) * 32u + uint32_t(i) * 2u, FloatToF16D3D(0.001f));
+      }
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    for (int it = 0; it < kBenchIters; ++it) {
+      W16(g_base, self + 144u, 256u);
+      PPCContext ctx{};
+      ctx.r1.u64 = kStack;
+      ctx.r3.u64 = self;
+      ctx.r4.u64 = out_addr;
+      ctx.r5.u64 = in_addr;
+      ctx.r6.u64 = 2u;
+      ctx.r7.u64 = 6u;
+      ctx.r8.u64 = 256u;
+      if (native) fh1::fmod::RampMix(ctx, g_base);
+      else __imp__sub_82FAB740(ctx, g_base);
+    }
+    auto t1 = std::chrono::steady_clock::now();
+    return std::chrono::duration<double, std::nano>(t1 - t0).count() / kBenchIters;
+  };
+  const double ns_gen = bench(false);
+  const double ns_nat = bench(true);
+  std::printf("[PASS] RampMix (sub_82FAB740): %d vectors (p4=%d, zero_len=%d) + 100000 PackF16D3D 100%% bit-exact | gen=%.0f ns, nat=%.0f ns (%.2fx)\n",
+              kVectors, p4_hits, zero_len_hits, ns_gen, ns_nat, ns_gen / std::max(1.0, ns_nat));
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -658,6 +909,7 @@ int main() {
   bool ok = true;
   ok &= TestResampler(rng);
   ok &= TestMixConnection(rng);
+  ok &= TestRampMix(rng);
   ok &= TestMpegSynthWindow(rng);
   return ok ? 0 : 1;
 }

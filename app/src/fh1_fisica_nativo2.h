@@ -11,16 +11,25 @@
 
 #pragma once
 
+#include "pinyon_shift_pch.h"
+
 #include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+
+#include <simde/x86/fma.h>
+#include <simde/x86/sse4.1.h>
+#include <simde/x86/ssse3.h>
 
 #include <rex/ppc/context.h>
 #include <rex/ppc/fma_single.h>
 #include <rex/ppc/func.h>
 #include <rex/ppc/intrinsics.h>
 #include <rex/system/xmemory.h>
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#endif
 
 extern "C" REX_FUNC(__imp__sub_823F3DF0);
 extern "C" REX_FUNC(__imp__sub_82D2F348);
@@ -29,6 +38,23 @@ extern "C" REX_FUNC(__imp__sub_82CFD280);
 extern "C" REX_FUNC(__imp__sub_82CFDB38);
 extern "C" REX_FUNC(__imp__sub_82D004E0);
 extern "C" REX_FUNC(__imp__sub_82D03AB0);
+extern "C" REX_FUNC(__imp__sub_82D2D730);
+extern "C" REX_FUNC(__imp__sub_82D36DF8);
+extern "C" REX_FUNC(__imp__sub_82D4A208);
+extern "C" REX_FUNC(__imp__sub_82CB6308);
+extern "C" REX_FUNC(__imp__sub_82D46AD0);
+extern "C" REX_FUNC(__imp__sub_82CB7A88);
+extern "C" REX_FUNC(__imp__sub_82CB6EA0);
+extern "C" REX_FUNC(__imp__sub_82CB6AA0);
+extern "C" REX_FUNC(__imp__sub_82CB5B60);
+extern "C" REX_FUNC(__imp__sub_82D2F278);
+extern "C" REX_FUNC(__imp__sub_82CB7AD8);
+extern "C" REX_FUNC(__imp__sub_82D21BC8);
+extern "C" REX_FUNC(__imp__sub_82D24150);
+extern "C" REX_FUNC(__imp__sub_82D24208);
+extern "C" REX_FUNC(__imp__sub_82CB7CF0);
+extern "C" REX_FUNC(sub_82CB6308);
+extern "C" REX_FUNC(sub_82CB7A88);
 
 namespace fh1::fisica2 {
 
@@ -61,12 +87,89 @@ inline void E32(uint8_t* base, uint32_t a, uint32_t v) {
   std::memcpy(Hp(base, a), &v, 4);
 }
 
+inline uint64_t L64(uint8_t* base, uint32_t a) {
+  uint64_t v;
+  std::memcpy(&v, Hp(base, a), 8);
+  return __builtin_bswap64(v);
+}
+
+inline void E64(uint8_t* base, uint32_t a, uint64_t v) {
+  v = __builtin_bswap64(v);
+  std::memcpy(Hp(base, a), &v, 8);
+}
+
 inline float Lf(uint8_t* base, uint32_t a) {
   const uint32_t u = L32(base, a);
   return std::bit_cast<float>(u);
 }
 
 inline void Ef(uint8_t* base, uint32_t a, float v) { E32(base, a, std::bit_cast<uint32_t>(v)); }
+
+using V = simde__m128;
+
+inline V LoadV(uint8_t* base, uint32_t a) {
+  const uint8_t* h = Hp(base, a & ~0xFu);
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const uint8x16_t b = vrev64q_u8(vld1q_u8(h));
+  return simde__m128_from_neon_f32(vreinterpretq_f32_u8(vextq_u8(b, b, 8)));
+#else
+  return simde_mm_castsi128_ps(simde_mm_shuffle_epi8(
+      simde_mm_loadu_si128(reinterpret_cast<const simde__m128i*>(h)),
+      simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(rex::ppc::VectorMaskL))));
+#endif
+}
+
+inline void StoreV(uint8_t* base, uint32_t a, V v) {
+  uint8_t* h = Hp(base, a & ~0xFu);
+#if defined(__aarch64__) || defined(_M_ARM64)
+  const uint8x16_t b = vrev64q_u8(vreinterpretq_u8_f32(simde__m128_to_neon_f32(v)));
+  vst1q_u8(h, vextq_u8(b, b, 8));
+#else
+  simde_mm_storeu_si128(
+      reinterpret_cast<simde__m128i*>(h),
+      simde_mm_shuffle_epi8(
+          simde_mm_castps_si128(v),
+          simde_mm_load_si128(reinterpret_cast<const simde__m128i*>(rex::ppc::VectorMaskL))));
+#endif
+}
+
+inline V LoadSplatF32(uint8_t* base, uint32_t a) { return simde_mm_set1_ps(Lf(base, a)); }
+
+inline float Lane3(V v) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return vgetq_lane_f32(simde__m128_to_neon_f32(v), 3);
+#else
+  alignas(16) float f[4];
+  simde_mm_store_ps(f, v);
+  return f[3];
+#endif
+}
+
+inline float Lane0(V v) {
+#if defined(__aarch64__) || defined(_M_ARM64)
+  return vgetq_lane_f32(simde__m128_to_neon_f32(v), 0);
+#else
+  alignas(16) float f[4];
+  simde_mm_store_ps(f, v);
+  return f[0];
+#endif
+}
+
+inline V ToV(const PPCVRegister& r) { return simde_mm_load_ps(r.f32); }
+inline void FromV(PPCVRegister& r, V v) { simde_mm_store_ps(r.f32, v); }
+inline V VSel(V mask, V a, V b) {
+  return simde_mm_castsi128_ps(REX_VSEL(simde_mm_castps_si128(mask), simde_mm_castps_si128(a),
+                                        simde_mm_castps_si128(b)));
+}
+template <int Imm>
+inline V VPermW(V v) {
+  return simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(v), Imm));
+}
+inline V VMadd(V a, V b, V c) { return simde_mm_fmadd_ps(a, b, c); }
+inline V VNmsub(V a, V b, V c) {
+  return simde_mm_xor_ps(simde_mm_fmsub_ps(a, b, c),
+                         simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000))));
+}
 
 inline float F32Bits(uint32_t u) { return std::bit_cast<float>(u); }
 inline double F64Bits(uint64_t u) { return std::bit_cast<double>(u); }
@@ -659,6 +762,650 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   Ef(base, r31 + 704u, NegBitF(float(double(f18_sgn) * f17_abs)));
   Ef(base, r31 + 708u, NegBitF(float(double(f7_sgn) * f27_abs)));
   Ef(base, r31 + 712u, NegBitF(float(double(f21_sgn) * f20_abs)));
+
+  ctx.r1.u32 = orig_r1;
+  ctx.lr = orig_lr;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Wheel-ground contact & suspension raycast update (sub_82D2D730)
+//    Generated: generated/default/pinyon_shift_recomp.14.cpp:26325-27524
+//    Inlines sub_82D49550 (surface lookup) via BuscarSuperficie284.
+//    0 loops, 1 virtual call (vtable+572), 7 external helper calls.
+//    Eliminates 416B frame spills/reloads for 18 GPRs + 7 FPRs + v127 and
+//    replaces ~30 guest-stack vector/scalar round-trips with host registers.
+// ---------------------------------------------------------------------------
+inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
+  if (!PPCFPSCRRegister::FixedMode()) [[unlikely]] {
+    __imp__sub_82D2D730(ctx, base);
+    return;
+  }
+
+  const uint32_t r28 = ctx.r3.u32;
+  const uint32_t r14 = ctx.r4.u32;
+  const uint32_t r31 = r28 + ((r14 << 10) + 6704u);
+  const uint32_t r15 = r31 + 796u;
+
+  const uint32_t orig_r1 = ctx.r1.u32;
+  const uint64_t orig_lr = ctx.lr;
+  const uint32_t frame_r1 = orig_r1 - 416u;
+
+  const float f30 = 0.0f;
+  // Clear contact normal output slots on guest stack frame (r1+112..127)
+  Ef(base, frame_r1 + 112u, f30);
+  E32(base, frame_r1 + 116u, 0u);
+  E32(base, frame_r1 + 120u, 0u);
+  E32(base, frame_r1 + 124u, 0u);
+  Ef(base, frame_r1 + 84u, f30);
+  Ef(base, frame_r1 + 88u, f30);
+
+  if (L8(base, r15) == 0u) {
+    ctx.r1.u32 = orig_r1;
+    ctx.lr = orig_lr;
+    return;
+  }
+
+  const uint32_t r10 = r31 + 336u;
+  Ef(base, r31 + 724u, f30);
+  E8(base, r31 + 432u, 0u);
+
+  const uint32_t r9 = r28 + 16u;
+  const uint32_t r11_mat = r9 + 96u;
+  const double f13_24 = double(Lf(base, r31 + 24u));
+  const double f12_956 = double(Lf(base, r31 + 956u));
+  const double f11_868 = double(Lf(base, r31 + 868u));
+  const double f0_816 = double(Lf(base, r31 + 816u));
+  const double f28 = REX_FADDS(f11_868, f12_956);
+  const double f0_rad = REX_FSUBS(f0_816, f13_24);
+
+  const V v61_m2 = LoadV(base, r11_mat + 32u);
+  const V v0_m1 = LoadV(base, r11_mat + 16u);
+  const V v12_m0 = LoadV(base, r11_mat);
+  const uint64_t r18_p = L64(base, r28 + 112u);
+  const uint64_t r17_p = L64(base, r28 + 120u);
+  const V v60_128 = LoadV(base, r28 + 128u);
+  const double f25 = double(Lf(base, r31 + 0u));
+  const double f29 = double(Lf(base, r31 + 48u));
+  const double f10_824 = double(Lf(base, r31 + 824u));
+  const double f13_off = REX_FSUBS(F64Bits(0x3FB9999980000000ull), f29);
+  const double f8 = REX_FSUBS(f28, f0_rad);
+  const double f9 = REX_FSUBS(f25, f0_rad);
+  const double f12_992 = double(Lf(base, r31 + 992u));
+  const double f11_1000 = double(Lf(base, r31 + 1000u));
+  const float f13_mid = float(REX_FADDS(f8, f10_824));
+
+  const uint32_t r3_hit = L32(base, r10 + 4u);
+  const V v58_176 = LoadV(base, r9 + 160u);
+  const V v56_nrm = LoadV(base, r10 + 16u);
+  const V v57_origin = LoadV(base, r3_hit);
+
+  // Transform start/end suspension probe points by car basis matrix (v12_m0, v0_m1, v61_m2).
+  // Guest big-endian stack vectors: lane3=word0=f12_992, lane2=word1=p_y, lane1=word2=f11_1000, lane0=word3=0.
+  const float p0_x = float(f12_992);
+  const float p0_y = f13_mid;
+  const float p0_z = float(f11_1000);
+  const float p1_y = float(REX_FADDS(f9, f10_824));
+  const V vp_a = simde_mm_set_ps(p0_x, p0_y, p0_z, 0.0f);
+  const V vp_b = simde_mm_set_ps(p0_x, p1_y, p0_z, 0.0f);
+  const V v_p0_m = VMadd(
+      VPermW<0xFF>(vp_a), v12_m0,
+      VMadd(VPermW<0xAA>(vp_a), v0_m1, simde_mm_mul_ps(VPermW<0x55>(vp_a), v61_m2)));
+  const V v_p1_ok = VMadd(
+      VPermW<0xFF>(vp_b), v12_m0,
+      VMadd(VPermW<0xAA>(vp_b), v0_m1, simde_mm_mul_ps(VPermW<0x55>(vp_b), v61_m2)));
+
+  const V v61_splat = simde_mm_set1_ps(float(f10_824));
+  const V v60_splat = simde_mm_set1_ps(float(f29));
+  const V v53_splat = simde_mm_set1_ps(float(f13_off));
+  // Generated code: stw r10,100(r1) (r10=r31+336) and stw r29,92(r1) (r29=0).
+  const V v8_splat = simde_mm_castsi128_ps(simde_mm_set1_epi32(int32_t(r10)));
+  const V v9_splat = simde_mm_setzero_ps();
+
+  const V v59_dot = rex::ppc::simde_mm_vmsum3fp128(v56_nrm, v60_128);
+  const V v62_thr = LoadV(base, 0x834A9AF0u);
+  const V v63_neg = simde_mm_xor_ps(LoadV(base, 0x834A9A10u), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000u))));
+  const V v2_miss = LoadV(base, 0x834A99D0u);
+  const V v1_one = simde_mm_set1_ps(1.0f);
+  const V v55_zero = simde_mm_setzero_ps();
+
+  const V v12_w0 = simde_mm_add_ps(v_p0_m, v58_176);
+  const V v58_w1 = simde_mm_add_ps(v_p1_ok, v58_176);
+  const V v59_d0 = simde_mm_sub_ps(
+      simde_mm_sub_ps(rex::ppc::simde_mm_vmsum3fp128(simde_mm_sub_ps(v12_w0, v57_origin), v56_nrm),
+                      v61_splat),
+      v60_splat);
+  const V v61_d1 = simde_mm_sub_ps(
+      simde_mm_sub_ps(rex::ppc::simde_mm_vmsum3fp128(simde_mm_sub_ps(v58_w1, v57_origin), v56_nrm),
+                      v61_splat),
+      v60_splat);
+
+  const V v62_c0 = simde_mm_cmpge_ps(v59_dot, v62_thr);
+  const V v63_c1 = simde_mm_cmpge_ps(v59_d0, v63_neg);
+  const V v57_gt0 = simde_mm_cmpgt_ps(v59_d0, v55_zero);
+  const V v4_den = simde_mm_sub_ps(v59_d0, v61_d1);
+  const V v61_c2 = simde_mm_cmpgt_ps(v53_splat, v61_d1);
+  const V v61_gt4 = simde_mm_cmpgt_ps(v4_den, v55_zero);
+
+  const V v0_hit = simde_mm_and_ps(simde_mm_and_ps(v62_c0, v61_c2), v63_c1);
+  const V v30_out = VSel(v0_hit, v9_splat, v8_splat);
+  const V v31_d0 = VSel(v0_hit, v55_zero, v59_d0);
+  const V v9_d1 = VSel(v0_hit, v55_zero, v61_d1);
+
+  const V v6_seg = simde_mm_sub_ps(v58_w1, v12_w0);
+  // Reciprocal estimate + 2 Newton-Raphson steps matching exact generated REX_VREFP macro.
+  const V v13_e0 = REX_VREFP(v4_den);
+  const V v13_e1 = VMadd(v13_e0, VNmsub(v4_den, v13_e0, v1_one), v13_e0);
+  const V v8_nan = simde_mm_cmpeq_ps(v13_e1, v13_e1);
+  const V v13_e2 = VMadd(v13_e1, VNmsub(v4_den, v13_e1, v1_one), v13_e1);
+  const V v11_inv = VSel(v8_nan, v13_e0, v13_e2);
+  const V v13_t = VSel(simde_mm_and_ps(v57_gt0, v61_gt4), v55_zero, simde_mm_mul_ps(v59_d0, v11_inv));
+  const V v11_res = VSel(v0_hit, v2_miss, v13_t);
+  const V v12_pt = VMadd(v13_t, v6_seg, v12_w0);
+  const V v127_hit = VSel(v0_hit, v55_zero, v12_pt);
+
+  // Save the exact frame values that downstream callees / branches read.
+  E32(base, frame_r1, orig_r1);
+  ctx.r1.u32 = frame_r1;
+  E32(base, frame_r1 + 92u, 0u);
+  Ef(base, frame_r1 + 96u, float(f13_off));
+  E32(base, frame_r1 + 100u, r10);
+  E32(base, frame_r1 + 104u, r15);
+  E64(base, frame_r1 + 144u, r18_p);
+  E64(base, frame_r1 + 152u, r17_p);
+  StoreV(base, frame_r1 + 160u, v60_128);
+  E64(base, frame_r1 + 176u, L64(base, r28 + 144u));
+  E64(base, frame_r1 + 184u, L64(base, r28 + 152u));
+  StoreV(base, frame_r1 + 128u, v30_out);
+  Ef(base, frame_r1 + 80u, Lane3(v11_res));
+  Ef(base, frame_r1 + 84u, Lane3(v31_d0));
+  Ef(base, frame_r1 + 88u, Lane3(v9_d1));
+
+  uint32_t r18_obj = std::bit_cast<uint32_t>(Lane0(v30_out));
+  if (r18_obj == 0u) {
+    E8(base, r15, 0u);
+    ctx.r1.u32 = orig_r1;
+    ctx.lr = orig_lr;
+    return;
+  }
+
+  const uint32_t surf_idx = L8(base, r18_obj + 1u);
+  const uint32_t mgr = L32(base, r28 + 368u);
+  const V v63_len2 = rex::ppc::simde_mm_vmsum3fp128(LoadV(base, r28 + 192u), LoadV(base, r28 + 192u));
+  StoreV(base, frame_r1 + 112u, v127_hit);
+  StoreV(base, frame_r1 + 128u, v63_len2);
+
+  double f31_w;
+  {
+    const double f0_l = double(Lane3(v63_len2));
+    const double c1 = F64Bits(0x3FF0000000000000ull);
+    const double c2 = F64Bits(0x401528F5C0000000ull);
+    const double c3 = F64Bits(0x3FCDD63AA0000000ull);
+    const double f8_w = REX_FSUBS(f0_l, c1);
+    const double f12_w = REX_FSUBS(f0_l, c2);
+    const double f11_w = REX_FMULS(f8_w, c3);
+    const double f0_m = REX_FSUBS(c1, f0_l);
+    const double f13_w = (f12_w >= 0.0) ? c1 : f11_w;
+    f31_w = REX_FRSP_SINGLE((f0_m >= 0.0) ? 0.0 : f13_w);
+  }
+
+  const uint32_t r17_surf = BuscarSuperficie284(base, mgr, surf_idx);
+  const uint32_t r22_tun = 0x834AA248u;
+  double f26_v = 0.0;
+  double f27_v = 0.0;
+  double f11_hit_d = f29;
+
+  if (L8(base, r28 + 5821u) >= L32(base, r22_tun + 380u)) {
+    ctx.r3.u64 = frame_r1 + 128u;
+    ctx.r4.u64 = r17_surf + 164u;
+    ctx.f1.f64 = double(Lf(base, frame_r1 + 112u));
+    ctx.f2.f64 = double(Lf(base, frame_r1 + 120u));
+    ctx.lr = 0x82D2DB14u;
+    __imp__sub_82D4A208(ctx, base);
+    const uint32_t p3 = ctx.r3.u32;
+    const double d0 = REX_FMULS(double(Lf(base, p3 + 0u)), f31_w);
+    const double d4 = REX_FMULS(double(Lf(base, p3 + 4u)), f31_w);
+    const double d8 = REX_FMULS(double(Lf(base, p3 + 8u)), f31_w);
+    Ef(base, frame_r1 + 112u, float(d0));
+    Ef(base, frame_r1 + 116u, float(d4));
+    Ef(base, frame_r1 + 120u, float(d8));
+    f26_v = d4;
+    f27_v = d8;
+    f11_hit_d = d0;
+  }
+
+  double f31_d1 = double(Lane3(v9_d1));
+  double f13_res;
+  if (f29 != f11_hit_d) {
+    const double f0_diff = REX_FSUBS(f11_hit_d, f29);
+    const double f10_d0 = double(Lane3(v31_d0));
+    const double f12_eps = F64Bits(0x3F947AE140000000ull);
+    const double f13_n1 = REX_FSUBS(f31_d1, f0_diff);
+    const double f0_n0 = REX_FSUBS(f10_d0, f0_diff);
+    if (f13_n1 < f12_eps && !(f0_n0 < F64Bits(0xBFD3333340000000ull))) {
+      Ef(base, frame_r1 + 84u, float(f0_n0));
+      f31_d1 = f13_n1;
+      if (f0_n0 > 0.0) {
+        f13_res = REX_FDIVS(f0_n0, REX_FSUBS(f0_n0, f13_n1));
+      } else {
+        f13_res = 0.0;
+      }
+    } else {
+      r18_obj = 0u;
+      f13_res = double(Lane3(v11_res));
+    }
+  } else {
+    if (f31_d1 > double(Lf(base, 0x82000C60u))) {
+      r18_obj = 0u;
+    }
+    f13_res = double(Lane3(v11_res));
+  }
+
+  if (r18_obj == 0u) {
+    E8(base, r15, 0u);
+    ctx.r1.u32 = orig_r1;
+    ctx.lr = orig_lr;
+    return;
+  }
+
+  const uint8_t b432 = (f31_d1 > F64Bits(0x3F747AE140000000ull)) ? 1u : 0u;
+  const double c1_0 = double(Lf(base, 0x82000D28u));
+  const double f12_sp = REX_FSUBS(f25, f28);
+  const double f10_cl = REX_FSUBS(f13_res, c1_0);
+  const double f9_r31_0 = double(Lf(base, r31 + 0u));
+  Ef(base, r31 + 48u, float(f11_hit_d));
+  E8(base, r31 + 432u, b432);
+  const double f11_r31_24 = double(Lf(base, r31 + 24u));
+  double f0_t = (f10_cl >= 0.0) ? c1_0 : f13_res;
+  f0_t = (f0_t >= 0.0) ? f0_t : 0.0;
+  f0_t = REX_FSUBS(REX_FMADDS(f12_sp, f0_t, f28), f9_r31_0);
+  const double f13_neg = NegBit(f0_t);
+  f0_t = (f13_neg >= 0.0) ? 0.0 : f0_t;
+  Ef(base, r31 + 24u, float(REX_FADDS(f0_t, f11_r31_24)));
+
+  const uint32_t r29_nrm = r31 + 176u;
+  if (L8(base, r22_tun + 384u) != 0u) {
+    FromV(ctx.v1, v127_hit);
+    ctx.r3.u64 = r29_nrm;
+    ctx.r4.u64 = r18_obj;
+    ctx.lr = 0x82D2DC50u;
+    sub_82CB6308(ctx, base);
+  } else {
+    StoreV(base, r29_nrm, LoadV(base, r18_obj + 16u));
+  }
+
+  ctx.r3.u64 = r17_surf;
+  ctx.lr = 0x82D2DC64u;
+  __imp__sub_82D46AD0(ctx, base);
+  if ((ctx.r3.u32 & 0xFFu) != 0u) {
+    V v1_tilt;
+    if (L8(base, r28 + 5821u) >= L32(base, r22_tun + 380u)) {
+      Ef(base, frame_r1 + 128u, float(NegBit(f27_v)));
+      Ef(base, frame_r1 + 132u, 0.0f);
+      Ef(base, frame_r1 + 136u, float(f26_v));
+      Ef(base, frame_r1 + 140u, 0.0f);
+      StoreV(base, frame_r1 + 112u, LoadV(base, frame_r1 + 128u));
+      ctx.r3.u64 = frame_r1 + 112u;
+      ctx.f1.f64 = F64Bits(0x3FE3333340000000ull);
+      ctx.lr = 0x82D2DCB0u;
+      sub_82CB7A88(ctx, base);
+      v1_tilt = LoadV(base, frame_r1 + 112u);
+      StoreV(base, r31 + 192u, v1_tilt);
+    } else {
+      v1_tilt = LoadV(base, r31 + 192u);
+      StoreV(base, frame_r1 + 112u, v1_tilt);
+    }
+    FromV(ctx.v1, v1_tilt);
+    ctx.r3.u64 = frame_r1 + 144u;
+    ctx.lr = 0x82D2DCD4u;
+    __imp__sub_82CB6EA0(ctx, base);
+    ctx.r3.u64 = r29_nrm;
+    ctx.r4.u64 = frame_r1 + 144u;
+    FromV(ctx.v1, LoadV(base, r29_nrm));
+    ctx.lr = 0x82D2DCE4u;
+    __imp__sub_82CB6AA0(ctx, base);
+  }
+
+  const double f0_24 = double(Lf(base, r31 + 24u));
+  const double f13_956 = double(Lf(base, r31 + 956u));
+  if (f0_24 > f13_956) {
+    const double f12_ex = REX_FSUBS(f0_24, f13_956);
+    const double f11_0 = double(Lf(base, r31 + 0u));
+    Ef(base, r31 + 24u, float(f13_956));
+    const double f0_868 = double(Lf(base, r31 + 868u));
+    const double f13_0 = REX_FADDS(f12_ex, f11_0);
+    Ef(base, r31 + 0u, float(f13_0));
+    if (f13_0 > f0_868) {
+      Ef(base, r31 + 724u, float(REX_FSUBS(f13_0, f0_868)));
+      Ef(base, r31 + 0u, float(f0_868));
+    }
+    const uint32_t r21_vt = r28 + 2768u;
+    ctx.r3.u64 = frame_r1 + 128u;
+    ctx.r4.u64 = r21_vt;
+    ctx.r5.u64 = r14;
+    ctx.lr = 0x82D2DD3Cu;
+    LlamarIndirecta(ctx, base, L32(base, L32(base, r21_vt) + 572u));
+
+    const V v63_nrm = LoadV(base, r29_nrm);
+    const V v62_dot = rex::ppc::simde_mm_vmsum3fp128(LoadV(base, frame_r1 + 128u), v63_nrm);
+    StoreV(base, frame_r1 + 128u, v62_dot);
+    const double f12_dot = double(Lane3(v62_dot));
+    if (f12_dot < F64Bits(0xBFE0000000000000ull) && f31_d1 < double(Lf(base, 0x822368D8u))) {
+      const V v62_128 = LoadV(base, r28 + 128u);
+      const V v63_d2 = rex::ppc::simde_mm_vmsum3fp128(v63_nrm, v62_128);
+      StoreV(base, frame_r1 + 160u, v62_128);
+      StoreV(base, frame_r1 + 112u, v63_d2);
+      const double f0_03 = F64Bits(0x3FD3333340000000ull);
+      const double f9_d2 = double(Lane3(v63_d2));
+      const double f10_den = (REX_FSUBS(f0_03, f9_d2) >= 0.0) ? f0_03 : f9_d2;
+      const double f13_div = REX_FDIVS(F64Bits(0xBFF0000000000000ull), f10_den);
+      const double f0_add = REX_FADDS(f12_dot, F64Bits(0x3FE0000000000000ull));
+      const double f11_4 = double(Lf(base, r31 + 4u));
+      Ef(base, r31 + 4u, float(REX_FMADDS(f13_div, f0_add, f11_4)));
+    }
+  }
+
+  const double f0_84 = NegBit(double(Lf(base, frame_r1 + 84u)));
+  const double f13_724 = double(Lf(base, r31 + 724u));
+  E8(base, r15, 1u);
+  const double f0_pos = (NegBit(f0_84) >= 0.0) ? 0.0 : f0_84;
+  Ef(base, r31 + 724u, float(REX_FADDS(f0_pos, f13_724)));
+  ctx.r3.u64 = r31 + 336u;
+  ctx.r4.u64 = r18_obj;
+  ctx.lr = 0x82D2DE34u;
+  __imp__sub_82CB5B60(ctx, base);
+
+  ctx.r1.u32 = orig_r1;
+  ctx.lr = orig_lr;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Full wheel force & torque evaluator (sub_82D36DF8)
+//    Generated: generated/default/pinyon_shift_recomp.86.cpp:25493-26734
+//    Inlines sub_82D49550 (BuscarSuperficie284) and calls already-native
+//    EvaluarFuerzasNeumatico (sub_82D2F348).
+//    0 loops, 1 virtual call (vtable+1192), 7 external helper calls.
+//    Eliminates 608B frame spills/reloads for 6 GPRs + 18 FPRs + v125..v127
+//    and all scalar/FP intermediate stack round-trips.
+// ---------------------------------------------------------------------------
+inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
+  if (!PPCFPSCRRegister::FixedMode()) [[unlikely]] {
+    __imp__sub_82D36DF8(ctx, base);
+    return;
+  }
+
+  const uint32_t r29 = ctx.r3.u32;
+  const uint32_t r27 = ctx.r4.u32;
+  const uint32_t r26 = ctx.r5.u32;
+  const uint32_t r31 = ctx.r6.u32;
+  const double in_f1_dt = double(float(ctx.f1.f64));  // stored as stfs f1, 660(r1)
+
+  const uint32_t orig_r1 = ctx.r1.u32;
+  const uint64_t orig_lr = ctx.lr;
+  const uint32_t frame_r1 = orig_r1 - 608u;
+  E32(base, frame_r1, orig_r1);
+  ctx.r1.u32 = frame_r1;
+
+  if (L8(base, r31 + 796u) == 0u) {
+    ctx.r3.u64 = r31;
+    ctx.lr = 0x82D36E5Cu;
+    __imp__sub_82D2F278(ctx, base);
+    Ef(base, r27 + 8u, 0.0f);
+    Ef(base, r27 + 4u, 0.0f);
+    Ef(base, r27 + 0u, 0.0f);
+    Ef(base, r26 + 8u, 0.0f);
+    Ef(base, r26 + 4u, 0.0f);
+    Ef(base, r26 + 0u, 0.0f);
+    ctx.r1.u32 = orig_r1;
+    ctx.lr = orig_lr;
+    return;
+  }
+
+  const V v127_nrm = LoadV(base, r31 + 176u);
+  StoreV(base, frame_r1 + 192u, v127_nrm);
+  const uint32_t r30_surf = BuscarSuperficie284(base, L32(base, r29 + 368u), L8(base, r31 + 337u));
+
+  const V v63_car_pos = LoadV(base, r29 + 176u);
+  const double f13_676 = double(Lf(base, r31 + 676u));
+  const double f0_700 = double(Lf(base, r31 + 700u));
+  const double f0_sum = REX_FADDS(f0_700, f13_676);
+  const double f28_load = (NegBit(f0_sum) >= 0.0) ? 0.0 : f0_sum;
+
+  const V v62_816 = LoadSplatF32(base, r31 + 816u);
+  const V v61_256 = LoadV(base, r31 + 256u);
+  const V v60_208 = LoadV(base, r31 + 208u);
+  const V v59_208c = LoadV(base, r29 + 16u + 176u);
+  const V v58_224c = LoadV(base, r29 + 16u + 192u);
+
+  const V v62_arm = simde_mm_sub_ps(simde_mm_sub_ps(v60_208, simde_mm_mul_ps(v61_256, v62_816)),
+                                    v63_car_pos);
+  const V v126_ry = VPermW<0x78>(v62_arm);
+  const V v125_rz = VPermW<0x9C>(v62_arm);
+  const V v61_wy = VPermW<0x9C>(v58_224c);
+  const V v0_wz = VPermW<0x78>(v58_224c);
+  const V v1_vel = simde_mm_add_ps(VNmsub(v0_wz, v125_rz, simde_mm_mul_ps(v61_wy, v126_ry)), v59_208c);
+
+  FromV(ctx.v1, v1_vel);
+  FromV(ctx.v2, v127_nrm);
+  ctx.r3.u64 = frame_r1 + 272u;
+  ctx.lr = 0x82D36F58u;
+  __imp__sub_82CB7AD8(ctx, base);
+
+  ctx.r3.u64 = r29;
+  ctx.r4.u64 = frame_r1 + 192u;
+  ctx.r5.u64 = r31;
+  ctx.r6.u64 = frame_r1 + 208u;
+  ctx.r7.u64 = frame_r1 + 256u;
+  ctx.lr = 0x82D36F70u;
+  __imp__sub_82D21BC8(ctx, base);
+
+  const double f0_12 = double(Lf(base, r31 + 12u));
+  const double f13_816 = double(Lf(base, r31 + 816u));
+  const V v62_ws = simde_mm_set1_ps(float(REX_FMULS(f0_12, f13_816)));
+  const V v127_t = LoadV(base, frame_r1 + 208u);
+  const V v63_pt = LoadV(base, frame_r1 + 272u);
+  const V v61_lat = LoadV(base, frame_r1 + 256u);
+
+  const V v60_dot1 = rex::ppc::simde_mm_vmsum3fp128(v63_pt, v127_t);
+  const V v61_dot2 = rex::ppc::simde_mm_vmsum3fp128(v63_pt, v61_lat);
+  const V v63_rel = simde_mm_sub_ps(v63_pt, simde_mm_mul_ps(v127_t, v62_ws));
+  const V v63_dot3 = rex::ppc::simde_mm_vmsum3fp128(v63_rel, v127_t);
+
+  StoreV(base, frame_r1 + 192u, v60_dot1);
+  StoreV(base, frame_r1 + 208u, v61_dot2);
+  StoreV(base, frame_r1 + 240u, v63_dot3);
+
+  const double f29_vs = double(Lane3(v63_dot3));
+  const double f30_vl = double(Lane3(v60_dot1));
+  const double f31_va = double(Lane3(v61_dot2));
+
+  ctx.r3.u64 = r29;
+  ctx.f0.f64 = REX_FMULS(f0_12, f29_vs);
+  if (!(ctx.f0.f64 < 0.0)) {
+    ctx.lr = 0x82D36FE8u;
+    __imp__sub_82D24150(ctx, base);
+  } else {
+    ctx.lr = 0x82D36FF0u;
+    __imp__sub_82D24208(ctx, base);
+  }
+  Ef(base, r31 + 104u, float(ctx.f1.f64));
+
+  // Call already-native EvaluarFuerzasNeumatico (sub_82D2F348)
+  ctx.r3.u64 = r29;
+  ctx.r4.u64 = r31;
+  ctx.r9.u64 = frame_r1 + 168u;
+  ctx.r10.u64 = frame_r1 + 180u;
+  ctx.f1.f64 = f28_load;
+  ctx.f2.f64 = f30_vl;
+  ctx.f3.f64 = f31_va;
+  ctx.f4.f64 = f29_vs;
+  ctx.lr = 0x82D37020u;
+  EvaluarFuerzasNeumatico(ctx, base);
+
+  StoreV(base, r31 + 752u, v127_t);
+  StoreV(base, r31 + 736u, v61_lat);
+
+  const uint32_t r21_vt = r29 + 2768u;
+  const double f29_80 = double(Lf(base, r31 + 80u));
+  const double f28_76 = double(Lf(base, r31 + 76u));
+  ctx.r3.u64 = r21_vt;
+  ctx.lr = 0x82D37054u;
+  LlamarIndirecta(ctx, base, L32(base, L32(base, r21_vt) + 1192u));
+  const double vc_f1 = ctx.f1.f64;
+
+  // Surface rolling/friction & aligning torque math (kept purely in host registers)
+  const double s60 = double(Lf(base, r30_surf + 60u));
+  const double s64 = double(Lf(base, r30_surf + 64u));
+  const double s68 = double(Lf(base, r30_surf + 68u));
+  const double s72 = double(Lf(base, r30_surf + 72u));
+  const double s76 = double(Lf(base, r30_surf + 76u));
+  const double s80 = double(Lf(base, r30_surf + 80u));
+  const double s84 = double(Lf(base, r30_surf + 84u));
+  const double s88 = double(Lf(base, r30_surf + 88u));
+  const double s92 = double(Lf(base, r30_surf + 92u));
+  const double s96 = double(Lf(base, r30_surf + 96u));
+  const double s100 = double(Lf(base, r30_surf + 100u));
+  const double s104 = double(Lf(base, r30_surf + 104u));
+  const double s108 = double(Lf(base, r30_surf + 108u));
+  const double s112 = double(Lf(base, r30_surf + 112u));
+  const double s116 = double(Lf(base, r30_surf + 116u));
+  const double s120 = double(Lf(base, r30_surf + 120u));
+
+  const double abs_vl = AbsBit(f30_vl);
+  const double abs_va = AbsBit(f31_va);
+  const double k1_0 = F64Bits(0x3FF0000000000000ull);
+  const double k0_0 = 0.0;
+  const double k0_25 = F64Bits(0x3FD0000000000000ull);
+  const double k4_0 = F64Bits(0x4010000000000000ull);
+  const double k57_3 = F64Bits(0x404CA5DC00000000ull);
+
+  const double f8_a = REX_FSUBS(s60, s72);
+  const double f21_lo = (f8_a >= 0.0) ? s72 : s60;
+  const double f8_hi = (f8_a >= 0.0) ? s60 : s72;
+  const double f23_a = REX_FRSP_SINGLE(f21_lo);
+  const double f12_a = REX_FRSP_SINGLE(f8_hi);
+  const double f10_a = f23_a;
+  const double f11_a = f12_a;
+
+  const double f1_b = REX_FSUBS(s84, s88);
+  const double f5_lo = REX_FRSP_SINGLE((f1_b >= 0.0) ? s88 : s84);
+  const double f14_hi = REX_FRSP_SINGLE((f1_b >= 0.0) ? s84 : s88);
+  const double f25_lo = f5_lo;
+  const double f3_hi = f14_hi;
+
+  const double f16_c = REX_FSUBS(s108, s112);
+  const double f25_c = REX_FRSP_SINGLE((f16_c >= 0.0) ? s112 : s108);
+  const double f27_c = REX_FRSP_SINGLE((f16_c >= 0.0) ? s108 : s112);
+
+  // Curve 1: (abs_vl, [s60..s72] -> [s68..s80])
+  double c1 = REX_FMADDS(REX_FDIVS(REX_FSUBS(abs_vl, f23_a), REX_FSUBS(f12_a, f23_a)),
+                         REX_FSUBS(s80, s68), s68);
+  c1 = (REX_FSUBS(abs_vl, f12_a) >= 0.0) ? s80 : c1;
+  const double f28_c1 = (REX_FSUBS(f23_a, abs_vl) >= 0.0) ? s68 : c1;
+
+  // Curve 2: (abs_va, [s60..s72] -> [s64..s76])
+  double c2 = REX_FMADDS(REX_FDIVS(REX_FSUBS(abs_va, f10_a), REX_FSUBS(f11_a, f10_a)),
+                         REX_FSUBS(s76, s64), s64);
+  c2 = (REX_FSUBS(abs_va, f11_a) >= 0.0) ? s76 : c2;
+  const double f25_c2 = (REX_FSUBS(f10_a, abs_va) >= 0.0) ? s64 : c2;
+
+  // Curve 3: (abs_vl, [s84..s88] -> [s100..s104])
+  double c3 = REX_FMADDS(REX_FDIVS(REX_FSUBS(abs_vl, f5_lo), REX_FSUBS(f14_hi, f5_lo)),
+                         REX_FSUBS(s104, s100), s100);
+  c3 = (REX_FSUBS(abs_vl, f14_hi) >= 0.0) ? s104 : c3;
+  const double f12_c3 = REX_FRSP_SINGLE((REX_FSUBS(f5_lo, abs_vl) >= 0.0) ? s100 : c3);
+
+  // Curve 4: (abs_va, [s84..s88] -> [s92..s96])
+  double c4 = REX_FMADDS(REX_FDIVS(REX_FSUBS(abs_va, f25_lo), REX_FSUBS(f3_hi, f25_lo)),
+                         REX_FSUBS(s96, s92), s92);
+  c4 = (REX_FSUBS(abs_va, f3_hi) >= 0.0) ? s96 : c4;
+  const double f10_c4 = REX_FRSP_SINGLE((REX_FSUBS(f25_lo, abs_va) >= 0.0) ? s92 : c4);
+
+  const double f5_s = REX_FMULS(REX_FMULS(f28_76, f29_80), double(Lf(base, r31 + 104u)));
+  const double f7_s = REX_FMULS(REX_FMULS(vc_f1, f28_76), f29_80);
+  const double f29_628 = double(Lf(base, r31 + 628u));
+  const double f6_deg = REX_FMULS(f29_628, k57_3);
+  const double f7_absd = AbsBit(f6_deg);
+
+  // Curve 5: (|f6_deg|, [s108..s112] -> [s116..s120])
+  double c5 = REX_FMADDS(REX_FDIVS(REX_FSUBS(f7_absd, f25_c), REX_FSUBS(f27_c, f25_c)),
+                         REX_FSUBS(s120, s116), s116);
+  c5 = (REX_FSUBS(f7_absd, f27_c) >= 0.0) ? s120 : c5;
+  const double f13_c5 = REX_FRSP_SINGLE((REX_FSUBS(f25_c, f7_absd) >= 0.0) ? s116 : c5);
+
+  const double f25_w1 = (REX_FSUBS(abs_vl, k4_0) >= 0.0) ? k1_0 : REX_FMULS(abs_vl, k0_25);
+  const double f11_w1 = (REX_FSUBS(abs_vl, k4_0) >= 0.0) ? k1_0 : REX_FMULS(abs_vl, k0_25);
+  const double f11_w1c = REX_FRSP_SINGLE((NegBit(abs_vl) >= 0.0) ? k0_0 : f11_w1);
+  double f0_w2 = (REX_FSUBS(abs_va, k4_0) >= 0.0) ? k1_0 : REX_FMULS(abs_va, k0_25);
+  f0_w2 = REX_FRSP_SINGLE((NegBit(abs_va) >= 0.0) ? k0_0 : f0_w2);
+
+  const double f26_r = (REX_FSUBS(abs_va, k4_0) >= 0.0) ? k1_0 : REX_FMULS(abs_va, k0_25);
+  const double f24_t1 = REX_FMULS(f11_w1c, f12_c3);
+  const double f27_t2 = REX_FMULS(f13_c5, REX_FMULS(f0_w2, f10_c4));
+
+  const double r28_356 = double(Lf(base, 0x834AA248u + 356u));
+  const double f16_160 = double(Lf(base, r31 + 160u));
+
+  ctx.f1.f64 = f16_160;
+  ctx.f2.f64 = f24_t1;
+  ctx.f3.f64 = REX_FMULS(r28_356, in_f1_dt);
+  ctx.lr = 0x82D37388u;
+  __imp__sub_82CB7CF0(ctx, base);
+
+  const double f0_step1 = ctx.f1.f64;
+  const double f0_cl1 = (REX_FSUBS(f0_step1, f24_t1) >= 0.0) ? f24_t1 : f0_step1;
+  Ef(base, r31 + 160u, float(f0_cl1));
+
+  ctx.f1.f64 = double(Lf(base, r31 + 156u));
+  ctx.f2.f64 = f27_t2;
+  ctx.f3.f64 = REX_FMULS(r28_356, in_f1_dt);
+  ctx.lr = 0x82D373ACu;
+  __imp__sub_82CB7CF0(ctx, base);
+
+  const double f1_step2 = ctx.f1.f64;
+  const double f10_s = REX_FRSP_SINGLE((NegBit(abs_va) >= 0.0) ? k0_0 : f26_r);
+  const double f9_s = REX_FRSP_SINGLE((NegBit(abs_vl) >= 0.0) ? k0_0 : f25_w1);
+  const double f7_s2 = REX_FRSP_SINGLE(f25_c2);
+  const double f3_s2 = REX_FRSP_SINGLE(f28_c1);
+
+  const double sgn_va = (f31_va >= 0.0) ? 1.0 : -1.0;
+  const double sgn_vl = (f30_vl >= 0.0) ? 1.0 : -1.0;
+
+  const double fx_raw = double(Lf(base, frame_r1 + 168u));
+  const double fz_raw = double(Lf(base, frame_r1 + 180u));
+  const double f4_fx = REX_FDIVS(fx_raw, f5_s);
+  const double f5_fz = REX_FDIVS(fz_raw, f7_s);
+  Ef(base, frame_r1 + 96u, float(f4_fx));
+  Ef(base, frame_r1 + 80u, float(f5_fz));
+
+  const double f10_drag = REX_FMULS(REX_FMULS(REX_FMULS(REX_FMULS(f10_s, f7_s2), sgn_va), f7_s), f28_load);
+  const double f9_rr = REX_FMULS(REX_FMULS(REX_FMULS(REX_FMULS(f9_s, f3_s2), sgn_vl), f5_s), f28_load);
+  const double f28_160 = double(Lf(base, r31 + 160u));
+  const double f5_160 = REX_FMULS(REX_FMULS(f28_160, sgn_vl), f28_load);
+  const double f7_156 = (REX_FSUBS(f1_step2, f27_t2) >= 0.0) ? f27_t2 : f1_step2;
+  Ef(base, r31 + 156u, float(f7_156));
+  const double f9_156 = REX_FMULS(REX_FMULS(f7_156, sgn_va), f28_load);
+  const double f8_neg = NegBit(f5_160);
+  const double f10_fin = REX_FADDS(NegBit(f10_drag), fz_raw);
+  const double f13_fin = NegBit(f9_156);
+  const double f0_fin = REX_FADDS(NegBit(f9_rr), fx_raw);
+
+  // Assemble force vector v13 and torque vector v12 (exact order matching generated code lines 26588-26630).
+  // Note: at line 26502, generated code loads v63 from r1+256 (v61_lat), while v127 stays r1+208 (v127_t).
+  const V v13_exact = VMadd(v127_t, simde_mm_set1_ps(float(f0_fin)),
+                            simde_mm_mul_ps(v61_lat, simde_mm_set1_ps(float(f10_fin))));
+  const V v12_part = VMadd(v127_t, simde_mm_set1_ps(float(f8_neg)),
+                           simde_mm_mul_ps(v61_lat, simde_mm_set1_ps(float(f13_fin))));
+  const V v11_part = VMadd(v127_t, simde_mm_set1_ps(float(f4_fx)),
+                           simde_mm_mul_ps(v61_lat, simde_mm_set1_ps(float(f5_fz))));
+  const V v63_torq_in = simde_mm_add_ps(v11_part, v12_part);
+  const V v12_torque = VNmsub(v126_ry, VPermW<0x9C>(v63_torq_in),
+                              simde_mm_mul_ps(v125_rz, VPermW<0x78>(v63_torq_in)));
+
+  StoreV(base, r27, v13_exact);
+  StoreV(base, r26, v12_torque);
+  const V v128_c = LoadV(base, r29 + 128u);
+  const V v_dot_out = rex::ppc::simde_mm_vmsum3fp128(v12_torque, v128_c);
+  Ef(base, r31 + 148u, Lane3(v_dot_out));
 
   ctx.r1.u32 = orig_r1;
   ctx.lr = orig_lr;

@@ -84,7 +84,8 @@ def parse_functions(files, max_ins, hot=None, hot_max=0):
             calls = [c for c in CALL_ANY_RE.findall(text)]
             if calls:
                 continue
-            if 'static ' in text or 'thread_local' in text or 'REX_HOT_' in text or 'banjo_' in text:
+            if ('static ' in text or 'thread_local' in text or 'REX_HOT_' in text or 'banjo_' in text
+                    or 'PinyonShift' in text or 'fh1_' in text or 'Fh1' in text):
                 continue
             leaves[name] = (path, body)
     return leaves
@@ -102,32 +103,56 @@ def main():
             if len(parts) == 2:
                 hot.setdefault(parts[1], set()).add(parts[0])
     files = sorted(glob.glob(os.path.join(gen, '*_recomp.*.cpp')))
-    # Restore every file first (the copies and the calls), then, unless --restore, add them again.
-    for path in files:
-        text = open(path, encoding='utf-8').read()
-        new = restore_text(text)
-        if new != text:
-            open(path, 'w', encoding='utf-8', newline='\n').write(new)
+    orig_texts = {path: open(path, encoding='utf-8').read() for path in files}
+    restored = {path: restore_text(orig_texts[path]) for path in files}
     if '--restore' in args:
+        for path in files:
+            if restored[path] != orig_texts[path]:
+                open(path, 'w', encoding='utf-8', newline='\n').write(restored[path])
         return
-    pch = os.path.join(gen, 'renut_pch.h')
-    if os.path.isfile(pch):
+    pchs = glob.glob(os.path.join(gen, '*_pch.h'))
+    if len(pchs) == 1:
+        pch = pchs[0]
         p = open(pch, encoding='utf-8').read()
         if 'REX_INL(' not in p:
             open(pch, 'w', encoding='utf-8', newline='\n').write(p + PCH_MACRO)
-    leaves = parse_functions(files, max_ins, hot, hot_max)
+    leaves = {}
+    for path in files:
+        lines = restored[path].split('\n')
+        i = 0
+        while i < len(lines):
+            m = FUNC_RE.match(lines[i])
+            if not m:
+                i += 1
+                continue
+            name = m.group(1)
+            j = i + 1
+            while j < len(lines) and lines[j] != '}':
+                j += 1
+            body = lines[i + 1:j]
+            i = j + 1
+            text = '\n'.join(body)
+            instructions = sum(1 for l in body if l.startswith('\t// ') and not l.startswith('\t// REX'))
+            if instructions > (hot_max if hot and name in hot else max_ins):
+                continue
+            if CALL_ANY_RE.findall(text):
+                continue
+            if ('static ' in text or 'thread_local' in text or 'REX_HOT_' in text or 'banjo_' in text
+                    or 'PinyonShift' in text or 'fh1_' in text or 'Fh1' in text):
+                continue
+            leaves[name] = (path, body)
     # The files that define each hot edge's caller: only they get a copy of a callee above --max.
     hot_files = {}
     if hot:
         callers = {c for cs in hot.values() for c in cs}
         for path in files:
-            for line in open(path, encoding='utf-8'):
-                m = FUNC_RE.match(line.rstrip('\n'))
+            for line in restored[path].split('\n'):
+                m = FUNC_RE.match(line)
                 if m and m.group(1) in callers:
                     hot_files.setdefault(m.group(1), path)
     total_calls = total_copies = 0
     for path in files:
-        text = open(path, encoding='utf-8').read()
+        text = restored[path]
         used = []
 
         def redirect(m):
@@ -145,22 +170,25 @@ def main():
             return f'REX_INL({name})(ctx, base);'
 
         new = DIRECT_RE.sub(redirect, text)
-        if not used:
-            continue
-        copies = [BEGIN]
-        for name in sorted(used):
-            body = leaves[name][1]
-            copies.append(f'static inline void inl_{name}(PPCContext& __restrict ctx, uint8_t* base) {{')
-            copies += body
-            copies.append('}')
-        copies.append(END)
-        # After the file's includes: before its first function.
-        lines = new.split('\n')
-        first = next(i for i, l in enumerate(lines) if FUNC_RE.match(l) or l.startswith('DEFINE_REX_FUNC('))
-        lines[first:first] = copies + ['']
-        open(path, 'w', encoding='utf-8', newline='\n').write('\n'.join(lines))
-        total_calls += len(DIRECT_RE.findall(text)) - len(DIRECT_RE.findall(new))
-        total_copies += len(used)
+        if used:
+            copies = [BEGIN]
+            for name in sorted(used):
+                body = leaves[name][1]
+                copies.append(f'static inline void inl_{name}(PPCContext& __restrict ctx, uint8_t* base) {{')
+                copies += body
+                copies.append('}')
+            copies.append(END)
+            # After the file's includes: before its first function.
+            lines = new.split('\n')
+            first = next(i for i, l in enumerate(lines) if FUNC_RE.match(l) or l.startswith('DEFINE_REX_FUNC('))
+            lines[first:first] = copies + ['']
+            final_text = '\n'.join(lines)
+            total_calls += len(DIRECT_RE.findall(text)) - len(DIRECT_RE.findall(new))
+            total_copies += len(used)
+        else:
+            final_text = new
+        if final_text != orig_texts[path]:
+            open(path, 'w', encoding='utf-8', newline='\n').write(final_text)
     print(f'inline_leaves: {len(leaves)} tiny leaf functions (<= {max_ins} guest instructions, no calls; '
           f'{sum(1 for h in hot if h in leaves)} of the {len(hot)} hot callees up to {hot_max}); '
           f'{total_calls} calls in other files go to {total_copies} inline copies')
