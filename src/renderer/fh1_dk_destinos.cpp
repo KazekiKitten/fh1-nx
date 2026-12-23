@@ -30,6 +30,7 @@
 #include "fh1_dk_lsfg.h"
 #include "fh1_dk_compilador.h"
 #include "fh1_dk_base.h"
+#include "fh1_dk_borrado_quad.h"
 #ifndef FH1_REPLAY
 #include "fh1_dk_presentador.h"
 #endif
@@ -88,6 +89,9 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_intercambiar_sin_borrado, true, "FH1",
 REXCVAR_DEFINE_BOOL(fh1_dk_copias_z_r32f, true, "FH1",
                     "Renderizador deko3d: las copias de profundidad que no pueden ser un intercambio van a una textura "
                     "R32F (sin gl_FragDepth). Misma imagen. false = a Z24S8, como antes");
+REXCVAR_DEFINE_BOOL(fh1_dk_borrados_dibujados, true, "FH1",
+                    "Renderizador deko3d: los borrados que el XDK dibuja como rectangulos (VS 9082EF4063102B45) se dan a la "
+                    "GPU como borrados cuando el resultado es el mismo bit a bit. false = dibujarlos, como antes");
 REXCVAR_DEFINE_INT32(fh1_nativo_reintentar_swap_fotogramas, 600, "FH1",
                     "Renderizador nativo: cada cuantos fotogramas se olvida la mascara no_intercambiar_mascara (que "
                     "bloquea para siempre el intercambio sin copia de una ranura de resolve que alguna vez necesito "
@@ -4238,6 +4242,82 @@ void RenderDk::BorrarProfundidad(const RegistrosCopia& reg, uint32_t pitch) {
     return;
   }
   HacerBorradoPendiente(*profundidad);
+}
+
+bool RenderDk::BorradoPorRectangulos(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5],
+                                     uint32_t mascaras, uint32_t cuenta, const float viewport[6],
+                                     const EncuadreRenut& renut, const DkScissor& tijera) {
+  static const bool activo = REXCVAR_GET(fh1_dk_borrados_dibujados);
+  constexpr uint32_t kMaxRectangulos = 4, kPalabrasVertice = 7;
+  if (!activo || p.vs->shader->huella != kHuellaVsBorrado || !cuenta || cuenta % 3 || cuenta > kMaxRectangulos * 3 ||
+      !renut.pantalla || viewport[4] != 0.0f || viewport[5] != 1.0f || claves[1] || claves[2] || claves[3]) {
+    return false;
+  }
+  const uint32_t* r = p.registros;
+  const bool con_color = claves[0] && (mascaras & 0xF);
+  if (con_color && (huella_ps != kHuellaPsBorrado || (mascaras & 0xF) != 0xF ||
+                    (r[gr::XE_GPU_REG_RB_BLENDCONTROL0] & 0x1FFF1FFF) != 0x00010001)) {
+    return false;
+  }
+  if (huella_ps) {  // no pixel may be discarded: alpha test (but "always") and alpha to mask
+    const uint32_t control = r[gr::XE_GPU_REG_RB_COLORCONTROL];
+    if (huella_ps != kHuellaPsBorrado || (((control >> 3) & 0x1) && (control & 0x7) != 7) || ((control >> 4) & 0x1)) {
+      return false;
+    }
+  }
+  // Depth and stencil: always pass, and replace or keep.
+  const uint32_t control_z = claves[4] ? r[gr::XE_GPU_REG_RB_DEPTHCONTROL] : 0;
+  const bool con_z = (control_z & 0x6) == 0x6, con_estencil = control_z & 0x1;
+  const uint32_t estencil = r[gr::XE_GPU_REG_RB_STENCILREFMASK];
+  if (((control_z & 0x2) && ((control_z >> 4) & 0x7) != 7) || (control_z & 0x80) ||
+      (con_estencil && (((control_z >> 8) & 0x7) != 7 || ((control_z >> 14) & 0x7) != 2 ||
+                        ((estencil >> 16) & 0xFF) != 0xFF)) ||
+      !(con_color || con_z || con_estencil)) {
+    return false;
+  }
+  const uint32_t d0 = r[kRegFetch], d1 = r[kRegFetch + 1];  // the shader fetches slot 0 itself
+  const uint32_t direccion = d0 & 0x1FFFFFFC;
+  const uint32_t bytes = ((d1 >> 2) & 0xFFFFFF) * 4;
+  if ((d0 & 0x3) != uint32_t(xenos::FetchConstantType::kVertex) || cuenta * kPalabrasVertice * 4 > bytes ||
+      uint64_t(direccion) + bytes > kMemoriaFisica) {
+    return false;
+  }
+  const uint8_t* datos = memoria_->TranslatePhysical(direccion);
+  std::array<RectanguloBorrado, kMaxRectangulos> rects;
+  for (uint32_t i = 0; i < cuenta / 3; ++i) {
+    float v[3][kPalabrasVertice];
+    for (uint32_t k = 0; k < 3 * kPalabrasVertice; ++k) {
+      uint32_t palabra;
+      std::memcpy(&palabra, datos + (i * 3 * kPalabrasVertice + k) * 4, 4);
+      v[k / kPalabrasVertice][k % kPalabrasVertice] =
+          Flotante(xenos::GpuSwap(palabra, static_cast<xenos::Endian>(d1 & 0x3)));
+    }
+    if (!LeerRectanguloBorrado(v, renut.escala, renut.desplazamiento, pase_escala_, con_color, rects[i])) {
+      return false;
+    }
+  }
+  DkCmdBuf cmd = nucleo_.comandos();
+  DesactivarTiledCache(true);  // the pass's next draws turn it on again
+  for (uint32_t i = 0; i < cuenta / 3; ++i) {
+    const RectanguloBorrado& q = rects[i];
+    const int32_t x0 = std::max(q.x0, int32_t(tijera.x)), y0 = std::max(q.y0, int32_t(tijera.y));
+    const int32_t x1 = std::min(q.x1, int32_t(tijera.x + tijera.width));
+    const int32_t y1 = std::min(q.y1, int32_t(tijera.y + tijera.height));
+    if (x1 <= x0 || y1 <= y0) {
+      continue;
+    }
+    const DkScissor zona = {uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0)};
+    dkCmdBufSetScissors(cmd, 0, &zona, 1);
+    if (con_color) {
+      dkCmdBufClearColorFloat(cmd, 0, DkColorMask_RGBA, q.color[0], q.color[1], q.color[2], q.color[3]);
+    }
+    if (con_z || con_estencil) {
+      dkCmdBufClearDepthStencil(cmd, con_z, q.z, con_estencil ? 0xFF : 0, uint8_t(estencil & 0xFF));
+    }
+  }
+  dkCmdBufSetScissors(cmd, 0, &tijera, 1);
+  ++borrados_dibujados_;
+  return true;
 }
 
 void RenderDk::HacerBorradoPendiente(ImagenDk& destino) {

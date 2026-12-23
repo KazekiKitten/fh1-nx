@@ -4998,6 +4998,10 @@ void RenderDk::RefrescarCalientes() {
     cielo_pendiente_ = true;
     cielo_.hud = es_hud;
     ++cielo_aplazados_;
+  } else if (tipo == 8 && !con_indices && !con_sesgo && !en_oclusion && muestras_pase == 1 && desplazamiento == 0 &&
+             !info_vs.saltar_vs && !es_cubo_mip_directo &&
+             BorradoPorRectangulos(p, huella_ps, claves, mascaras, cuenta, viewport, renut, tijera)) [[unlikely]] {
+    ++dibujos_en_pase_;
   } else if (!perfilando_ && !info_vs.saltar_vs && !progreso_bloque_) [[likely]] {
     MarcarPasoBarrera(18);
     if (con_indices) {

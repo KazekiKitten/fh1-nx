@@ -429,6 +429,9 @@ class RenderDk final : public DestinosNativos {
   bool CopiaRepetida(const ImagenDk& origen, ImagenDk& destino, uint32_t x0, uint32_t y0, uint32_t ancho,
                      uint32_t alto, uint32_t dx, uint32_t dy, float escala, bool guardar);
   // A pending depth clear (ImagenDk::borrado_pendiente) recorded now on its own: before a copy or a swap reads it.
+  // The XDK's clears drawn as rectangles (fh1_dk_borrado_quad.h): true when it was given to the GPU as a clear.
+  bool BorradoPorRectangulos(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
+                             uint32_t cuenta, const float viewport[6], const EncuadreRenut& renut, const DkScissor& tijera);
   void HacerBorradoPendiente(ImagenDk& destino);
   // The rows of a clear: the useful area, if known.
   uint32_t AltoDeBorrado(const ImagenDk& destino) const;
@@ -1029,6 +1032,7 @@ class RenderDk final : public DestinosNativos {
     }
   }
   uint64_t borrados_saltados_ = 0;
+  uint64_t borrados_dibujados_ = 0;  // XDK clear rectangles given to the GPU as clears
   // Pixel shader variants in use (report): early depth, glow natural or soft.
   uint64_t dibujos_z_temprana_ = 0, dibujos_resplandor_ = 0;
   // fh1_dk_recorte_faros: headlight pool passes cut to their light, off screen, left full screen; pixels not drawn.
