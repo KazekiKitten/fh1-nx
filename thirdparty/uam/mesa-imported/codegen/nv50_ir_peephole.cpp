@@ -6862,6 +6862,113 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
+// FH1-nx (2026-12-24, uam patch 21): the same bits with fewer or cheaper instructions, after the last select pass.
+class ExactForms : public Pass
+{
+private:
+   virtual bool visit(BasicBlock *);
+   bool selectTest(Instruction *);
+
+   BuildUtil bld;
+};
+
+// Both sides of an equality shifted right by the same count: their unshifted words (the caller masks the low bits).
+static uint32_t
+sameShift(Value *&a, Value *&b)
+{
+   Instruction *x = a->getUniqueInsn(), *y = b->getUniqueInsn();
+   ImmediateValue m, n;
+   if (!x || !y || x->op != OP_SHR || y->op != OP_SHR || x->dType != TYPE_U32 || y->dType != TYPE_U32 ||
+       x->subOp || y->subOp || x->getPredicate() || y->getPredicate() || x->src(0).mod || y->src(0).mod ||
+       x->src(0).getFile() != FILE_GPR || y->src(0).getFile() != FILE_GPR || !x->src(1).getImmediate(m) ||
+       !y->src(1).getImmediate(n) || m.reg.data.u32 != n.reg.data.u32 || !m.reg.data.u32 || m.reg.data.u32 > 31)
+      return 0;
+   for (Instruction *shr : { x, y })
+      for (ValueRef *ref : shr->getDef(0)->uses)
+         if (!ref->getInsn() || ref->getInsn()->op != OP_SET)
+            return 0;  // the shift stays
+   a = x->getSrc(0);
+   b = y->getSrc(0);
+   return m.reg.data.u32;
+}
+
+// Patch 21. ICMP and FCMP compare their third source with zero themselves: a SET that only makes masks for selects is not
+// needed for a compare with zero, and an integer equality is a XOR (full rate, SET is half rate).
+bool
+ExactForms::selectTest(Instruction *set)
+{
+   if (set->getPredicate() || set->defCount() != 1 || set->srcCount() != 2 || set->subOp || set->fixed ||
+       set->flagsDef >= 0 || set->flagsSrc >= 0 || set->def(0).getFile() != FILE_GPR || set->getDef(0)->uses.empty())
+      return false;
+   const bool real = set->sType == TYPE_F32;
+   CondCode cc = set->asCmp()->setCond;
+   for (ValueRef *ref : set->getDef(0)->uses) {
+      Instruction *u = ref->getInsn();
+      if (!u || u->op != OP_SLCT || u->getSrc(2) != set->getDef(0) || u->src(2).mod || u->getSrc(0) == u->getSrc(2) ||
+          u->getSrc(1) == u->getSrc(2) || isFloatType(u->sType) || isFloatType(u->dType) || typeSizeof(u->dType) != 4 ||
+          (u->asCmp()->setCond != CC_NE && u->asCmp()->setCond != CC_EQ))
+         return false;
+      ImmediateValue arm;
+      if (real && u->src(1).getImmediate(arm) && (arm.reg.data.u32 & 0xfff))
+         return false;  // (FCMP's short immediate is a float's upper bits)
+   }
+
+   ImmediateValue zero;
+   const int z = set->src(1).getImmediate(zero) && !zero.reg.data.u32 ? 1 :
+                 set->src(0).getImmediate(zero) && !zero.reg.data.u32 ? 0 : -1;
+   Value *test;
+   if (real) {
+      if (z < 0 || set->src(z ^ 1).getFile() != FILE_GPR || set->src(z ^ 1).mod.abs() || (cc & 7) == 0 || (cc & 7) == 7 ||
+          cc > CC_GEU)
+         return false;
+      if ((z == 0) != bool(set->src(z ^ 1).mod.neg()))
+         cc = reverseCondCode(cc);
+      test = set->getSrc(z ^ 1);
+   } else {
+      if ((cc != CC_EQ && cc != CC_NE) || typeSizeof(set->sType) != 4 || set->src(0).mod || set->src(1).mod ||
+          set->src(0).getFile() != FILE_GPR)
+         return false;
+      if (z == 1) {
+         test = set->getSrc(0);
+      } else {
+         Value *a = set->getSrc(0), *b = set->getSrc(1);
+         const uint32_t shift = set->src(1).getFile() == FILE_GPR ? sameShift(a, b) : 0;
+         bld.setPosition(set, false);
+         test = bld.mkOp2v(OP_XOR, TYPE_U32, bld.getSSA(), a, b);
+         if (shift)
+            test = bld.mkOp2v(OP_AND, TYPE_U32, bld.getSSA(), test, bld.mkImm(~0u << shift));
+      }
+   }
+   while (!set->getDef(0)->uses.empty()) {
+      CmpInstruction *u = (*set->getDef(0)->uses.begin())->getInsn()->asCmp();
+      const bool inverse = u->setCond == CC_EQ;  // (the first side is for a mask of 0)
+      u->setSrc(2, test);
+      if (real) {
+         u->setCond = static_cast<CondCode>(inverse ? cc ^ 15 : cc);  // with unordered: NaN goes to the other side too
+         u->sType = u->dType = TYPE_F32;
+         u->ftz = set->ftz;
+      } else {
+         u->setCond = inverse ? inverseCondCode(cc) : cc;
+      }
+   }
+   return true;
+}
+
+bool
+ExactForms::visit(BasicBlock *bb)
+{
+   for (Instruction *i = bb->getEntry(), *next; i; i = next) {
+      next = i->next;
+      if (i->op == OP_SET) {
+         if (selectTest(i))
+            delete_Instruction(prog, i);
+      }
+   }
+   return true;
+}
+
+// =============================================================================
+
 bool
 Program::optimizeSSA(int level)
 {
@@ -6939,6 +7046,9 @@ Program::optimizeSSA(int level)
          fprintf(stderr, "SELARMS %u\n", arms.folded);
    }
    if (level >= 2 && getTarget()->getChipset() >= NVISA_GM107_CHIPSET && !(banjoFlags & 2147483648u)) {  // pgr3-nx (patch 16)
+      ExactForms forms;
+      if (!forms.run(this, false, true))
+         return false;
       ConversionFold fold;
       fold.masks = true;
       if (!fold.run(this, false, true))

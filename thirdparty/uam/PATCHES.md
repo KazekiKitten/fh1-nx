@@ -203,6 +203,11 @@ process per shader.
    an `if` that breaks moves into the arm that goes on (at most 4 deep, for the hardware's branch stack; a `break` that would need
    code twice stays a loop). The same instructions run in the same order for the same pixels.
 
+21. **Selects test a register themselves** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): ICMP and FCMP
+   compare their third source with zero; a SET whose mask only selects read is dropped for a compare with zero (`x > 0 ? a : b`
+   is one FCMP, NaN on the side it was), and an integer equality becomes the XOR of its sides (full rate; SET is half rate),
+   over the unshifted words when both sides were shifted right alike.
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).
