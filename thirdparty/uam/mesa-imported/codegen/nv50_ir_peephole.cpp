@@ -6916,6 +6916,9 @@ ExactForms::selectTest(Instruction *set)
        set->flagsDef >= 0 || set->flagsSrc >= 0 || set->def(0).getFile() != FILE_GPR || set->getDef(0)->uses.empty())
       return false;
    const bool real = set->sType == TYPE_F32;
+   // shortcut: no FCMP until tools/gpu_microbench shows on the console that it passes integer arms (denormals as floats) unchanged.
+   if (real)
+      return false;
    CondCode cc = set->asCmp()->setCond;
    for (ValueRef *ref : set->getDef(0)->uses) {
       Instruction *u = ref->getInsn();

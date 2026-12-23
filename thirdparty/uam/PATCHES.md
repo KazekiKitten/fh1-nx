@@ -209,6 +209,7 @@ process per shader.
    compare their third source with zero; a SET whose mask only selects read is dropped for a compare with zero (`x > 0 ? a : b`
    is one FCMP, NaN on the side it was), and an integer equality becomes the XOR of its sides (full rate; SET is half rate),
    over the unshifted words when both sides were shifted right alike.
+   The FCMP half is off (an early return): not proven on the console that integer arms pass through it unchanged.
 
 22. **One register for a constant and its negative** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): +-FLT_MAX
    around every division, +-0.5 and +-1: the second MOV32I goes and its readers (ADD, MUL, MAD, MIN, MAX, SET of f32) take the
