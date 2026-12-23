@@ -35,6 +35,8 @@ for d in default speech xmedia; do
   [ -f "${IMAGE[$d]}" ] || { echo "codegen_post: ${IMAGE[$d]} missing (run the generator with REXGLUE_DUMP_IMAGE)" >&2; exit 1; }
 done
 
+# The last rewrite comes out first: every other step reads and writes the form before it.
+for d in default speech xmedia; do $PY "$T/dform.py" --gen "$G/$d" --restore; done
 # Restore the late passes before any analysis pass runs (idempotent re-runs). inline_leaves first of all: the analyses do
 # not see REX_INL(sub_X) as a call, so on a second run dead_ctx_defs dropped the arguments of 10,486 calls (the
 # 2026-12-21 boot crash).
@@ -130,5 +132,7 @@ for d in default speech xmedia; do
 done
 # Last: loops the steps above made call-free (an inline memcpy) get the barrier they now need.
 $PY "$T/loop_barriers.py" "$G/default" "$G/speech" "$G/xmedia"
+# The very last rewrite: no other step knows its form.
+for d in default speech xmedia; do $PY "$T/dform.py" --gen "$G/$d"; done
 # A call whose argument was dropped as dead must not reach a build.
 $PY "$T/check_inlined_args.py" "$G/default"
