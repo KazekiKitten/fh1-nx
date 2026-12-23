@@ -942,11 +942,92 @@ def _breaks_outside_loops(text):
                 i += wm.end()
 
 
+_SWITCH_RE = re.compile(r'\n([ \t]*)switch \((_\d+|DK_FETCH_TYPE\d+ & 63u)\)\n\1\{')
+
+
+def pass_switchif(text):
+    """The format switch of a bound vertex fetch (`switch (DK_FETCH_TYPEk & 63u)` or of a variable) as if / else if / else,
+    when every case is a block ending in its only break (no fall-through). Mesa lowers a switch to a loop with a
+    fall-through flag, whose branches uam keeps even when the type is a constant of the variant (920-931); an if on a
+    constant is folded. The value is read, not computed, so the same case runs."""
+    def convert_switch(b, m):
+        ind, var = m.group(1), m.group(2)
+        open_i = b.index('{', m.end() - 1)
+        close_i = matching(b, open_i, '{', '}')
+        if close_i < 0:
+            return None
+        inner = b[open_i + 1:close_i]
+        pos = 0
+        cases = []  # ([labels], body or None for default)
+        labels = []
+        is_default = False
+        while True:
+            mm = re.match(r'\s*(case (\d+)u?:|default:)', inner[pos:])
+            if not mm:
+                break
+            if mm.group(1) == 'default:':
+                is_default = True
+            else:
+                labels.append(mm.group(2) + 'u')
+            pos += mm.end()
+            nm = re.match(r'\s*\{', inner[pos:])
+            if not nm:
+                continue  # several labels for one block
+            k = pos + nm.end() - 1
+            e = matching(inner, k, '{', '}')
+            if e < 0:
+                return None
+            blk = inner[k + 1:e]
+            st = _statements(blk)
+            if not st or blk[st[-1][0]:st[-1][1]].strip() != 'break;':
+                return None
+            head = blk[:st[-1][0]]
+            if _breaks_outside_loops(head):
+                return None
+            cases.append((labels, is_default, head))
+            labels, is_default = [], False
+            pos = e + 1
+        if inner[pos:].strip() or labels or not cases:
+            return None
+        out = ''
+        default = [c for c in cases if c[1]]
+        plain = [c for c in cases if not c[1]]
+        if len(default) > 1:
+            return None
+        for n, (labs, _, head) in enumerate(plain):
+            if not labs:
+                return None
+            cond = ' || '.join(f'({var}) == {lab}' for lab in labs)
+            kw = 'if' if n == 0 else 'else if'
+            out += f'{ind}{kw} ({cond})\n{ind}{{{head.rstrip()}\n{ind}}}\n'
+        if default:
+            head = default[0][2]
+            if plain:
+                out += f'{ind}else\n{ind}{{{head.rstrip()}\n{ind}}}\n'
+            else:
+                out += f'{ind}{{{head.rstrip()}\n{ind}}}\n'
+        return b[:m.start()] + '\n' + out.rstrip('\n') + b[close_i + 1:]
+
+    def body(b):
+        pos = 0
+        while True:
+            m = _SWITCH_RE.search(b, pos)
+            if not m:
+                return b
+            new = convert_switch(b, m)
+            if new is None:
+                pos = m.end()
+                continue
+            b = new
+            pos = m.start()
+    return map_main(text, body)
+
+
 def pass_dowhile(text):
     """SPIRV-Cross writes the early exits of Renut's shaders (the texture-array choice, the early alpha test, the main
     body's three fog / colour paths) as `do { ...; if (c) { ...; break; } ...; break; } while(false);`: uam compiles it
     as a loop (PBK, BRK, a loop for the value numbering of 2.26). When its breaks are only the last statement of ifs at
-    its top level (no else) and its last statement, it is if / else: `if (c) { A } else { rest }`, in a block of its
+    its top level (no else, their bodies the same again) and its last statement, it is if / else: `if (c) { A } else { rest }`, in a block of its
     own. The same statements run on each path in the same order."""
     def convert(body):
         stmts = _statements(body)
@@ -974,7 +1055,11 @@ def pass_dowhile(text):
                 if istmts and inner[istmts[-1][0]:istmts[-1][1]].strip() == 'break;' and not rest:
                     head = inner[:istmts[-1][0]]
                     if _breaks_outside_loops(head):
-                        return None
+                        # nested exits (a bound vertex fetch's sign / integer / normalised choice): the body is a do's body
+                        head = convert(inner)
+                        if head is None:
+                            return None
+                        head = '\n' + head
                     pieces.append(('exit', (ind, st[:p1 + 1], head)))
                     continue
             if _breaks_outside_loops(st):
@@ -3056,6 +3141,7 @@ PASSES = [
     ('alphamask', pass_alphamask),
     ('earlyhoist', pass_earlyhoist),
     ('ifmerge', pass_ifmerge),
+    ('switchif', pass_switchif),
     ('dowhile', pass_dowhile),
     ('selsame', pass_selsame),
     ('deadcomp', pass_deadcomp),
@@ -3086,12 +3172,12 @@ PASSES = [
 ]
 # The p4/p5/p6/p7 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
 # package for a build that does not specialise per draw (p2) stays what it was.
-OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant'}
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant', 'switchif'}
 DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
 # The passes for one stage only.
-STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
+STAGE_OF = {'switchif': 'vert', 'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):
