@@ -102,7 +102,9 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_sombra_minimo, true, "FH1",
                     "texturas. Misma imagen. Necesita la biblioteca con tfetch2DSombraMin. Se comprueba sola. false = "
                     "copiar como antes");
 REXCVAR_DECLARE(bool, fh1_nativo_pcf_barato);  // fh1_dk_dibujos.cpp
-REXCVAR_DEFINE_BOOL(fh1_nativo_frontal_perezoso, true, "FH1",
+// Off: opening the map samples the last front buffer after its target has changed. Nothing was kept of it, so one frame shows
+// the guest memory there (the legal text of the boot).
+REXCVAR_DEFINE_BOOL(fh1_nativo_frontal_perezoso, false, "FH1",
                     "Renderizador nativo (25/09, build 184): el Swap pinta el frontal desde su destino de render en vez "
                     "de copiarlo antes a la textura. Misma imagen; con FXAA se copia como siempre. false = copiar "
                     "siempre");
