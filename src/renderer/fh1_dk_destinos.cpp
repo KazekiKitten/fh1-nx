@@ -2377,15 +2377,35 @@ bool RenderDk::CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat for
   if (bytes >= (1ull << 31)) {
     return false;
   }
-  imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion));
-  if (!imagen.memoria && !resueltas_aparcadas_.empty()) {
-    // Reclaim parked resolved textures (e.g. previous DR scale when switching to MSAA) before failing softly.
-    for (auto& [clave_ap, r_ap] : resueltas_aparcadas_) {
-      OlvidarBandasDe(&r_ap.imagen);
-      DestruirImagen(r_ap.imagen);
+  const bool destino = (flags & DkImageFlags_UsageRender) != 0;
+  imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion), destino);
+  if (!imagen.memoria) {
+    imagen_rechazada_ = true;
+    // Free what is parked for the next requests: the memory comes back after the fence of this slot, so there is no retry
+    // here. First the targets of the other DR scale, which only save time when that scale returns.
+    for (auto* parque : {&destinos_aparcados_, &profundidades_aparcadas_}) {
+      for (auto it = parque->begin(); it != parque->end();) {
+        if (it->second.escala != escala_dr_) {
+          DestruirImagen(it->second);
+          it = parque->erase(it);
+        } else {
+          ++it;
+        }
+      }
     }
-    resueltas_aparcadas_.clear();
-    imagen.memoria = nucleo_.ReservarImagen(uint32_t(bytes), dkImageLayoutGetAlignment(&disposicion));
+    // Then the parked resolved textures (e.g. previous DR scale when switching to MSAA), only the idle ones: FH1's shadow
+    // map is parked and taken back every few frames, and freeing it made all shadows flicker.
+    constexpr uint64_t kFotogramasAparcada = 30;
+    for (auto it = resueltas_aparcadas_.begin(); it != resueltas_aparcadas_.end();) {
+      ImagenDk& aparcada = it->second.imagen;
+      if (aparcada.ultimo_uso_fotograma + kFotogramasAparcada < fotograma_) {
+        OlvidarBandasDe(&aparcada);
+        DestruirImagen(aparcada);
+        it = resueltas_aparcadas_.erase(it);
+      } else {
+        ++it;
+      }
+    }
   }
   if (!imagen.memoria) {
     Avisar(65, "an image was not made: the image heap has no room (fh1_dk_imagenes_max_mb); logged once, counted in rejections");
@@ -2817,6 +2837,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
     // SoltarDestinosEscalados frees the parked ones of the scales left behind.
     if (conservar) {
       r.escrita = false;
+      r.imagen.ultimo_uso_fotograma = fotograma_;
       auto aparcada = resueltas_aparcadas_.emplace(base, std::move(r));
       if (puede_arrastrar) {
         // std::unordered_multimap guarantees reference stability across subsequent erases of other elements.
@@ -5260,10 +5281,11 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
     return;
   }
   constexpr uint64_t kHolguraMinima = uint64_t(128) << 20;
-  if (nucleo_.HolguraImagenes() >= kHolguraMinima) {
+  // A refused image counts as low room: the free bytes may all be in pieces too small for a target.
+  if (nucleo_.HolguraImagenes() >= kHolguraMinima && !imagen_rechazada_) {
     return;
   }
-  siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps
+  imagen_rechazada_ = false;
   constexpr uint64_t kFotogramasInactivo = 300u;    // ~10 s unused
   uint32_t soltados = 0;
   uint64_t bytes = 0;
@@ -5293,6 +5315,7 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
   recortar(destinos_);
   recortar(profundidades_);
   if (soltados) {
+    siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps, only after a trim that freed something
     std::fill(std::begin(claves_pase_previo_), std::end(claves_pase_previo_), uint64_t{0});
     OlvidarEstado();
     REXLOG_INFO("[deko3d] RT cache trim: freed {} idle targets ({:.1f} MB, headroom {:.1f} MB)",
