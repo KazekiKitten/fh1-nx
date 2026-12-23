@@ -3850,3 +3850,6 @@ changed: their profile is stale until a new capture.
   out/pc-fh1sdk, building.md), on a copy of generated/default with dform, inline_leaves and prefetch_ahead restored; three
   recordings; tools/prefetch_tune.py with --model "--memory 200". Before the capture build: the rules change the code.
   **Not taken:** the trail (its helper takes 8-18 % of a core we do not have, and made PGR3 2.4 % slower) and fans.
+- 2026-12-24, pull requests 8 and 9 merged on GitHub (main 5d2c685) and merged back here; not built. When staging the next build,
+  the staged fh1nx.toml needs two changes, or it overrides the new defaults: `fh1_nativo_frontal_perezoso = true` -> false (PR 9:
+  no legal text when the map opens; costs about 0.33 ms of GPU) and the render thread's entry `825A6320:2E:all:pref2` -> `mask7`.
