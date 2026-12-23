@@ -5,7 +5,7 @@ set -euo pipefail
 BENCH_DIR="$(cd "$(dirname "$0")" && pwd)"
 FH1_ROOT="$(cd "$BENCH_DIR/../../.." && pwd)"
 PORT_ROOT="$(cd "$FH1_ROOT/.." && pwd)"
-SDK_DIR="$PORT_ROOT/sdk-fh1nx"
+SDK_DIR="${SDK_DIR:-$PORT_ROOT/sdk-fh1nx}"
 REPLAY_SRC="$FH1_ROOT/tools/switch/replay/source"
 RENDERER_DIR="$FH1_ROOT/src/renderer"
 APP_SRC="$FH1_ROOT/app/src"

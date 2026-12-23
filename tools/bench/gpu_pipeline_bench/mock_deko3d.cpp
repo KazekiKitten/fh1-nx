@@ -67,6 +67,7 @@ struct MemBlockImpl {
   DkGpuAddr gpu_addr = 0;
   uint32_t size = 0;
   uint32_t flags = 0;
+  bool prestada = false;  // the caller's storage (DkMemBlockMaker::storage): not freed here
 };
 
 struct DeviceImpl {
@@ -534,6 +535,40 @@ inline void FillTargetFromView(BoundTarget& t, const DkImageView* view) {
   t.gpu_addr = meta->gpu_addr;
 }
 
+
+// FH1_BENCH_TRACE=<file>: one line per target bind, clear, barrier, tiled-cache operation, copy, submit and draw of the
+// digested frames, to explain an intended change of the golden hash command by command (diff two traces).
+inline FILE* Traza() {
+  static FILE* f = [] {
+    const char* ruta = std::getenv("FH1_BENCH_TRACE");
+    return ruta ? std::fopen(ruta, "w") : nullptr;
+  }();
+  return g_digest_enabled ? f : nullptr;
+}
+inline void TrazaDestino(FILE* f, const char* que, const BoundTarget& t) {
+  if (t.bound) std::fprintf(f, " %s@%llx %ux%u f%u", que, (unsigned long long)(t.gpu_addr & 0xFFFFFFFFFull), t.dims[0], t.dims[1], uint32_t(t.format));
+}
+inline void TrazaPase(FILE* f, const char* que, const PipelineState& s) {
+  std::fprintf(f, "%s", que);
+  for (uint32_t i = 0; i < s.num_color; ++i) TrazaDestino(f, "C", s.color[i]);
+  TrazaDestino(f, "Z", s.depth);
+}
+inline void TrazaDibujo(const CmdBufImpl* cmd, const char* que, uint32_t prim, uint32_t n) {
+  FILE* f = Traza();
+  if (!f) return;
+  const PipelineState& s = cmd->state;
+  std::fprintf(f, "  %s p%u n%u vs%x fs%x:%llx sc %u,%u+%ux%u vp %.0f,%.0f+%.0fx%.0f z%d%d op%u s%d/%u/%u%u%u ref%u/%02x/%02x cw%x bl%x tex", que, prim, n, s.shaders[0].control_hash,
+               s.shaders[4].control_hash, (unsigned long long)(s.shaders[4].valid ? s.shaders[4].code_addr & 0xFFFFFFF : 0), s.scissors[0].x, s.scissors[0].y, s.scissors[0].width, s.scissors[0].height, s.viewports[0].x, s.viewports[0].y,
+               s.viewports[0].width, s.viewports[0].height, s.ds.depthTestEnable, s.ds.depthWriteEnable, uint32_t(s.ds.depthCompareOp), s.ds.stencilTestEnable, uint32_t(s.ds.stencilFrontCompareOp),
+               uint32_t(s.ds.stencilFrontFailOp), uint32_t(s.ds.stencilFrontDepthFailOp), uint32_t(s.ds.stencilFrontPassOp), s.stencil_ref[0], s.stencil_func_mask[0], s.stencil_mask[0], s.color_write.masks, s.color_state.blendEnableMask);
+  for (uint32_t m = s.tex_bound_mask[4], k = 0; m && k < 6; m &= m - 1, ++k) {
+    const uint32_t id = s.textures[4][__builtin_ctz(m)] & 0xFFFFFu;
+    const uint32_t* w = id < s.img_desc_count ? static_cast<const uint32_t*>(TranslateGpuAddr(cmd->device, s.img_desc_set + uint64_t(id) * sizeof(DkImageDescriptor), 32)) : nullptr;
+    if (w) std::fprintf(f, " %x%08x:%ux%u.f%u.s%u", w[1] & 0xF, w[0], w[3] & 0xFFFF, w[3] >> 16, w[2] & 0xFFFF, s.textures[4][__builtin_ctz(m)] >> 20);
+  }
+  std::fprintf(f, "\n");
+}
+
 }  // namespace
 
 namespace fh1::bench {
@@ -545,6 +580,7 @@ void MockDeko3dState::BeginFrame(bool capture_op_trace) {
   g_draw_count = 0;
   g_capture_op_trace = capture_op_trace;
   g_op_trace.clear();
+  if (FILE* f = Traza()) std::fprintf(f, "FRAME\n");
 }
 
 FrameCounters MockDeko3dState::GetFrameCounters() { return g_counters; }
@@ -616,6 +652,7 @@ DkMemBlock dkMemBlockCreate(DkMemBlockMaker const* maker) {
   if (!maker->storage) std::memset(ptr, 0, aligned_sz);
   auto* blk = new MemBlockImpl();
   blk->cpu_addr = ptr;
+  blk->prestada = maker->storage != nullptr;
   blk->size = maker->size;
   blk->flags = maker->flags;
   {
@@ -635,7 +672,7 @@ void dkMemBlockDestroy(DkMemBlock obj) {
     std::lock_guard<std::mutex> lock(g_last_device->mem_mu);
     g_last_device->blocks.erase(blk->gpu_addr);
   }
-  if (blk->cpu_addr) std::free(blk->cpu_addr);
+  if (blk->cpu_addr && !blk->prestada) std::free(blk->cpu_addr);
   delete blk;
 }
 
@@ -760,6 +797,7 @@ void dkCmdBufBarrier(DkCmdBuf obj, DkBarrier mode, uint32_t invalidateFlags) {
     uint64_t h = Mix64(uint64_t(mode), uint64_t(invalidateFlags));
     RecordSemanticOp(7, h);
   }
+  if (FILE* f = Traza()) std::fprintf(f, "BARRIER mode %u inval %x\n", uint32_t(mode), invalidateFlags);
 }
 
 void dkCmdBufBindShaders(DkCmdBuf obj, uint32_t stageMask, DkShader const* const shaders[], uint32_t numShaders) {
@@ -859,6 +897,10 @@ void dkCmdBufBindRenderTargets(DkCmdBuf obj, DkImageView const* const colorTarge
     cmd->state.color[i] = {};
   }
   FillTargetFromView(cmd->state.depth, depthTarget);
+  if (FILE* f = Traza()) {
+    TrazaPase(f, "PASS", cmd->state);
+    std::fprintf(f, "\n");
+  }
 }
 
 void dkCmdBufBindRasterizerState(DkCmdBuf obj, DkRasterizerState const* state) {
@@ -1080,9 +1122,10 @@ void dkCmdBufSetTileSize(DkCmdBuf obj, uint32_t w, uint32_t h) {
   cmd->state.tile_h = h;
 }
 
-void dkCmdBufTiledCacheOp(DkCmdBuf obj, DkTiledCacheOp) {
+void dkCmdBufTiledCacheOp(DkCmdBuf obj, DkTiledCacheOp op) {
   RecordCat(CmdCat::kOther);
   EmitWords(reinterpret_cast<CmdBufImpl*>(obj), 2);
+  if (FILE* f = Traza()) std::fprintf(f, "TILED op %u tile %ux%u\n", uint32_t(op), reinterpret_cast<CmdBufImpl*>(obj)->state.tile_w, reinterpret_cast<CmdBufImpl*>(obj)->state.tile_h);
 }
 
 void dkCmdBufClearColor(DkCmdBuf obj, uint32_t targetId, uint32_t clearMask, const void* clearData) {
@@ -1096,6 +1139,7 @@ void dkCmdBufClearColor(DkCmdBuf obj, uint32_t targetId, uint32_t clearMask, con
     if (targetId < cmd->state.num_color) FoldTarget(h, cmd->state.color[targetId]);
     RecordSemanticOp(3, h);
   }
+  if (FILE* f = Traza()) std::fprintf(f, "%s sc %u,%u+%ux%u\n", "  CLEARC", cmd->state.scissors[0].x, cmd->state.scissors[0].y, cmd->state.scissors[0].width, cmd->state.scissors[0].height);
 }
 
 void dkCmdBufClearDepthStencil(DkCmdBuf obj, bool clearDepth, float depthValue, uint8_t stencilMask,
@@ -1112,6 +1156,7 @@ void dkCmdBufClearDepthStencil(DkCmdBuf obj, bool clearDepth, float depthValue, 
     FoldTarget(h, cmd->state.depth);
     RecordSemanticOp(4, h);
   }
+  if (FILE* f = Traza()) std::fprintf(f, "%s sc %u,%u+%ux%u\n", "  CLEARZ", cmd->state.scissors[0].x, cmd->state.scissors[0].y, cmd->state.scissors[0].width, cmd->state.scissors[0].height);
 }
 
 void dkCmdBufDiscardColor(DkCmdBuf obj, uint32_t) { RecordCat(CmdCat::kClearCopy); EmitWords(reinterpret_cast<CmdBufImpl*>(obj), 2); }
@@ -1133,6 +1178,7 @@ void dkCmdBufDraw(DkCmdBuf obj, DkPrimitive prim, uint32_t vertexCount, uint32_t
     h = Mix64(h, (uint64_t(firstVertex) << 32) | firstInstance);
     RecordSemanticOp(1, h);
   }
+  TrazaDibujo(cmd, "draw", prim, vertexCount);
 }
 
 void dkCmdBufDrawIndirect(DkCmdBuf obj, DkPrimitive prim, DkGpuAddr indirect) {
@@ -1166,6 +1212,7 @@ void dkCmdBufDrawIndexed(DkCmdBuf obj, DkPrimitive prim, uint32_t indexCount, ui
     h = Mix64(h, firstInstance);
     RecordSemanticOp(2, h);
   }
+  TrazaDibujo(cmd, "drawi", prim, indexCount);
 }
 
 void dkCmdBufDrawIndexedIndirect(DkCmdBuf obj, DkPrimitive prim, DkGpuAddr indirect) {
@@ -1246,6 +1293,7 @@ void dkCmdBufCopyImage(DkCmdBuf obj, DkImageView const* srcView, DkImageRect con
     if (dstRect) h = Mix64(h, HashBytes(dstRect, sizeof(*dstRect)));
     RecordSemanticOp(5, h);
   }
+  if (FILE* f = Traza()) std::fprintf(f, "COPYIMAGE %ux%u\n", srcRect->width, srcRect->height);
 }
 
 void dkCmdBufBlitImage(DkCmdBuf obj, DkImageView const* srcView, DkImageRect const* srcRect,
@@ -1285,6 +1333,7 @@ void dkCmdBufCopyBufferToImage(DkCmdBuf obj, DkCopyBuf const*, DkImageView const
     if (dstRect) h = Mix64(h, HashBytes(dstRect, sizeof(*dstRect)));
     RecordSemanticOp(5, h);
   }
+  if (FILE* f = Traza()) std::fprintf(f, "UPLOAD %ux%u\n", dstRect->width, dstRect->height);
 }
 
 void dkCmdBufCopyImageToBuffer(DkCmdBuf obj, DkImageView const* srcView, DkImageRect const* srcRect,
@@ -1300,6 +1349,7 @@ void dkCmdBufCopyImageToBuffer(DkCmdBuf obj, DkImageView const* srcView, DkImage
     if (srcRect) h = Mix64(h, HashBytes(srcRect, sizeof(*srcRect)));
     RecordSemanticOp(5, h);
   }
+  if (FILE* f = Traza()) std::fprintf(f, "READBACK %ux%u\n", srcRect->width, srcRect->height);
 }
 
 void dkCmdBufReportCounter(DkCmdBuf obj, DkCounter, DkGpuAddr addr) {
@@ -1343,6 +1393,7 @@ void dkQueueSignalFence(DkQueue, DkFence*, bool) {}
 
 void dkQueueSubmitCommands(DkQueue, DkCmdList) {
   g_counters.queue_submits++;
+  if (FILE* f = Traza()) std::fprintf(f, "SUBMIT\n");
 }
 
 void dkQueueFlush(DkQueue) {
