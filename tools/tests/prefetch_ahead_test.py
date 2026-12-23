@@ -62,6 +62,24 @@ L2 = pa.one(TEXT.replace('r9.', 'll_r9.'), rules('82000008 lines 64\n'), set(), 
 check('a load into a loop local', 'REX_PF_LINES(ll_r9.u32, 0x82000008u, 64);' in L2)
 check('a rule at anything but a 32-bit integer load is left out', 0x8200000C not in done and len(done) == 3)
 check('restored to the byte', pa.one(out, {}, set(), True) == TEXT)
+# a jump table (four words without comments) before the label, and a function under another name after the end
+TABLE = '''DEFINE_REX_FUNC(sub_82000000) {
+\t// bctr 
+\tswitch (r11.u32) {
+\t}
+loc_82000014:
+\t// lwz r11,16(r31)
+\tr11.u64 = REX_LOAD_D_U32(r31.u32, 16);
+}
+
+DEFINE_REX_FUNC(ieee_sub_82000100) {
+\t// lwz r9,0(r3)
+\tr9.u64 = REX_LOAD_D_U32(r3.u32, 0);
+}
+'''
+done = set()
+L = pa.one(TABLE, rules('82000004 lines 0\n82000014 lines 0\n82000018 lines 0\n'), done, False).split('\n')
+check('the count: right after a jump table, over at the end', done == {0x82000014} and L[7] == '\tREX_PF_LINES(r11.u32, 0x82000014u, 0);')
 L = pa.one(TEXT, rules('82000010 array 4 0\n'), set(), False).split('\n')
 check('an array whose load overwrites its own address: in front of it',
       L[L.index('\tr31.u64 = REX_LOAD_D_U32(r31.u32, 1500);') - 1] == '\tREX_PF_ARRAY(r31.u32 + 1500, 0x82000010u, 4, 0);')

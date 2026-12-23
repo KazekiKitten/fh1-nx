@@ -315,6 +315,7 @@ def main():
             if before - best < a.least * start:
                 break
         pc = {number[s['path'], s['line']]: s for s in S if (s['path'], s['line']) in number}
+        address = {number[k]: '%08X' % x for x, k in at.items()}     # a rule of --start at a load these traces never reach
         rp.model = model.split()      # the judge sees every thread
         final = rp.run([[]] + [rules] + [rules[:k] + rules[k + 1:] for k in range(len(rules))], test)
         base, full = final[0], final[1]
@@ -323,7 +324,7 @@ def main():
             order = sorted(range(len(rules)), key=lambda k: -final[2 + k][0])
             for k in order:
                 x, t, _ = rules[k]
-                f.write('%s %s    # %s: without it %+.2f %% of the cycles\n' % (pc[x]['pc'], t, why.get(x, ''), 100 * (final[2 + k][0] - full[0]) / base[0]))
+                f.write('%s %s    # %s: without it %+.2f %% of the cycles\n' % (pc[x]['pc'] if x in pc else address[x], t, why.get(x, ''), 100 * (final[2 + k][0] - full[0]) / base[0]))
         print('%s: %d rules; on a trace the search did not see: %.2f %% of the cycles gone' % (a.out, len(rules), 100 * (base[0] - full[0]) / base[0]))
         print('  lines from the memory, which the other threads pay for: %+.0f %%' % (100 * (full[2] - base[2]) / max(1, base[2])))
         for th in sorted(base[1], key=lambda t: -base[1][t][0]):
