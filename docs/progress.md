@@ -3809,3 +3809,32 @@ app grafted (every FH1 source passes -fsyntax-only), post-codegen and the Switch
 - Checked: 7 renderer files compile for the console (syntax only), 10 host tests pass. **Not built, not seen on the console.**
 - PR #5's early release starts below 128 MB of room; the capture drive peaked at 379 of 736 MB, so it stays idle there.
 - Next build: `ninja -C out/switch/uam` first, then nx-wave3 with shaders_w9 + dksh_w9.
+
+### 2026-12-24: wave 9, everything before the build (no console number yet)
+
+W8 against W5 at equal draws: 3500-4000 draws 41.1 -> 38.4 ms, 4000-4500 42.7 -> 40.9, 4500-5100 44.4 -> 41.1; heavy
+windows still have p99 50-69 ms. The CPU limit is core contention: cores 0-2 are full, so only less work helps.
+
+Merged, each checked against the old code (host tests 42 of 42, command-stream golden, IR comparison of the shaders):
+
+- **Code generation:** functions with an indirect call get their PGO counts back (an empty asm where the instrumented
+  build called the census); D-form accesses split (`tools/dform.py`); one compare per indirect call; `FH1_PLAIN_STACK=ON`
+  for both builds (12 hot units: -4.95 % instructions, render functions -5.9 %).
+- **Natives:** ten functions in `app/src/fh1_marco_nativo.*` (`fh1_nativo_marco`).
+- **Decoder, recorder:** D3D list layout and prefetch (L2 misses 34,520 -> about 4,000 a frame in the cache model),
+  `RenderDk`'s per-draw members together (L1 misses 32.6 -> 17.3 a draw).
+- **GPU:** depth copies to R32F (`fh1_dk_copias_z_r32f`), the XDK's clear rectangles as clears
+  (`fh1_dk_borrados_dibujados`), no restore before a whole clear: about -2.1 ms expected.
+- **Shaders:** glsl_w10 (`switchif`, `faceabs`, `fltmaxcb`), uam patches 20 to 26 (the FCMP half of 21 off: whether the GPU
+  passes integer arms unchanged is not proven). About 1-2 % of the shader time expected.
+- **Audio, SDK:** eight open XMA codecs, exp10 table, the decoder stores only the context fields it changed, one count
+  per lwarx section, first-touch commit, NtReadFile order.
+- **LSFG:** the upstream version, a third less GPU work.
+- The render thread stays on cores 0-2 (`mask7`): the SDK fix would have let it onto core 3.
+
+`tools/codegen_post.sh` run twice changes about 50 functions: this tree was made by restoring the late passes, then
+`indirect_calls`, `direct_calls --redo`, `inline_leaves`, the late passes, `loop_barriers`, `dform`.
+
+The console must confirm: the picture (text, vertices and textures: the plain stack; shadows, headlights, motion blur: the
+depth copies), the R32F hashes of `tools/gpu_microbench`, audio, frame times against W8. `Dibujar` and `D3dListExecute`
+changed: their profile is stale until a new capture.
