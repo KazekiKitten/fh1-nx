@@ -942,11 +942,92 @@ def _breaks_outside_loops(text):
                 i += wm.end()
 
 
+_SWITCH_RE = re.compile(r'\n([ \t]*)switch \((_\d+|DK_FETCH_TYPE\d+ & 63u)\)\n\1\{')
+
+
+def pass_switchif(text):
+    """The format switch of a bound vertex fetch (`switch (DK_FETCH_TYPEk & 63u)` or of a variable) as if / else if / else,
+    when every case is a block ending in its only break (no fall-through). Mesa lowers a switch to a loop with a
+    fall-through flag, whose branches uam keeps even when the type is a constant of the variant (920-931); an if on a
+    constant is folded. The value is read, not computed, so the same case runs."""
+    def convert_switch(b, m):
+        ind, var = m.group(1), m.group(2)
+        open_i = b.index('{', m.end() - 1)
+        close_i = matching(b, open_i, '{', '}')
+        if close_i < 0:
+            return None
+        inner = b[open_i + 1:close_i]
+        pos = 0
+        cases = []  # ([labels], body or None for default)
+        labels = []
+        is_default = False
+        while True:
+            mm = re.match(r'\s*(case (\d+)u?:|default:)', inner[pos:])
+            if not mm:
+                break
+            if mm.group(1) == 'default:':
+                is_default = True
+            else:
+                labels.append(mm.group(2) + 'u')
+            pos += mm.end()
+            nm = re.match(r'\s*\{', inner[pos:])
+            if not nm:
+                continue  # several labels for one block
+            k = pos + nm.end() - 1
+            e = matching(inner, k, '{', '}')
+            if e < 0:
+                return None
+            blk = inner[k + 1:e]
+            st = _statements(blk)
+            if not st or blk[st[-1][0]:st[-1][1]].strip() != 'break;':
+                return None
+            head = blk[:st[-1][0]]
+            if _breaks_outside_loops(head):
+                return None
+            cases.append((labels, is_default, head))
+            labels, is_default = [], False
+            pos = e + 1
+        if inner[pos:].strip() or labels or not cases:
+            return None
+        out = ''
+        default = [c for c in cases if c[1]]
+        plain = [c for c in cases if not c[1]]
+        if len(default) > 1:
+            return None
+        for n, (labs, _, head) in enumerate(plain):
+            if not labs:
+                return None
+            cond = ' || '.join(f'({var}) == {lab}' for lab in labs)
+            kw = 'if' if n == 0 else 'else if'
+            out += f'{ind}{kw} ({cond})\n{ind}{{{head.rstrip()}\n{ind}}}\n'
+        if default:
+            head = default[0][2]
+            if plain:
+                out += f'{ind}else\n{ind}{{{head.rstrip()}\n{ind}}}\n'
+            else:
+                out += f'{ind}{{{head.rstrip()}\n{ind}}}\n'
+        return b[:m.start()] + '\n' + out.rstrip('\n') + b[close_i + 1:]
+
+    def body(b):
+        pos = 0
+        while True:
+            m = _SWITCH_RE.search(b, pos)
+            if not m:
+                return b
+            new = convert_switch(b, m)
+            if new is None:
+                pos = m.end()
+                continue
+            b = new
+            pos = m.start()
+    return map_main(text, body)
+
+
 def pass_dowhile(text):
     """SPIRV-Cross writes the early exits of Renut's shaders (the texture-array choice, the early alpha test, the main
     body's three fog / colour paths) as `do { ...; if (c) { ...; break; } ...; break; } while(false);`: uam compiles it
     as a loop (PBK, BRK, a loop for the value numbering of 2.26). When its breaks are only the last statement of ifs at
-    its top level (no else) and its last statement, it is if / else: `if (c) { A } else { rest }`, in a block of its
+    its top level (no else, their bodies the same again) and its last statement, it is if / else: `if (c) { A } else { rest }`, in a block of its
     own. The same statements run on each path in the same order."""
     def convert(body):
         stmts = _statements(body)
@@ -974,7 +1055,11 @@ def pass_dowhile(text):
                 if istmts and inner[istmts[-1][0]:istmts[-1][1]].strip() == 'break;' and not rest:
                     head = inner[:istmts[-1][0]]
                     if _breaks_outside_loops(head):
-                        return None
+                        # nested exits (a bound vertex fetch's sign / integer / normalised choice): the body is a do's body
+                        head = convert(inner)
+                        if head is None:
+                            return None
+                        head = '\n' + head
                     pieces.append(('exit', (ind, st[:p1 + 1], head)))
                     continue
             if _breaks_outside_loops(st):
@@ -2117,7 +2202,7 @@ def pass_constwords(text):
             return 'uvec4(0u)'
         return '0u' if len(sw) == 2 else 'uvec%d(0u)' % (len(sw) - 1)
     new = CONSTWORDS_RE.sub(sub, text)
-    new = new.replace('uintBitsToFloat(g_UboShared.v[83u].w)', FLT_MAX_LITERAL)
+    new = new.replace(FLT_MAX_WORD, FLT_MAX_LITERAL)
     return new
 
 
@@ -3039,6 +3124,80 @@ def pass_loopinv(text):
     return text[:a] + ''.join(out) + text[b:]
 
 
+_FACEABS_RE = re.compile(r' \* vec2\(dk_sel\(gl_FrontFacing, 1\.0, \(-1\.0\)\), 1\.0\)(, _\d+, _\d+\)\.xy\))')
+
+
+def pass_faceabs(text):
+    """Renut's vPos gives x the sign of the face; FH1's vignette takes `abs(vec4(E * vec2(face, 1.0), a, b).xy)`, and
+    |x * +-1| is |x|: the face read, its select and the product go (PS 278E4E2A, full screen)."""
+    def body(b):
+        def cut(m):
+            # the vec4( this factor ends is the operand of an abs(
+            p = _open_of(b, m.end() - len('.xy)') - 1)
+            return m.group(1) if p >= 0 and b[:p].endswith('abs(vec4') else m.group(0)
+        return _FACEABS_RE.sub(cut, b)
+    return map_main(text, body)
+
+
+def _open_of(s, close):
+    """index of the '(' that s[close] == ')' closes, or -1"""
+    d = 0
+    for i in range(close, -1, -1):
+        d += (s[i] == ')') - (s[i] == '(')
+        if not d:
+            return i
+    return -1
+
+
+FLT_MAX_WORD = 'uintBitsToFloat(g_UboShared.v[83u].w)'
+
+
+def pass_fltmaxcb(text):
+    """The guard constants of `clamp(x, -FLT_MAX, FLT_MAX)` are a literal since pass constwords: uam loads both into
+    registers (2 MOV32I, 2 GPRs for the whole shader), as FMNMX takes a constant-buffer operand and its negation but no
+    32-bit immediate. Read the word of the shared block again, which the renderer always writes as FLT_MAX.
+    Before that, two guards that cannot act go:
+    - `clamp(a * clamp(1.0 / b, -FM, FM), 0.0, 1.0)`: the inner min. An infinite reciprocal times a (0 * inf is 0: the
+      Xenos product) is 0 or +-inf, FM times a (at least 2^-126) is 0 or beyond +-4: the same after the saturation. The
+      max stays, for a NaN.
+    - `clamp(log2(abs(v.x)), -FM, FM)` of `v = max(w, vecN(0.00390625))`: the max. v is never NaN (max gives the
+      other operand) and its log2 at least -8."""
+    def body(b):
+        m = _FLTCLAMP_DEF_RE.search(b)
+        if not m:
+            return b
+        pmax, nmax = m.group(1), m.group(2)
+        tail = f', {nmax}, {pmax})'
+        pos = 0
+        while True:
+            k = b.find(' * clamp(1.0 / ', pos)
+            if k < 0:
+                break
+            pos = k + 1
+            i = k + len(' * clamp')
+            e = matching(b, i, '(', ')')
+            if e < 0 or not b[:e + 1].endswith(tail) or not b.startswith(', 0.0, 1.0)', e + 1):
+                continue
+            # from the outer clamp( to the product there is one operand, no sum: a product or a parenthesis
+            o = _open_of(b, e + len(', 0.0, 1.0)'))
+            if o < 0 or not re.search(r'(?<!\w)clamp$', b[:o]) or not _one_factor(b[o + 1:k]):
+                continue
+            b = b[:k] + ' * max(' + b[i + 1:e + 1 - len(tail)] + f', {nmax})' + b[e + 1:]
+        for v in re.findall(r'\n[ \t]*vec[234] (_\d+) = max\([^;\n]*, vec[234]\(0\.00390625\)\);', b):
+            if len(re.findall(r'\b' + v + r'(?:\.\w+)? (?:[-+*/]?=)(?!=)', b)) == 1:
+                b = re.sub(r'\bclamp\((log2\(abs\(' + v + r'\.[xyzw]\)\)), ' + nmax + ', ' + pmax + r'\)',
+                           lambda c: f'min({c.group(1)}, {pmax})', b)
+        # only as a last argument: FLT_MAX * 0.5 and the like stay folded
+        b = b.replace(tail, f', -{FLT_MAX_WORD}, {FLT_MAX_WORD})').replace(f', {pmax})', f', {FLT_MAX_WORD})')
+        return b.replace(f', {nmax})', f', -{FLT_MAX_WORD})')
+    return map_main(text, body) if 'g_UboShared' in text else text
+
+
+def _one_factor(s):
+    """s is a single name or a parenthesised expression"""
+    return bool(re.fullmatch(r'\w+(\.\w+)?', s)) or s.startswith('(') and matching(s, 0, '(', ')') == len(s) - 1
+
+
 PASSES = [
     ('scale1', pass_scale1),
     ('fragscale', pass_fragscale),
@@ -3056,6 +3215,7 @@ PASSES = [
     ('alphamask', pass_alphamask),
     ('earlyhoist', pass_earlyhoist),
     ('ifmerge', pass_ifmerge),
+    ('switchif', pass_switchif),
     ('dowhile', pass_dowhile),
     ('selsame', pass_selsame),
     ('deadcomp', pass_deadcomp),
@@ -3083,15 +3243,17 @@ PASSES = [
     ('fltclamp', pass_fltclamp),
     ('boundslot', pass_boundslot),
     ('invariant', pass_invariant),
+    ('faceabs', pass_faceabs),
+    ('fltmaxcb', pass_fltmaxcb),
 ]
 # The p4/p5/p6/p7 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
 # package for a build that does not specialise per draw (p2) stays what it was.
-OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant'}
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant', 'switchif', 'faceabs', 'fltmaxcb'}
 DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
 # The passes for one stage only.
-STAGE_OF = {'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
+STAGE_OF = {'switchif': 'vert', 'faceabs': 'frag', 'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):
