@@ -201,7 +201,9 @@ process per shader.
    `opt_constant_propagation.cpp`): Mesa makes a `switch` and a `do { } while (false)` a loop, so constants from before it did not
    go in and every `break` cost PBK / PCNT / BRK. A loop whose every path leaves in its first pass is now its body: the code after
    an `if` that breaks moves into the arm that goes on (at most 4 deep, for the hardware's branch stack; a `break` that would need
-   code twice stays a loop). The same instructions run in the same order for the same pixels.
+   code twice stays a loop, and so does one under a float compare, which Mesa would invert: wrong for a NaN). The same
+   instructions run in the same order for the same pixels. Test of 20 to 26: `tools/tests/uam_exact_forms_test.py`, with the
+   IR interpreter `tools/uam_ir_equiv.py` (old uam against new) and `tools/uam_hazards.py` (the final code's waits).
 
 21. **Selects test a register themselves** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): ICMP and FCMP
    compare their third source with zero; a SET whose mask only selects read is dropped for a compare with zero (`x > 0 ? a : b`
