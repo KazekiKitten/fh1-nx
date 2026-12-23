@@ -64,6 +64,7 @@ constexpr uint32_t kMaxBlendStates = 8;
 
 struct MemBlockImpl {
   void* cpu_addr = nullptr;
+  bool owns_cpu = false;  // false when the maker gave the storage (Nucleo frees its image chunks itself)
   DkGpuAddr gpu_addr = 0;
   uint32_t size = 0;
   uint32_t flags = 0;
@@ -616,6 +617,7 @@ DkMemBlock dkMemBlockCreate(DkMemBlockMaker const* maker) {
   if (!maker->storage) std::memset(ptr, 0, aligned_sz);
   auto* blk = new MemBlockImpl();
   blk->cpu_addr = ptr;
+  blk->owns_cpu = !maker->storage;
   blk->size = maker->size;
   blk->flags = maker->flags;
   {
@@ -635,7 +637,7 @@ void dkMemBlockDestroy(DkMemBlock obj) {
     std::lock_guard<std::mutex> lock(g_last_device->mem_mu);
     g_last_device->blocks.erase(blk->gpu_addr);
   }
-  if (blk->cpu_addr) std::free(blk->cpu_addr);
+  if (blk->owns_cpu) std::free(blk->cpu_addr);
   delete blk;
 }
 
