@@ -276,7 +276,4 @@ void DumpNow() {}
 void Stop() {}
 }  // namespace fh1nx::pgo
 
-// FH1_PGO=use keeps the call so the profile still matches the control flow (app/CMakeLists.txt); LTO removes it.
-extern "C" void RexIndirectCensus(unsigned, unsigned, unsigned) noexcept {}
-
 #endif
