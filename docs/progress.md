@@ -3853,3 +3853,10 @@ changed: their profile is stale until a new capture.
 - 2026-12-24, pull requests 8 and 9 merged on GitHub (main 5d2c685) and merged back here; not built. When staging the next build,
   the staged fh1nx.toml needs two changes, or it overrides the new defaults: `fh1_nativo_frontal_perezoso = true` -> false (PR 9:
   no legal text when the map opens; costs about 0.33 ms of GPU) and the render thread's entry `825A6320:2E:all:pref2` -> `mask7`.
+- 2026-12-24, the memory predictor's recording and search (go-ahead for these two only; the Switch builds still wait for one).
+  Recorder: Pinyon Shift 0.6.0 (9331e453) + sdk-pinyon 79d3e6f + its own codegen, in `out/census` (pinyon/ clone, build/, run.sh,
+  drive.fh1test); the census goes in through cmake/PinyonShiftRexGlue.cmake there. Runs the opening drive at 10-20 fps with the
+  real picture, 2,500-3,300 draws. `merge.py` joins recordings of several runs (sites by file:line, threads by what they run):
+  out/census/set/t1-t6.bin. The model has the busy threads waiting 29-46 % of their time, the console said about a third.
+  `tune.sh OUT` searches (t1-t3 learn, t4 is the test: another run, another place; t5 and t6 for a second judgement).
+  prefetch_tune.py `--natives`: no rule in a function our natives replace (natives_all.txt, 1,350).

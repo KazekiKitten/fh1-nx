@@ -189,6 +189,7 @@ def main():
     ap.add_argument('--logs', action='store_true', help='try the learned rules (log, logat) too: no gain on the console in Beautiful Katamari, docs/memory-predictor.md')
     ap.add_argument('--start', default='', help='begin with these rules instead of none')
     ap.add_argument('--earlier', type=int, default=0, help='also ask what told the addresses of the N sites that wait the most, anywhere before them')
+    ap.add_argument('--natives', default='', help='FH1-nx: addresses of functions hand-written code replaces, one a line: no rule goes into them')
     ap.add_argument('--least', type=float, default=0.0003, help='the share of all cycles a rule has to save')
     a = ap.parse_args()
     sys.stdout.reconfigure(line_buffering=True)      # into a file too: the search takes an hour, each find shows at once
@@ -198,6 +199,7 @@ def main():
         i, _, rest = l.strip().partition(' ')
         f, _, line = rest.rpartition(' ')
         number[f, int(line)] = int(i)
+    natives = set(open(a.natives).read().split()) if a.natives else set()
     part, where = a.out + '.part', {}     # the rules so far, for a look or for --start; gone when the search ends
 
     def save(rules):
@@ -251,6 +253,7 @@ def main():
                 sys.exit('prefetch_tune: only %.0f %% of the recorded accesses are loads or stores in %s: not the generated code the recorder was built from' % (100 * right / max(1, seen), a.gen))
             site = {(s['path'], s['line']): s for s in S}
             where.update((number[k], s['pc']) for k, s in site.items() if k in number and s['pc'])
+            native = {number[k] for k, s in site.items() if k in number and (s['func'] or '')[-8:] in natives}
             before = best
             if a.earlier:
                 top = sorted(((s['l2'], number.get((s['path'], s['line']))) for s in S if s['insn'] and re.match(r'l', s['insn'])), key=lambda x: -x[0])[:a.earlier]
@@ -274,6 +277,7 @@ def main():
                 else:
                     raw = walks(s, number) if own_walk else candidates(s, number, site)
                 cand = [[(x, t, me) for x, t in c] for c in raw]
+                cand = [c for c in cand if not any(x in native for x, _, _ in c)]
                 if not a.logs:
                     cand = [c for c in cand if not c[0][1].startswith('log')]
                 got = rp.run([rest + c for c in cand] or [[]])
