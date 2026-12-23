@@ -154,7 +154,8 @@ class Memory:
     """The same word for the same address: random floats, small ones and the edge values."""
     def __init__(self, seed):
         self.seed = seed
-        self.words = {}
+        # the shared block's FLT_MAX (v[83].w), which the renderer always writes
+        self.words = {('c3', 1340): 0x7f7fffff}
 
     def __call__(self, *key):
         v = self.words.get(key)
@@ -197,7 +198,8 @@ def parse(ir):
         m = re.match(r'BB:(\d+) ', line)
         if m:
             cur = int(m[1])
-            blocks[cur] = {'code': [], 'succ': []}
+            up = re.search(r'idom = BB:(\d+)', line)
+            blocks[cur] = {'code': [], 'succ': [], 'idom': int(up[1]) if up else None}
             order.append(cur)
             continue
         m = re.match(r'\s*-> BB:(\d+)', line)
@@ -248,8 +250,9 @@ def compile_line(text):
     head = items[:first]
     rest = items[first:]
     if dsts is None and head[0] != 'export':
-        d = rest.pop(0)
-        dsts = [d[2]]
+        # a fetch names its unit and sampler first
+        k = next(i for i, x in enumerate(rest) if not isinstance(x, str) and not (head[0][:3] == 'tex' and x[2][0] == '$'))
+        dsts = [rest.pop(k)[2]]
     mid = [x for x in rest if isinstance(x, str)]
     return ('op', head, dsts or [], mid, [x for x in rest if not isinstance(x, str)])
 
@@ -294,16 +297,17 @@ def run(program, mem, limit=200000):
                     if bool(v) == cond.startswith('not'):
                         continue
                 if kind in ('exit', 'discard'):
-                    return out if kind == 'exit' else {'discard': 1}
+                    if kind == 'discard':
+                        return {'discard': 1}
+                    # a pixel shader's outputs are the registers from $r0 on
+                    return out or {k: b(f(v)) if v & 0x7f800000 == 0x7f800000 else v
+                                   for k, v in regs.items() if re.fullmatch(r'\$r[0-7]', k)}
                 jump = target
                 break
             _, head, dsts, mid, src = ins
             name = head[0]
             if name == 'phi':
-                # its sources are in the reverse order of the printed predecessors
-                n = preds[cur]
-                assert len(n) == len(src), 'phi'
-                phis[dsts[0]] = regs.get(src[len(n) - 1 - n.index(prev)][2], 0)
+                phis[dsts[0]] = regs.get(src[preds[cur].index(prev)][2], 0)
                 continue
             if phis:
                 regs.update(phis)
@@ -447,10 +451,40 @@ def uam_ir(text, stage):
 
 
 def program(ir):
-    p = parse(ir)
-    for blk in p[0].values():
+    blocks, order, preds = parse(ir)
+    home = {}
+    for n, blk in blocks.items():
         blk['ops'] = [c for c in map(compile_line, blk['code']) if c]
-    return p
+        home.update((d, n) for c in blk['ops'] if c[0] == 'op' for d in c[2])
+
+    def reaches(reg, n):
+        while n is not None and n != home.get(reg):
+            n = blocks[n]['idom']
+        return n is not None
+
+    # the order of a phi's sources is not printed: the one in which every source's block dominates its predecessor
+    for n, blk in blocks.items():
+        phis = [c for c in blk['ops'] if c[0] == 'op' and c[1][0] == 'phi']
+        if phis:
+            assert all(len(c[4]) == len(preds[n]) for c in phis), 'phi'
+            left, way = preds[n][::-1], []
+            fits = [[q for q in left if all(reaches(c[4][i][2], q) for c in phis)] for i in range(len(left))]
+
+            def place(i):
+                if i == len(fits):
+                    return True
+                for q in fits[i]:
+                    if q not in way:
+                        way.append(q)
+                        if place(i + 1):
+                            return True
+                        way.pop()
+                return False
+
+            if not place(0):
+                raise RuntimeError(f'phi order of BB:{n}')
+            preds[n] = way
+    return blocks, order, preds
 
 
 def differences(old, new, stage, runs=40):

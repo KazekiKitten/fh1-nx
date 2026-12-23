@@ -86,6 +86,32 @@ def test_switchif():
     assert opt.pass_dowhile(old) == old
 
 
+PS = '''#version 460
+layout(binding = 1, std140) uniform P { vec4 v[256]; } g_UboPixel;
+layout(binding = 2, std140) uniform S { uvec4 v[85]; } g_UboShared;
+layout(location = 0) in vec4 a0;
+layout(location = 0) out vec4 o0;
+float dk_sel(bool c, float a, float b) { return c ? a : b; }
+void main()
+{
+    float _65 = 3.4028234663852886e+38;
+    float _66 = -_65;
+%s
+}
+'''
+
+
+def test_faceabs():
+    e = '(gl_FragCoord.xy - vec2(0.5)) * vec2(dk_sel(gl_FrontFacing, 1.0, (-1.0)), 1.0)'
+    old = PS % f'    o0 = abs(vec4({e}, _65, _66).xy).xyxy * a0;'
+    new = opt.pass_faceabs(old)
+    assert 'gl_FrontFacing' not in new
+    same(old, new, 'frag')
+    # the sign is used
+    old = PS % f'    o0 = vec4({e}, _65, _66).xyxy;'
+    assert opt.pass_faceabs(old) == old
+
+
 def test_diff_sees_a_change():
     old = '#version 460\nlayout(location = 0) in vec4 a;\nlayout(location = 0) out vec4 o;\n' \
           'void main()\n{\n    gl_Position = a;\n    precise vec4 t = a * a.x;\n    o = t + a.y;\n}\n'

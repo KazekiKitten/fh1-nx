@@ -3124,6 +3124,31 @@ def pass_loopinv(text):
     return text[:a] + ''.join(out) + text[b:]
 
 
+_FACEABS_RE = re.compile(r' \* vec2\(dk_sel\(gl_FrontFacing, 1\.0, \(-1\.0\)\), 1\.0\)(, _\d+, _\d+\)\.xy\))')
+
+
+def pass_faceabs(text):
+    """Renut's vPos gives x the sign of the face; FH1's vignette takes `abs(vec4(E * vec2(face, 1.0), a, b).xy)`, and
+    |x * +-1| is |x|: the face read, its select and the product go (PS 278E4E2A, full screen)."""
+    def body(b):
+        def cut(m):
+            # the vec4( this factor ends is the operand of an abs(
+            p = _open_of(b, m.end() - len('.xy)') - 1)
+            return m.group(1) if p >= 0 and b[:p].endswith('abs(vec4') else m.group(0)
+        return _FACEABS_RE.sub(cut, b)
+    return map_main(text, body)
+
+
+def _open_of(s, close):
+    """index of the '(' that s[close] == ')' closes, or -1"""
+    d = 0
+    for i in range(close, -1, -1):
+        d += (s[i] == ')') - (s[i] == '(')
+        if not d:
+            return i
+    return -1
+
+
 PASSES = [
     ('scale1', pass_scale1),
     ('fragscale', pass_fragscale),
@@ -3169,15 +3194,16 @@ PASSES = [
     ('fltclamp', pass_fltclamp),
     ('boundslot', pass_boundslot),
     ('invariant', pass_invariant),
+    ('faceabs', pass_faceabs),
 ]
 # The p4/p5/p6/p7 passes change what the renderer must write per draw (tools/tests/constwords_test.py): opt-in with --passes, so a
 # package for a build that does not specialise per draw (p2) stays what it was.
-OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant', 'switchif'}
+OPT_IN = {'fetchspec', 'vsepi', 'fetchendian', 'constwords', 'txqfold', 'deadbranch', 'tapsplit', 'blockfetch', 'blockfetch_fp16', 'fp16_final_comp', 'loopinv', 'localarr', 'localarr2', 'fltclamp', 'boundslot', 'invariant', 'switchif', 'faceabs'}
 DEFAULT = ','.join(name for name, _ in PASSES if name not in OPT_IN)
 
 
 # The passes for one stage only.
-STAGE_OF = {'switchif': 'vert', 'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
+STAGE_OF = {'switchif': 'vert', 'faceabs': 'frag', 'bonesel': 'vert', 'aw4': 'vert', 'lightbranch': 'frag', 'nullps': 'frag', 'gpr32': 'frag', 'earlyz': 'frag', 'txq': 'frag', 'alpha': 'frag', 'alphamask': 'frag', 'earlyhoist': 'frag', 'tess': 'vert', 'vsout': 'vert', 'vszero': 'vert', 'pszero': 'frag', 'fetchspec': 'vert', 'vsepi': 'vert', 'fetchendian': 'vert', 'txqfold': 'frag', 'deadbranch': 'frag', 'tapsplit': 'frag', 'blockfetch': 'frag', 'blockfetch_fp16': 'frag', 'fp16_final_comp': 'frag', 'loopinv': 'frag', 'boundslot': 'vert', 'invariant': 'vert'}
 
 
 def optimise(text, passes=DEFAULT, stage=None, name=None):
