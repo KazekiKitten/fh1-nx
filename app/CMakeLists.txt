@@ -594,6 +594,12 @@ elseif(FH1_PGO STREQUAL "use")
     set(_fh1_pgo "-fprofile-use=${_fh1_pgo_dir}" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}" -fprofile-correction
                  -fno-profile-values -fprofile-partial-training -Wno-missing-profile -Wno-coverage-mismatch
                  --param=max-inline-insns-auto=64 --param=inline-unit-growth=12)
+    # The instrumented build calls RexIndirectCensus at every indirect call site, which ends a basic block: without the
+    # same call here GCC drops the profile of the 5,837 functions that have one (29 % of the counts). LTO inlines its
+    # empty body away (src/fh1_pgo.cpp).
+    if(FH1_LTO)
+        target_compile_definitions(fh1nx_recomp PRIVATE FH1_PGO_GENERATE=1)
+    endif()
 elseif(FH1_PGO)
     message(FATAL_ERROR "FH1_PGO must be empty, generate or use (got ${FH1_PGO})")
 endif()
