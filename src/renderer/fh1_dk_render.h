@@ -76,6 +76,8 @@ struct ImagenDk {
   uint32_t capas = 1;  // 6 for a cubemap, the slices of a 3D texture
   uint32_t niveles = 1;
   bool profundidad = false;
+  bool z_en_color = false;  // R32F: a depth resolve kept as color (CopiarProfundidad); read as depth, never a target
+  bool EsZ() const { return profundidad || z_en_color; }
   bool viva = false;
   // Hardware-compressed image (DkImageFlags_HwCompression or a block-compressed format): the copy engine must not
   // read or write it (it neither decodes nor respects compressed kinds; see docs/progress.md, ninth console run).
@@ -399,10 +401,13 @@ class RenderDk final : public DestinosNativos {
     uint64_t fotograma_resolucion = UINT64_MAX;
     uint8_t indice_resolucion_fotograma = 0;
     bool escrita = false;
+    bool sin_r32 = false;  // read as bytes once: its copies stay Z24S8 (the stencil)
     bool en_cubo_directo = false;  // latest content resolved directly into cubemap slice (caras_cubo_directo_)
   };
   Resuelta* ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato, bool intercambio_rb,
-                            bool profundidad, int32_t sesgo = 0, float escala = 1.0f);
+                            bool profundidad, int32_t sesgo = 0, float escala = 1.0f, bool z_en_color = false);
+  const ImagenDk* DevolverProfundidad(uint32_t base);
+  const ImagenDk* AparcadaR32(uint32_t base, const ImagenDk& como) const;
   bool CrearImagen(ImagenDk& imagen, DkImageType tipo, DkImageFormat formato, uint32_t ancho, uint32_t alto,
                    uint32_t capas, uint32_t niveles, uint32_t flags, const char* que, uint32_t muestras = 1,
                    float escala = 1.0f);
@@ -1457,7 +1462,7 @@ class RenderDk final : public DestinosNativos {
                       uint32_t dx, uint32_t dy, float escala = 1.0f, bool borrara = false,
                       bool puede_intercambiar = false, bool* intercambio = nullptr, uint32_t base_destino = 0,
                       bool puede_frontal = false, bool* frontal_diferido = nullptr,
-                      bool puede_intercambiar_sin_borrado = false);
+                      bool puede_intercambiar_sin_borrado = false, const ImagenDk* resto = nullptr);
   bool EsContinuacionIntercambioSinBorrado(const ImagenDk& origen, const ImagenDk& destino, uint32_t x0, uint32_t y0,
                                            uint32_t ancho, uint32_t alto, uint32_t dx, uint32_t dy, float escala,
                                            bool borrara) const;

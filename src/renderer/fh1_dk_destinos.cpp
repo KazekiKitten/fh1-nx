@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include <unistd.h>  // fsync
@@ -84,6 +85,9 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_intercambiar_sin_borrado, true, "FH1",
                     "Renderizador nativo (20/09): intercambiar la imagen tambien cuando la orden de resolve no "
                     "borra el destino. Se lleva por delante la copia de 1600x1600 del segundo mapa de sombras "
                     "(2,4 ms reales). Si el juego dibuja encima sin borrar, se restaura");
+REXCVAR_DEFINE_BOOL(fh1_dk_copias_z_r32f, true, "FH1",
+                    "Renderizador deko3d: las copias de profundidad que no pueden ser un intercambio van a una textura "
+                    "R32F (sin gl_FragDepth). Misma imagen. false = a Z24S8, como antes");
 REXCVAR_DEFINE_INT32(fh1_nativo_reintentar_swap_fotogramas, 600, "FH1",
                     "Renderizador nativo: cada cuantos fotogramas se olvida la mascara no_intercambiar_mascara (que "
                     "bloquea para siempre el intercambio sin copia de una ranura de resolve que alguna vez necesito "
@@ -2207,7 +2211,7 @@ bool RenderDk::EsContinuacionIntercambioSinBorrado(const ImagenDk& origen, const
   if (borrara || !ancho || !alto) {
     return false;
   }
-  const uint32_t carril = destino.profundidad ? 1u : 0u;
+  const uint32_t carril = origen.profundidad ? 1u : 0u;
   const CadenaBandas& u = union_copia_[carril];
   if (!u.viva || !u.intercambio || !u.intercambio_sin_borrado) {
     return false;
@@ -2222,7 +2226,8 @@ bool RenderDk::EsContinuacionIntercambioSinBorrado(const ImagenDk& origen, const
 bool RenderDk::Copiar3DBandas(ImagenDk& origen, uint32_t x0, uint32_t y0, uint32_t ancho, uint32_t alto,
                               ImagenDk& destino, uint32_t dx, uint32_t dy, float escala, bool borrara,
                               bool puede_intercambiar, bool* intercambio, uint32_t base_destino, bool puede_frontal,
-                              bool* frontal_diferido, bool puede_intercambiar_sin_borrado) {
+                              bool* frontal_diferido, bool puede_intercambiar_sin_borrado,
+                              const ImagenDk* resto) {
   if (intercambio) {
     *intercambio = false;
   }
@@ -2230,10 +2235,17 @@ bool RenderDk::Copiar3DBandas(ImagenDk& origen, uint32_t x0, uint32_t y0, uint32
     *frontal_diferido = false;
   }
   static const bool activo = REXCVAR_GET(fh1_dk_copias_union);
+  // `resto`: what the texture held in its other format; the rows this copy leaves are brought first.
+  const auto traer_resto = [&](uint32_t filas) {
+    if (resto && (dx || dy || ancho < destino.ancho || filas < destino.alto)) {
+      Copiar3D(*resto, 0, 0, destino.ancho, destino.alto, destino, 0, 0, 1.0f);
+    }
+  };
   if (!activo || origen.muestras > 1 || !ancho || !alto) {
+    traer_resto(alto);
     return Copiar3D(origen, x0, y0, ancho, alto, destino, dx, dy, escala);
   }
-  const uint32_t carril = destino.profundidad ? 1u : 0u;
+  const uint32_t carril = origen.profundidad ? 1u : 0u;  // a depth copy into R32F too
   const int32_t desfase_x = int32_t(x0) - int32_t(dx), desfase_y = int32_t(y0) - int32_t(dy);
   CadenaBandas& u = union_copia_[carril];
   auto coincide_destino = [&](const CadenaBandas& pat, const ImagenDk* dst_ptr, uint32_t base_dst) {
@@ -2450,6 +2462,7 @@ bool RenderDk::Copiar3DBandas(ImagenDk& origen, uint32_t x0, uint32_t y0, uint32
     }
     alto_copia = pat_hallado->y_fin - y0;
   }
+  traer_resto(alto_copia);
   const bool ok = Copiar3D(origen, x0, y0, ancho, alto_copia, destino, dx, dy, escala);
   if (ok && pat_hallado && alto_copia > alto) {
     u = *pat_hallado;
@@ -2910,7 +2923,8 @@ ImagenDk* RenderDk::DestinoProfundidad(uint32_t base, uint32_t formato, uint32_t
 }
 
 RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato,
-                                              bool intercambio_rb, bool profundidad, int32_t sesgo, float escala) {
+                                              bool intercambio_rb, bool profundidad, int32_t sesgo, float escala,
+                                              bool z_en_color) {
   if (base == kMascaraSombras) {
     mascara_resuelta_en_ = fotograma_;
     g_mascara_sombras_vista.store(true, std::memory_order_relaxed);
@@ -2919,7 +2933,9 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
     Rechazar(9, "copy to a texture of size 0");
     return nullptr;
   }
-  DkImageFormat formato_host = profundidad ? DkImageFormat_Z24S8 : FormatoResuelta(formato);
+  DkImageFormat formato_host = z_en_color    ? DkImageFormat_R32_Float
+                               : profundidad ? DkImageFormat_Z24S8
+                                             : FormatoResuelta(formato);
   if (formato_host == DkImageFormat_None) {
     Rechazar(200 + formato, "copy format not supported yet");
     return nullptr;
@@ -2941,11 +2957,13 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   bool destruir_previa = false;
   int32_t sesgo_previo = 0;
   bool ya_era_resuelta_escrita = false;
+  bool sigue_z = false;  // depth before and now: never a cube face, so no memory texture changes
   if (auto it = resueltas_.find(base); it != resueltas_.end()) {
     Resuelta& r = it->second;
     ya_era_resuelta_escrita = r.escrita;
+    sigue_z = profundidad && r.imagen.EsZ();
     if (r.imagen.ancho == ancho && r.imagen.alto == alto && r.imagen.formato == formato_host &&
-        r.imagen.escala == escala) {
+        r.imagen.escala == escala && r.imagen.z_en_color == z_en_color) {
       if (r.formato_guest != formato || r.imagen.intercambio_rb != intercambio_rb) {
         ++generacion_resueltas_;  // changes the swizzle of an existing resolved texture only
       }
@@ -3014,7 +3032,8 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   // One this address had before, of this size and format: taken back (its image and descriptors as they were).
   for (auto [a, b] = resueltas_aparcadas_.equal_range(base); a != b; ++a) {
     const ImagenDk& im = a->second.imagen;
-    if (im.ancho == ancho && im.alto == alto && im.formato == formato_host && im.escala == escala) {
+    if (im.ancho == ancho && im.alto == alto && im.formato == formato_host && im.escala == escala &&
+        im.z_en_color == z_en_color) {
       Resuelta r = std::move(a->second);
       resueltas_aparcadas_.erase(a);
       r.formato_guest = formato;
@@ -3022,7 +3041,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
       // If base was already a written non-square resolved texture (e.g. 1CA95000 / 1DAC5000 alternating two sizes
       // every frame), every fetch to it is already tagged es_resuelta=true and no square cubemap face can match it;
       // bumping generacion_resueltas_ alone invalidates all resolved fetches without flushing 8,300 static textures.
-      if (!ya_era_resuelta_escrita || ancho == alto) {
+      if (!ya_era_resuelta_escrita || (ancho == alto && !sigue_z)) {
         ++generacion_texturas_;
       }
       ++generacion_resueltas_;
@@ -3034,7 +3053,8 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   // Color and depth resolved textures both use hardware compression when enabled (lossless Maxwell compression,
   // matching DestinoColor/DestinoProfundidad and keeping resolved color buffers compressed across post-process).
   const uint32_t flags =
-      profundidad ? DkImageFlags_UsageRender |
+      profundidad && !z_en_color
+          ? DkImageFlags_UsageRender |
                         (REXCVAR_GET(fh1_dk_compresion_profundidad) ? DkImageFlags_HwCompression : 0u)
                   : DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine |
                         (REXCVAR_GET(fh1_dk_compresion_color) ? DkImageFlags_HwCompression : 0u);
@@ -3047,10 +3067,11 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   }
   r.formato_guest = formato;
   r.imagen.intercambio_rb = intercambio_rb;
+  r.imagen.z_en_color = z_en_color;
   REXLOG_INFO("[deko3d] resolved texture at {:08X}, {}x{}, format {}{}{}", base, ancho, alto, formato,
-              profundidad ? " (depth)" : "",
+              z_en_color ? " (depth, as R32F)" : profundidad ? " (depth)" : "",
               escala != 1.0f ? fmt::format(", at {:.4f} of it (dynamic resolution)", escala) : std::string());
-  if (!ya_era_resuelta_escrita || ancho == alto) {
+  if (!ya_era_resuelta_escrita || (ancho == alto && !sigue_z)) {
     ++generacion_texturas_;  // that address is now sampled from the resolved texture
   }
   ++generacion_resueltas_;
@@ -3081,7 +3102,7 @@ const ImagenDk* RenderDk::ResueltaCompuesta(uint32_t base, uint32_t ancho, uint3
     const uint32_t desplazamiento = mosaico ? uint32_t(DesplazamientoMosaico2D(0, int32_t(k * h), pitch, log2_bytes))
                                             : k * h * (pitch << log2_bytes);
     p[k] = k ? TexturaResuelta((base + desplazamiento) & 0x1FFFFFFF) : primera;
-    if (!p[k] || p[k]->formato != primera->formato || p[k]->ancho != ancho || p[k]->alto != h ||
+    if (!p[k] || (p[k]->formato != primera->formato && !(p[k]->EsZ() && primera->EsZ())) || p[k]->ancho != ancho || p[k]->alto != h ||
         p[k]->escala != primera->escala) {
       return nullptr;
     }
@@ -3106,6 +3127,7 @@ const ImagenDk* RenderDk::ResueltaCompuesta(uint32_t base, uint32_t ancho, uint3
     REXLOG_INFO("[deko3d] texture {:08X} {}x{} from {} resolved pieces of {} rows{}", base, ancho, alto, piezas, h,
                 primera->profundidad ? " (depth)" : "");
   }
+  c.imagen.z_en_color = primera->z_en_color;
   c.imagen.sesgo = primera->sesgo;
   c.imagen.intercambio_rb = primera->intercambio_rb;
   if (c.fotograma != fotograma_) {
@@ -3232,6 +3254,40 @@ const ImagenDk* RenderDk::ResueltaBytesProfundidad(uint32_t base, const ImagenDk
     e.version = fuente.version;
   }
   return &e.imagen;
+}
+
+const ImagenDk* RenderDk::AparcadaR32(uint32_t base, const ImagenDk& como) const {
+  for (auto [a, b] = resueltas_aparcadas_.equal_range(base); a != b; ++a) {
+    const ImagenDk& im = a->second.imagen;
+    if (im.z_en_color && im.ancho == como.ancho && im.alto == como.alto && im.escala == como.escala) {
+      return &im;
+    }
+  }
+  return nullptr;
+}
+
+// A depth resolve kept as R32F that is fetched as bytes, whose stencil it does not have: back to the Z24S8 image the
+// copy would have gone to (its stencil is the one that image keeps), for good.
+const ImagenDk* RenderDk::DevolverProfundidad(uint32_t base) {
+  const auto it = resueltas_.find(base);
+  if (it == resueltas_.end() || !it->second.imagen.z_en_color) {
+    return nullptr;
+  }
+  const Resuelta antes = it->second;  // the copy only of its record: the image goes on, parked
+  Resuelta* r = ObtenerResuelta(base, antes.imagen.ancho, antes.imagen.alto, antes.formato_guest, false, true, 0,
+                                antes.imagen.escala);
+  const ImagenDk* r32 = r ? AparcadaR32(base, r->imagen) : nullptr;
+  if (!r32 || !Copiar3D(*r32, 0, 0, r->imagen.ancho, r->imagen.alto, r->imagen, 0, 0, 1.0f)) {
+    return nullptr;
+  }
+  r->no_intercambiar_mascara = antes.no_intercambiar_mascara;
+  r->fotograma_resolucion = antes.fotograma_resolucion;
+  r->indice_resolucion_fotograma = antes.indice_resolucion_fotograma;
+  r->sin_r32 = true;
+  r->escrita = true;
+  ++r->imagen.version;
+  InvalidarResueltasRapida();
+  return &r->imagen;
 }
 
 const ImagenDk* RenderDk::TexturaResuelta(uint32_t direccion) {
@@ -3513,7 +3569,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       if (resueltas_.find(base_textura) == resueltas_.end()) {
         for (const auto& [direccion, otra] : resueltas_) {
           const ImagenDk& im = otra.imagen;
-          if (direccion >= base_textura || im.profundidad || im.ancho != ancho_textura || im.alto != alto_destino) {
+          if (direccion >= base_textura || im.EsZ() || im.ancho != ancho_textura || im.alto != alto_destino) {
             continue;
           }
           // By guest format: a biased 8888 has a float image, but 4-byte guest texels.
@@ -4538,7 +4594,8 @@ void RenderDk::RestaurarContenido(ImagenDk& destino, bool para_resolver) {
   }
   const auto it = resueltas_.find(destino.resuelta_base);
   if (it == resueltas_.end() || it->second.imagen.ancho != destino.ancho || it->second.imagen.alto != destino.alto ||
-      it->second.imagen.formato != destino.formato || it->second.imagen.escala != destino.escala) {
+      (it->second.imagen.formato != destino.formato && !(it->second.imagen.z_en_color && destino.profundidad)) ||
+      it->second.imagen.escala != destino.escala) {
     return;  // unknown where it went: the target keeps what it has, as the Vulkan path
   }
   // fh1_nativo_sombra_minimo: the car pass of the shadow map, drawn over a cleared target instead.
@@ -4631,7 +4688,7 @@ void RenderDk::CopiarProfundidad(const RegistrosCopia& reg, uint32_t pitch, bool
   if (resueltas_.find(base) == resueltas_.end()) {
     for (const auto& [direccion, otra] : resueltas_) {
       const ImagenDk& im = otra.imagen;
-      if (!im.profundidad || im.ancho != pitch_destino || im.alto != alto_destino || base <= direccion) {
+      if (!im.EsZ() || im.ancho != pitch_destino || im.alto != alto_destino || base <= direccion) {
         continue;
       }
       bool hallada = false;
@@ -4651,8 +4708,68 @@ void RenderDk::CopiarProfundidad(const RegistrosCopia& reg, uint32_t pitch, bool
   const uint32_t formato_textura = ((info >> 16) & 0x1) ? 23 : 22;  // k_24_8_FLOAT : k_24_8
   // Its width as for color (the pitch is padded to 32 texels; see Copiar).
   const uint32_t ancho_textura = pitch_destino;  // FH1-nx: the pitch, as for color (Copiar)
+#ifndef FH1_REPLAY
+  const uint32_t bytes_z = pitch_destino * alto_destino * 4u;
+  const bool espera_z = forza::readback_wait::MatchesDepth(base, bytes_z) ||
+                        (base != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
+                         forza::readback_wait::MatchesDepth(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_z));
+#else
+  const bool espera_z = false;
+#endif
+  // A copy no swap can replace goes to R32F: no gl_FragDepth (0.35 ms instead of 0.76 at 1280x720). Every fetch of a
+  // depth resolve is unfiltered, and D24 -> float -> D24 gives each value back, so what they read is the same
+  // (tools/tests/run_z_r32f_test.sh).
+  static const bool copias_r32 = REXCVAR_GET(fh1_dk_copias_z_r32f) && REXCVAR_GET(fh1_dk_conservar_resueltas);
+  bool z_en_color = false, sin_r32 = false, era_r32 = false;
+  uint32_t mascara_swap = 0;
+  uint64_t fotograma_resolucion = UINT64_MAX;
+  uint8_t indice_resolucion = 0;
+  const bool cubre = x0 == 0 && y0 + banda == 0 && dx == 0 && dy == 0 && x1 >= int32_t(ancho_textura) &&
+                     y1 + banda >= int32_t(alto_destino) && profundidad->ancho >= ancho_textura &&
+                     profundidad->alto >= alto_destino;
+  // Its two images (Z24S8 and R32F) share the record of its resolves: the one resolved last has the newest.
+  const Resuelta* registro = nullptr;
+  const auto it_actual = resueltas_.find(base);
+  if (it_actual != resueltas_.end() && it_actual->second.imagen.EsZ()) {
+    registro = &it_actual->second;
+  } else {
+    const auto orden = [](const Resuelta& r) {
+      return std::tuple(r.fotograma_resolucion + 1, r.indice_resolucion_fotograma, r.no_intercambiar_mascara);
+    };
+    for (auto [a, b] = resueltas_aparcadas_.equal_range(base); a != b; ++a) {
+      const Resuelta& r = a->second;
+      if (r.imagen.EsZ() && r.imagen.ancho == ancho_textura && r.imagen.alto == alto_destino &&
+          r.imagen.escala == profundidad->escala && (!registro || orden(r) > orden(*registro))) {
+        registro = &r;
+      }
+    }
+  }
+  if (registro) {
+    era_r32 = registro->imagen.z_en_color;
+    sin_r32 = registro->sin_r32;
+    mascara_swap = registro->no_intercambiar_mascara;
+    fotograma_resolucion = registro->fotograma_resolucion;
+    indice_resolucion = registro->indice_resolucion_fotograma;
+  }
+  if (copias_r32 && !espera_z && !sin_r32 && profundidad->muestras <= 1) {
+    const uint32_t indice = fotograma_resolucion != fotograma_ ? 0u : std::min<uint32_t>(indice_resolucion + 1u, 31u);
+    // Whole: when this resolve of the frame has shown it cannot be swapped. A narrower one: from the texture's first.
+    z_en_color = cubre ? !borrara && ((mascara_swap >> indice) & 1u) != 0
+                       : uint32_t(x1 - x0) < ancho_textura && (era_r32 || !registro);
+  }
   Resuelta* resuelta = ObtenerResuelta(base, ancho_textura, alto_destino, formato_textura, false, true, 0,
-                                       profundidad->escala);  // dynamic resolution: a depth texture at its target's scale
+                                       profundidad->escala,  // dynamic resolution: a depth texture at its target's scale
+                                       z_en_color);
+  const ImagenDk* resto = nullptr;
+  if (resuelta) {
+    resuelta->sin_r32 = sin_r32;
+    resuelta->no_intercambiar_mascara = mascara_swap;
+    resuelta->fotograma_resolucion = fotograma_resolucion;
+    resuelta->indice_resolucion_fotograma = indice_resolucion;
+    if (era_r32 && !z_en_color && !cubre) {
+      resto = AparcadaR32(base, resuelta->imagen);
+    }
+  }
   // FH1-nx (diagnosis, the far shadow cascades): each depth copy destination once, with what it copies.
   if (copias_z_avisadas_.size() < 32 && copias_z_avisadas_.insert(base).second) {
     REXLOG_INFO("[deko3d] depth copy to {:08X} (pitch {}, height {}): rect {},{}..{},{} band {} from depth target "
@@ -4680,14 +4797,6 @@ void RenderDk::CopiarProfundidad(const RegistrosCopia& reg, uint32_t pitch, bool
   }
   AsegurarTrabajo();
   EmitirCieloPendiente();
-#ifndef FH1_REPLAY
-  const uint32_t bytes_z = pitch_destino * alto_destino * 4u;
-  const bool espera_z = forza::readback_wait::MatchesDepth(base, bytes_z) ||
-                        (base != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
-                         forza::readback_wait::MatchesDepth(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_z));
-#else
-  const bool espera_z = false;
-#endif
   // What is resolved must be the target's real content: a swap may have taken it away, a clear may be pending, the
   // useful area grows to what is read.
   const bool cont_sin_borrado_z =
@@ -4745,7 +4854,7 @@ void RenderDk::CopiarProfundidad(const RegistrosCopia& reg, uint32_t pitch, bool
   const uint64_t epoca_antes_copiar_z = copia_epoca_;
   // On the 3D engine (gl_FragDepth): compressed depth must not go through the copy engine.
   if (!Copiar3DBandas(*profundidad, uint32_t(x0), uint32_t(y0 + banda), ancho, alto, resuelta->imagen, dx, dy, 1.0f,
-                      borrara, puede_intercambiar, &intercambio, base, false, nullptr, sin_borrado_z)) {
+                      borrara, puede_intercambiar, &intercambio, base, false, nullptr, sin_borrado_z, resto)) {
     SombraMinimoCopiaDesde(*profundidad);
     if (profundidad->muestras > 1) {
       Rechazar(33, "a multisampled depth resolve could not be drawn (the multisampled copy shaders)");
