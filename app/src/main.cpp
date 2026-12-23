@@ -29,6 +29,7 @@
 #include "fh1_orphan_funcs.h"
 #include "fh1_perfil.h"
 #include "fh1_small_alloc.h"
+#include "ui/music.h"
 #include "live/live.h"
 
 #include "fh1_builtin_config.h"  // generated from app/fh1_switch_defaults.toml and app/fh1_switch.toml (CMake)
@@ -109,6 +110,11 @@ class Fh1NxApp : public rex::ReXApp {
                                [this] { return immediate_drawer(); }, [this] { return game_data_root(); }},
         config_path_);
     menu_->Instalar();
+    // Your music: the host music player (pinyon_shift_music* settings, AUDIO page), decoded on its own thread and
+    // mixed into SwitchAudioSystem's audout output; its cvar callbacks run on the UI thread.
+    pinyon_shift::music::Install([this](std::function<void()> task) {
+      if (window()) window()->app_context().CallInUIThreadDeferred(std::move(task));
+    });
   }
   // renut-nx's profiler window (fh1_show_profiler, the settings menu's DEVELOPER page).
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override { fh1::perfil::Instalar(drawer); }
@@ -120,6 +126,7 @@ class Fh1NxApp : public rex::ReXApp {
     }
   }
   void OnShutdown() override {
+    pinyon_shift::music::Shutdown();  // stops the player thread before the audio system and cvar registry go
     forza::LiveShutdown();
     fh1::fps_overlay::Apagar();
     menu_.reset();  // its host UI before the presenter and the drawer go

@@ -41,7 +41,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <unordered_map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -52,6 +52,15 @@ class Nucleo;
 class AlmacenGeometria {
  public:
   struct Entrada;
+
+  struct Slot {
+    uint32_t gen = 1;       // bumped on allocate, mutate, evict, and erase (never 0)
+    uint32_t pad = 0;
+    Entrada* entrada = nullptr;
+  };
+
+  inline const Slot* SlotDe(uint32_t id) const noexcept { return id < slots_.size() ? &slots_[id] : nullptr; }
+  inline uint32_t GeneracionSlot(uint32_t id) const noexcept { return id < slots_.size() ? slots_[id].gen : 0u; }
 
   struct Resultado {
     Entrada* entrada = nullptr;
@@ -198,12 +207,15 @@ class AlmacenGeometria {
   }
   // The draw binds it in work `trabajo` (the one being recorded).
   void Usar(Entrada* e, uint64_t trabajo);
+  // In-place trust-window revalidation for CompiledChunk: if fotograma <= e->confiar_hasta returns true;
+  // otherwise hashes the guest range and advances confiar_hasta when unchanged. Returns false on mutation.
+  bool RevalidarEntrada(Entrada* e, uint32_t fotograma);
 
   const Estadisticas& estadisticas() const { return estadisticas_; }
   DkGpuAddr gpu() const { return gpu_; }
   uint64_t bytes_usados() const { return bytes_usados_; }
   uint64_t bytes_total() const { return bytes_total_; }
-  size_t entradas() const { return tabla_.size(); }
+  size_t entradas() const { return tabla_vivos_; }
 
   struct alignas(64) Entrada {
     // --- Hot cache line (bytes 0..63): every field read/written by Buscar() fast path and Usar().
@@ -228,6 +240,7 @@ class AlmacenGeometria {
     bool fases_validas = false;    // fases[] describe the stored content (ranges of more than fases_ lines)
     bool sin_muestra = false;      // sample missed a change on this range: always full-hash it
     uint8_t fase_muestra = 0;      // next phase to check (rotates on every check, not by frame)
+    uint32_t slot_id = UINT32_MAX; // stable indirection slot index into AlmacenGeometria::slots_
     uint32_t fases[16] = {};       // the hash of each phase of its 64-byte lines (Huellas), folded to 32 bits
   };
 
@@ -266,6 +279,9 @@ class AlmacenGeometria {
   bool Terminado(uint64_t trabajo);
   void Desalojar(uint32_t necesarios);
   void BarrerIncremental();
+  uint32_t AsignarSlot(Entrada& e);
+  void InvalidarSlot(uint32_t id) noexcept;
+  void LiberarSlot(uint32_t id) noexcept;
 
   Nucleo* nucleo_ = nullptr;
   DkMemBlock bloque_ = nullptr;
@@ -282,7 +298,28 @@ class AlmacenGeometria {
     uint64_t trabajo;
   };
   std::deque<Pendiente> pendientes_;
-  std::unordered_map<uint64_t, Entrada> tabla_;
+  struct TablaHueco {
+    uint64_t clave = 0;
+    uint32_t idx = UINT32_MAX;
+    uint8_t estado = 0;  // 0 = empty, 1 = live, 2 = tombstone
+  };
+  static constexpr size_t kEntradasPorBloque = 256;
+  static constexpr size_t kTablaCapInicial = 65536;
+  Entrada& EntradaDe(uint32_t idx) noexcept {
+    return (*entradas_bloques_[idx / kEntradasPorBloque])[idx % kEntradasPorBloque];
+  }
+  uint32_t AlocarEntrada();
+  void LiberarEntrada(uint32_t idx) noexcept;
+  void RehashTabla(size_t nueva_cap);
+  Entrada* BuscarOInsertar(uint64_t clave, bool& nueva);
+  std::vector<std::unique_ptr<std::array<Entrada, kEntradasPorBloque>>> entradas_bloques_;
+  std::vector<uint32_t> entradas_libres_;
+  uint32_t entradas_usadas_ = 0;
+  std::vector<TablaHueco> tabla_hash_;
+  size_t tabla_vivos_ = 0;
+  size_t tabla_ocupados_ = 0;  // live + tombstones
+  std::vector<Slot> slots_;
+  std::vector<uint32_t> free_slots_;
   struct alignas(32) ConjuntoRapida {
     uint64_t clave0 = 0;
     Entrada* entrada0 = nullptr;

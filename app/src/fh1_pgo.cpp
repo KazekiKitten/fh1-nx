@@ -15,8 +15,10 @@
 
 #if defined(FH1_PGO_GENERATE)
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -46,9 +48,65 @@ constexpr auto kPeriod = std::chrono::minutes(2);
 
 std::mutex g_dump_mutex;  // one dump at a time (the thread, focus loss, exit)
 std::filesystem::path g_file;
+std::filesystem::path g_indirect_file;
 std::mutex g_thread_mutex;
 std::condition_variable g_wake;
 bool g_stop = false;
+
+// Wave 6-C2: lock-free indirect-call census table (~4 MB static BSS, zero heap allocs).
+constexpr uint32_t kIndirectSlots = 65536u;
+constexpr uint32_t kIndirectMask = kIndirectSlots - 1u;
+constexpr uint32_t kMaxProbe = 16u;
+struct IndirectSite {
+  std::atomic<uint64_t> key{0};
+  std::atomic<uint64_t> total{0};
+  std::atomic<uint32_t> targets[3]{};
+  std::atomic<uint64_t> counts[3]{};
+};
+IndirectSite g_indirect_table[kIndirectSlots];
+
+inline uint32_t HashIndirectKey(uint64_t key) noexcept {
+  uint64_t h = key;
+  h ^= h >> 30;
+  h *= 0xBF58476D1CE4E5B9ull;
+  h ^= h >> 27;
+  h *= 0x94D049BB133111EBull;
+  h ^= h >> 31;
+  return static_cast<uint32_t>(h) & kIndirectMask;
+}
+
+void DumpIndirectLocked() {
+  if (g_indirect_file.empty()) return;
+  std::filesystem::path temporary = g_indirect_file;
+  temporary += ".tmp";
+  std::FILE* fp = std::fopen(temporary.string().c_str(), "wb");
+  if (!fp) return;
+  for (uint32_t i = 0; i < kIndirectSlots; ++i) {
+    const uint64_t key = g_indirect_table[i].key.load(std::memory_order_acquire);
+    if (!key) continue;
+    const uint64_t total = g_indirect_table[i].total.load(std::memory_order_relaxed);
+    if (!total) continue;
+    const uint32_t fn = static_cast<uint32_t>((key & ~(1ull << 63)) >> 20);
+    const uint32_t site = static_cast<uint32_t>(key & 0xFFFFFu);
+    std::fprintf(fp, "%08X %u %llu", fn, site, static_cast<unsigned long long>(total));
+    for (int k = 0; k < 3; ++k) {
+      const uint32_t t = g_indirect_table[i].targets[k].load(std::memory_order_relaxed);
+      const uint64_t c = g_indirect_table[i].counts[k].load(std::memory_order_relaxed);
+      if (t && c) {
+        std::fprintf(fp, " %08X:%llu", t, static_cast<unsigned long long>(c));
+      }
+    }
+    std::fputc('\n', fp);
+  }
+  const bool closed = std::fclose(fp) == 0;
+  if (!closed) return;
+  std::error_code ec;
+  std::filesystem::rename(temporary, g_indirect_file, ec);
+  if (ec) {
+    std::filesystem::remove(g_indirect_file, ec);
+    std::filesystem::rename(temporary, g_indirect_file, ec);
+  }
+}
 #if defined(__SWITCH__)
 Thread g_switch_thread{};
 bool g_switch_thread_started = false;
@@ -111,6 +169,7 @@ void DumpNow() {
     std::filesystem::remove(g_file, ec);
     std::filesystem::rename(temporary, g_file, ec);
   }
+  DumpIndirectLocked();
 }
 
 void Start() {
@@ -123,6 +182,7 @@ void Start() {
     temporary += ".tmp";
     if (!std::filesystem::exists(candidate, ec) && !std::filesystem::exists(temporary, ec)) {
       g_file = candidate;
+      g_indirect_file = folder / ("fh1_indirect_" + std::to_string(n) + ".txt");
       break;
     }
   }
@@ -167,6 +227,46 @@ void Stop() {
 }
 
 }  // namespace fh1nx::pgo
+
+extern "C" void RexIndirectCensus(unsigned function, unsigned site, unsigned target) noexcept {
+  using namespace fh1nx::pgo;
+  const uint64_t key = (uint64_t(function) << 20) | (uint64_t(site & 0xFFFFFu)) | (1ull << 63);
+  const uint32_t base_idx = HashIndirectKey(key);
+  IndirectSite* slot = nullptr;
+  for (uint32_t p = 0; p < kMaxProbe; ++p) {
+    IndirectSite& s = g_indirect_table[(base_idx + p) & kIndirectMask];
+    uint64_t cur = s.key.load(std::memory_order_acquire);
+    if (cur == key) {
+      slot = &s;
+      break;
+    }
+    if (cur == 0) {
+      if (s.key.compare_exchange_strong(cur, key, std::memory_order_acq_rel, std::memory_order_acquire) ||
+          cur == key) {
+        slot = &s;
+        break;
+      }
+    }
+  }
+  if (!slot) return;
+  slot->total.fetch_add(1, std::memory_order_relaxed);
+  if (!target) return;
+  for (int k = 0; k < 3; ++k) {
+    uint32_t cur = slot->targets[k].load(std::memory_order_relaxed);
+    if (cur == target) {
+      slot->counts[k].fetch_add(1, std::memory_order_relaxed);
+      return;
+    }
+    if (cur == 0) {
+      if (slot->targets[k].compare_exchange_strong(cur, target, std::memory_order_relaxed,
+                                                   std::memory_order_relaxed) ||
+          cur == target) {
+        slot->counts[k].fetch_add(1, std::memory_order_relaxed);
+        return;
+      }
+    }
+  }
+}
 
 #else  // not the instrumented build
 

@@ -162,6 +162,14 @@ struct TexturaDk {
   uint32_t muestras_seguidas = 0;
   uint32_t aplazamientos = 0;
   uint64_t bytes = 0;
+  // W6-A2: per-texture slot handle + metadata for zero-expiry in-place revalidation.
+  uint32_t slot_id = UINT32_MAX;
+  uint32_t dir_base_phys = 0;
+  uint64_t ext_base = 0;
+  uint32_t dir_mips_phys = 0;
+  uint64_t ext_mips = 0;
+  uint64_t clave_tex = 0;
+  bool es_bc_grande = false;
   // A cubemap of resolved faces: the version of each face it holds, by level (FH1-nx: its mips, level * 6 + face).
   std::array<uint64_t, 6 * 16> caras_version{};
 };
@@ -203,6 +211,8 @@ struct EntradaVerticesDk {
   uint64_t hash_atributos = 0;  // layout hash of atributos[0..n_atributos)
   uint64_t hash_bufers = 0;     // layout hash of estado_bufers[0..enlaces.size())
   uint32_t mascara_fetch = 0;   // bit a set: atributos[a] is fetched (not fixed); built once with the hash above
+  uint32_t id_atributos = 0;    // canonical layout ID for atributos[0..n_atributos) (0 = empty)
+  uint32_t id_bufers = 0;       // canonical layout ID for estado_bufers[0..enlaces.size()) (0 = empty)
 };
 
 // FH1-nx: the host format of a guest color render target format; DkImageFormat_None if not supported yet.
@@ -251,6 +261,24 @@ class RenderDk final : public DestinosNativos {
                             double& peor_ms) const override;
   void CostePresentar(uint64_t coste[12]) const override;
 
+  // R6: CompiledChunk fast-path replay overrides (fh1_dk_dibujos.cpp).
+  ChunkReplayOut IntentarReproducirChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                                         const ChunkReplayContext& ctx) override;
+  bool EmpezarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                           const ChunkReplayContext& ctx) override;
+  void NotificarFloatWritesAntesDeDibujoChunk(uint32_t fw_begin, uint32_t fw_end,
+                                              const uint64_t written_state_mask[16],
+                                              const uint64_t written_high_mask[5]) override;
+  bool FinalizarCapturaChunk(ChunkEndDesc&& desc) override;
+  void AbortarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                           uint32_t motivo) override;
+  void CancelarCapturaChunk() override {
+    captura_chunk_.activo = false;
+    captura_chunk_.abortado = false;
+  }
+  void InvalidarChunksEnRango(const uint32_t* base, size_t word_count) override;
+  CompiledChunkStats EstadisticasChunks() const override { return chunk_stats_; }
+
  private:
   // ---- Frames and work slots (fh1_dk_destinos.cpp)
   // Opens a work slot if none is open: everything recorded goes into one.
@@ -260,8 +288,12 @@ class RenderDk final : public DestinosNativos {
   // The upload ring of the slot is full: submit and continue in the next slot.
   bool CambiarDeRanura();
   // Everything the draw path remembers having emitted is forgotten: the next draw emits its state again. After a
-  // new command list, a clear, a copy, the output pass.
+  // new command list, the output pass, or a target/swap transition.
   void OlvidarEstado();
+  // Targeted invalidation after clears (BindRenderTarget(s) + SetScissors + Clear* only).
+  void OlvidarTrasBorrado();
+  // Targeted invalidation after Copiar3D / CopiarCarasCubo3D.
+  void OlvidarTrasCopia3D(bool con_tex1);
   // Recorded before anything of a frame's first slot: what the previous frame's output sampled is read, and the
   // tiled cache stays off (deko3d never writes it: HowToDeko3d.md, section 6, item 7).
   void InicioDeTrabajo();
@@ -511,7 +543,9 @@ class RenderDk final : public DestinosNativos {
   uint64_t sm_dibujos_coches_ = 0, sm_dibujos_no_exactos_ = 0, sm_lecturas_minimo_ = 0, sm_lecturas_si_misma_ = 0;
   uint64_t sm_lecturas_normales_ = 0, sm_lecturas_a_destiempo_ = 0, sm_lecturas_incapaces_ = 0;
   uint64_t intercambios_ = 0, restauraciones_ = 0, borrados_aplazados_ = 0, cubos_refrescados_ = 0;
+  uint64_t cubo_directo_copias_ = 0, cubo_mip_directos_ = 0, cubo_pingpongs_ = 0;
   uint64_t informe_intercambios_ = 0, informe_restauraciones_ = 0, informe_cubos_ = 0, informe_cielos_ = 0;
+  uint64_t informe_cubo_directo_copias_ = 0, informe_cubo_mip_directos_ = 0, informe_cubo_pingpongs_ = 0;
   bool Rechazar(uint32_t causa, const char* texto);
   void Avisar(uint32_t causa, const char* texto);
 
@@ -603,7 +637,42 @@ class RenderDk final : public DestinosNativos {
   };
   std::unordered_map<uint32_t, DestinoCaraCubo> caras_cubo_directo_;
   std::unordered_set<uint32_t> caras_cubo_bloqueadas_;
+  // W3-4: spare backing images for cubemap scratch render targets so consecutive direct-slice resolves ping-pong
+  // and avoid WAR fragment barriers between CopiarCarasCubo3D's read and the next slice's clear/draw.
+  struct CuboPingPong {
+    ImagenDk imagen;
+    uint32_t ancho_sucio = 0;  // dirty rect written into `imagen` before its last swap-out
+    uint32_t alto_sucio = 0;
+  };
+  std::unordered_map<ImagenDk*, CuboPingPong> cubo_pingpong_;
+  void SoltarCuboPingPong(const ImagenDk* destino);
   void MaterializarCaraCubo2D(uint32_t base);
+  void LimpiarCarasCuboDe(uint64_t clave_cubo, uint32_t min_nivel = 0);
+  // W4-2: direct-to-cubemap-slice mip-chain rendering for n1479 (eliminates scratch RT + CopiarCarasCubo3D + clear).
+  struct CuboSliceLeido {
+    bool valido = false;
+    uint64_t clave_cubo = 0;
+    uint64_t serie_cubo = 0;
+    uint8_t nivel = 0;
+    uint8_t cara = 0;
+    uint16_t ancho = 0;
+    uint16_t alto = 0;
+    uint32_t ranura = 0;
+  };
+  CuboSliceLeido slice_leido_en_dibujo_{};
+  bool rastrear_slice_cubo_ = false;
+  struct CuboRenderDirecto {
+    bool activo = false;
+    ImagenDk* destino_scratch = nullptr;
+    uint64_t clave_cubo = 0;
+    uint64_t serie_cubo = 0;
+    uint8_t nivel = 0;
+    uint8_t cara = 0;
+    uint16_t ancho = 0;
+    uint16_t alto = 0;
+  };
+  CuboRenderDirecto cubo_render_directo_{};
+  void MaterializarCuboRenderDirecto(const ImagenDk* destino_o_null);
   // SMAA on the output (fh1_dk_smaa.cpp): origen (ancho x alto) smoothed into smaa_salida_, or directly into
   // destino_directo (ancho_salida x alto_salida, with optional DR upscale, clamped sharpen, and inline gamma ramp)
   // to skip the extra full-screen output pass at both 1.0x and dynamic resolution.
@@ -707,16 +776,46 @@ class RenderDk final : public DestinosNativos {
   };
   static_assert(sizeof(EntradaDrawVs) == 56, "EntradaDrawVs compact 56-byte entry");
   static_assert(sizeof(EntradaDrawPs) == 32, "EntradaDrawPs compact 32-byte entry");
+  struct EntradaDrawVsMru {
+    EntradaDrawVs dvs{};
+    uint64_t bool_gen = 0;
+  };
+  struct EntradaDrawPsMru {
+    EntradaDrawPs dps{};
+    uint64_t pase_serie = UINT64_MAX;
+    uint64_t bool_gen = 0;
+    uint32_t mascaras = UINT32_MAX;
+    uint32_t mezclas[4] = {};
+    uint8_t depth_write_raw = 0xFFu;
+    uint8_t valido = 0;
+  };
   std::array<EntradaDrawVs, 2048> cache_draw_vs_{};
   std::array<EntradaDrawPs, 2048> cache_draw_ps_{};
+  std::array<EntradaDrawVsMru, 4> dvs_mru_{};
+  std::array<EntradaDrawPsMru, 4> dps_mru_{};
+  // Logical MRU order -> physical slot, for both draw MRUs (Wave 7-1): hits/register rotate 4 index bytes
+  // instead of shifting 56 B / ~64 B entries. Physical slot reused on register is orden_[3] before rotation.
+  std::array<uint8_t, 4> dvs_mru_orden_{0, 1, 2, 3};
+  std::array<uint8_t, 4> dps_mru_orden_{0, 1, 2, 3};
   EntradaDrawVs ultimo_dvs_{};
   EntradaDrawVs previo_dvs_{};  // 1-entry L1 secondary before 96 KB cache_draw_vs_
   uint64_t ultimo_dvs_bool_gen_ = 0;
+  // Wave 7-1: packed-boolean cache (per VS/PS span, keyed by span identity + generacion_booleanos).
+  struct CacheBooleanosPlano {
+    const uint16_t* datos = nullptr;
+    size_t n = 0;
+    uint64_t gen = 0;
+    uint16_t bits = 0;
+    bool valido = false;
+  };
+  CacheBooleanosPlano cache_bool_vs_, cache_bool_ps_;
   EntradaDrawPs ultimo_dps_{};
   EntradaDrawPs previo_dps_{};  // 1-entry L1 secondary before 64 KB cache_draw_ps_
   uint64_t ultimo_dps_pase_serie_ = UINT64_MAX;
   uint64_t ultimo_dps_bool_gen_ = 0;
   uint32_t ultimo_dps_mascaras_ = UINT32_MAX;
+  uint32_t ultimo_dps_mezclas_[4] = {};
+  uint32_t ultimo_dps_depth_write_raw_ = UINT32_MAX;
   bool ultimo_dps_rapido_valido_ = false;
   bool provisionales_pendientes_ = false;
   uint32_t generacion_shaders_ = 1;
@@ -731,7 +830,9 @@ class RenderDk final : public DestinosNativos {
                                          bool* tiene_resuelta_out, uint32_t (*txq_dims_out)[4],
                                          uint32_t& tex0_ancho, uint32_t& tex0_alto,
                                          uint32_t& tex0_formato, uint32_t& tex0_sampler,
-                                         bool forzar, bool* frescas_out);
+                                         bool forzar, bool* frescas_out,
+                                         uint32_t* resuelta_mask_out = nullptr,
+                                         uint32_t* tex_slot_ids_out = nullptr);
 
   // ---- Textures, samplers and descriptors (fh1_dk_texturas.cpp)
   struct FormatoDk {
@@ -753,7 +854,18 @@ class RenderDk final : public DestinosNativos {
   // check; resolved textures and cubemaps, this frame only).
   uint32_t PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint32_t& ancho, uint32_t& alto, bool& puntual,
                            uint64_t& valido_hasta, bool& es_resuelta_out, bool forzar = false,
-                           bool* fresco_out = nullptr);
+                           bool* fresco_out = nullptr, uint32_t* tex_slot_id_out = nullptr);
+  bool RevalidarTexturaEnSitio(TexturaDk& t);
+  struct TexSlot {
+    uint32_t gen = 1;  // bumped on allocate, recreate/invalidate, and free (never 0)
+    uint32_t base = 0; // guest physical base address (for resolved-texture aliasing check)
+    TexturaDk* tex = nullptr;
+  };
+  const TexSlot* TexSlotDe(uint32_t id) const noexcept { return id < tex_slots_.size() ? &tex_slots_[id] : nullptr; }
+  uint32_t GeneracionTexSlot(uint32_t id) const noexcept { return id < tex_slots_.size() ? tex_slots_[id].gen : 0u; }
+  uint32_t AsignarTexSlot(TexturaDk& t, uint32_t base);
+  void InvalidarTexSlot(uint32_t id) noexcept;
+  void LiberarTexSlot(uint32_t id) noexcept;
   uint32_t VistaDe(const ImagenDk& imagen, uint32_t swizzle_guest, uint16_t swizzle_host);
   uint32_t VistaDeSliceCubo(const ImagenDk& imagen, uint32_t nivel, uint32_t cara, uint32_t swizzle_guest,
                             uint16_t swizzle_host);
@@ -773,6 +885,8 @@ class RenderDk final : public DestinosNativos {
   uint64_t siguiente_intento_descriptores_ = 0;
   uint64_t siguiente_recorte_destinos_ = 0;
   size_t cubeta_texturas_ = 0;  // incremental bucket cursor for smooth texture eviction
+  bool poco_sitio_imagenes_ = false;  // the image heap runs low: idle textures go, whatever their own limit
+  bool imagen_rechazada_ = false;  // an image was refused since the last RecortarDestinosSiHaceFalta that ran
 
   deko::BaseDeko3d& proveedor_;
   const fh1::deko::PaqueteGlsl& paquete_;
@@ -820,6 +934,11 @@ class RenderDk final : public DestinosNativos {
   DkGpuAddr lectura_sincrona_gpu_ = 0;
   uint32_t lectura_sincrona_bytes_ = 0;
   uint64_t lecturas_sincronas_ = 0;
+  struct CapturaPequena {
+    uint64_t ultimo = 0;      // the last frame that resolved it, plus 1
+    uint64_t leido = 0;       // the frame of this run that was read back, plus 1; 0: none yet
+  };
+  std::unordered_map<uint32_t, CapturaPequena> capturas_pequenas_;  // per base address
   uint64_t lecturas_hechas_ = 0, lecturas_escritas_ = 0, lecturas_sin_sitio_ = 0;
   std::unordered_map<uint32_t, float> media_lectura_;  // per RB_COPY_DEST_BASE: the mean byte of its last read-back written to the game
   uint32_t lecturas_registradas_ = 0;                    // frozen read-backs logged (capped)
@@ -830,7 +949,9 @@ class RenderDk final : public DestinosNativos {
   static constexpr uint32_t kReportesOclusionPorRanura = 1024;  // 512 begin/end spans per slot
   EstadoOclusionDk<kRanurasOclusion, kReportesOclusionPorRanura> oclusion_;
   std::array<uint64_t, kRanurasOclusion> oclusion_trabajo_{};
+  std::array<bool, kRanurasOclusion> marcas_detalladas_{};
   uint64_t gpu_ns_ = 0, gpu_trabajos_ = 0;
+  uint64_t gpu_trabajos_detallados_ = 0;
   std::array<uint64_t, kGpuCategorias> gpu_categorias_ns_{};
   uint64_t marca_fin_previa_ = 0;  // raw end timestamp of the last work read
   std::atomic<double> hueco_gpu_ms_{0.0};  // the last gap between two works (read by the profiler window)
@@ -863,7 +984,45 @@ class RenderDk final : public DestinosNativos {
       return desde <= a && hasta >= b && izquierda <= i && derecha >= d;
     }
   };
-  std::unordered_map<uint64_t, EstadoBorrado> borrado_previo_;
+  struct EntradaBorradoPrevio {
+    uint64_t serie = 0;
+    EstadoBorrado estado{};
+  };
+  static constexpr uint32_t kMaxBorradoPrevio = 16;
+  std::array<EntradaBorradoPrevio, kMaxBorradoPrevio> borrado_previo_{};
+  uint32_t borrado_previo_n_ = 0;
+  uint32_t borrado_previo_pos_ = 0;
+  EstadoBorrado* BuscarBorradoPrevio(uint64_t serie) {
+    for (uint32_t i = 0; i < borrado_previo_n_; ++i) {
+      if (borrado_previo_[i].serie == serie) return &borrado_previo_[i].estado;
+    }
+    return nullptr;
+  }
+  EstadoBorrado& PonerBorradoPrevio(uint64_t serie) {
+    if (EstadoBorrado* e = BuscarBorradoPrevio(serie)) return *e;
+    if (borrado_previo_n_ < kMaxBorradoPrevio) {
+      EntradaBorradoPrevio& slot = borrado_previo_[borrado_previo_n_++];
+      slot = {serie, {}};
+      return slot.estado;
+    }
+    EntradaBorradoPrevio& slot = borrado_previo_[borrado_previo_pos_];
+    borrado_previo_pos_ = (borrado_previo_pos_ + 1u) % kMaxBorradoPrevio;
+    slot = {serie, {}};
+    return slot.estado;
+  }
+  void BorrarBorradoPrevio(uint64_t serie) {
+    for (uint32_t i = 0; i < borrado_previo_n_; ++i) {
+      if (borrado_previo_[i].serie == serie) {
+        borrado_previo_[i] = borrado_previo_[--borrado_previo_n_];
+        if (borrado_previo_n_ == 0) {
+          borrado_previo_pos_ = 0;
+        } else if (borrado_previo_pos_ >= borrado_previo_n_) {
+          borrado_previo_pos_ %= borrado_previo_n_;
+        }
+        return;
+      }
+    }
+  }
   uint64_t borrados_saltados_ = 0;
   // Pixel shader variants in use (report): early depth, glow natural or soft.
   uint64_t dibujos_z_temprana_ = 0, dibujos_resplandor_ = 0;
@@ -878,11 +1037,13 @@ class RenderDk final : public DestinosNativos {
   // A freed slot waits for the fence of the slot it was freed in.
   std::unordered_map<uint64_t, TexturaDk> texturas_;
   CacheDirecta<uint64_t, TexturaDk, 12> cache_texturas_;  // 4096 entries (2-way); forgets a key on erase
+  std::vector<TexSlot> tex_slots_;
+  std::vector<uint32_t> tex_free_slots_;
   uint64_t bytes_texturas_ = 0;
   // Texture checks (the Vulkan path's C3): the sampled recheck of stable textures (fh1_nativo_huellas_muestreo,
   // its guard: the first kMuestrasAComprobar stable rechecks compute both hashes) and the per-frame budget
   // (fh1_nativo_huellas_kb_fotograma). Counters are totals.
-  static constexpr uint64_t kMuestrasAComprobar = 3000;
+  static constexpr uint64_t kMuestrasAComprobar = 512;
   static constexpr uint32_t kAplazamientoMax = 8;
   // Guest addresses whose sample missed a change the whole hash saw: always rechecked whole (per-address cap;
   // pruned on texture eviction so sampling is never disabled globally).
@@ -950,10 +1111,12 @@ class RenderDk final : public DestinosNativos {
     int32_t volcar_copia = -1;
     int32_t sombras_sesgo_const = 0;
     int32_t sombras_sesgo_pend = 0;
+    int32_t tiled_cache_min_dibujos = 8;
     uint8_t tabla_entradas = 1;
     uint8_t compilar_en_fondo = 1;
     uint8_t anticipar_geometria = 1;
     uint8_t saltar_invisibles = 1;
+    uint8_t omitir_cull_ambos = 1;
     uint8_t sin_ps_sin_color = 1;
     uint8_t ps_solo_alfa = 1;
     uint8_t sombras_sin_veg = 0;
@@ -977,6 +1140,7 @@ class RenderDk final : public DestinosNativos {
     uint8_t por_sucias = 1;
     uint8_t perfil_variantes = 0;
     uint8_t perfil_barrera = 0;
+    uint8_t cubo_mip_directo = 1;
   };
   static_assert(sizeof(DrawHot) <= 64, "DrawHot must fit in one 64-byte Cortex-A57 L1D cache line");
   DrawHot hot_{};
@@ -990,6 +1154,7 @@ class RenderDk final : public DestinosNativos {
     uint64_t generacion = 0;
     uint64_t generacion_resueltas = 0;
     uint32_t ranura = 0, sampler = 0, ancho = 0, alto = 0;
+    uint32_t tex_slot_id = UINT32_MAX;
     uint16_t tipo = 0;  // FH1-nx: the dimension it was prepared for (D3DXPARAMETER_TYPE)
     bool es_resuelta = false;
     // Frame in which the bound texture passed whole current-frame validation (resolved/empty results count as proven by
@@ -1099,67 +1264,88 @@ class RenderDk final : public DestinosNativos {
 
   // Vertex input (the same VS with the same patched fetches gives the same input)
   std::unordered_map<uint64_t, std::unique_ptr<EntradaVerticesDk>> entradas_;
+  std::unordered_map<uint64_t, std::vector<const EntradaVerticesDk*>> dedupe_atributos_;
+  std::unordered_map<uint64_t, std::vector<const EntradaVerticesDk*>> dedupe_bufers_;
+  uint32_t sig_id_atributos_ = 1;
+  uint32_t sig_id_bufers_ = 1;
   CacheDirecta<uint64_t, std::unique_ptr<EntradaVerticesDk>, 11> cache_entradas_;  // 2048 entries (2-way); never erased
   const EntradaShader* entrada_vs_ = nullptr;
   uint64_t entrada_generacion_ = UINT64_MAX;
   const EntradaVerticesDk* entrada_actual_ = nullptr;
 
-  // What the draw path has emitted in the current command list
+  // What the draw path has emitted in the current command list. Hot fields (touched on every draw) come first so
+  // they sit in the first cache lines; cold/large arrays follow.
   struct Grabado {
     bool valido = false;
-    // The vertex buffer ranges bound to each slot (bit k of vtx_mascara: slot k is known): a draw does not bind again what is
-    // there (renut-nx's banjo_deko3d_vtx_dedupe). Whatever sets valido = false, or forgets g_, forgets these too.
-    std::array<DkBufExtents, 16> vtx{};
-    uint16_t vtx_mascara = 0;
-    uint64_t pase[5] = {};
     bool pase_valido = false;
-    uint32_t pase_ancho = 0, pase_alto = 0;
+    uint16_t vtx_mascara = 0;
     uint64_t pase_serie = 0;  // goes up at every pass change (the framing cache depends on it)
     const DkShader* vs = nullptr;
     const DkShader* ps = nullptr;
     const DkShader* gs = nullptr;
+    // Packed fixed state (Wave 7-1): raw_raster legitimately uses bits 0..4 ((modo_sc&7)|8|16), raw_color_mask
+    // bits 0..19 ((c_mask<<16)|(mascaras&0xFFFF)), raw_ds_flags bits 0..2, plus reinicio and
+    // viewport_primer_mosaico -- 5+20+3+1+1 = 30 bits, no overlap/truncation. Any component holding the
+    // UINT32_MAX "unknown" sentinel (OlvidarTrasCopia3D) packs to UINT64_MAX, which no legitimate state equals.
+    uint64_t raw_estado_fijo = UINT64_MAX;
+    uint64_t texturas_ps_version = 0;  // EntradaTexturasPs::version bound on DkStage_Fragment when valido
+    uint64_t viewport_pase_serie = UINT64_MAX;
+    DkGpuAddr ubo[3] = {};
+    DkGpuAddr ubo_compartidas_fs = 0;
+    DkGpuAddr ubo_compartidas_gs = 0;
+    DkGpuAddr idx_dir = 0;       // bound index buffer GPU VA (0 = unknown/unbound)
+    uint32_t idx_fmt = UINT32_MAX;  // bound DkIdxFormat (UINT32_MAX = unknown)
+    const EntradaVerticesDk* entrada = nullptr;
+    uint32_t vs_inputs_actual = ~0u;     // vs_inputs mask of currently bound g_.vs
+    uint32_t vs_inputs_atributos = ~0u;  // masked attribute set currently bound on the GPU
+    DkScissor tijera{};
+    uint32_t viewport_alto_destilado = 0;
+    bool sesgo_valido = false;
+    float sesgo[2] = {};
+    float sesgo_clamp = 0.0f;
+    // Raw guest inputs for fast state-diff skip when g_.valido is true (veinte44).
+    uint32_t raw_raster = 0;
+    uint32_t raw_color_mask = 0;
+    uint32_t raw_ds_flags = 0;
+    uint32_t raw_ds_ctrl = 0;
+    bool reinicio = false;
+    uint32_t pase_ancho = 0, pase_alto = 0;
+    bool viewport_primer_mosaico = false;
+    // Cold/remaining fields.
+    DkGpuAddr ventana_base = 0;  // FH1-nx: the memory window (SSBO 15) base address bound (0 = none)
+    uint32_t n_texturas = 0;
+    uint32_t n_texturas_vs = 0;
+    bool volteado = false;
+    uint32_t raw_mezclas[4] = {};
+    uint32_t raw_mezcla_constante[4] = {};
+    float raw_viewport[6] = {};
+    // The vertex buffer ranges bound to each slot (bit k of vtx_mascara: slot k is known): a draw does not bind again what is
+    // there (renut-nx's banjo_deko3d_vtx_dedupe). Whatever sets valido = false, or forgets g_, forgets these too.
+    std::array<DkBufExtents, 16> vtx{};
+    uint64_t pase[5] = {};
     DkRasterizerState raster{};
     DkColorState color{};
     DkColorWriteState mascaras{};
     DkDepthStencilState profundidad{};
     std::array<DkBlendState, 4> mezclas{};
     float viewport[6] = {};
-    bool volteado = false;
-    DkScissor tijera{};
     float mezcla_constante[4] = {};
-    float sesgo[2] = {};
     uint32_t stencil[2] = {};
-    bool reinicio = false;
-    const EntradaVerticesDk* entrada = nullptr;
-    uint32_t vs_inputs_actual = ~0u;     // vs_inputs mask of currently bound g_.vs
-    uint32_t vs_inputs_atributos = ~0u;  // masked attribute set currently bound on the GPU
     std::array<DkResHandle, 32> texturas{};
-    uint32_t n_texturas = 0;
     std::array<DkResHandle, 16> texturas_vs{};
-    uint32_t n_texturas_vs = 0;
-    DkGpuAddr ubo[3] = {};
-    DkGpuAddr ubo_compartidas_fs = 0;
-    DkGpuAddr ubo_compartidas_gs = 0;
-    DkGpuAddr ventana_base = 0;  // FH1-nx: the memory window (SSBO 15) base address bound (0 = none)
-    DkGpuAddr idx_dir = 0;       // bound index buffer GPU VA (0 = unknown/unbound)
-    uint32_t idx_fmt = UINT32_MAX;  // bound DkIdxFormat (UINT32_MAX = unknown)
     // Consecutive-draw vertex stream memo (valid while corresponding bit of vtx_mascara is set & epoca matches).
     std::array<const uint8_t*, 16> vtx_datos{};
     std::array<uint32_t, 16> vtx_bytes{};
     std::array<uint32_t, 16> vtx_orden{};
     std::array<uint64_t, 16> vtx_epoca{};
-    // Raw guest inputs for fast state-diff skip when g_.valido is true (veinte44).
-    uint32_t raw_raster = 0;
-    uint32_t raw_color_mask = 0;
-    uint32_t raw_mezclas[4] = {};
-    uint32_t raw_ds_flags = 0;
-    uint32_t raw_ds_ctrl = 0;
-    uint32_t raw_mezcla_constante[4] = {};
-    float raw_viewport[6] = {};
-    uint64_t viewport_pase_serie = UINT64_MAX;
-    uint32_t viewport_alto_destilado = 0;
-    bool viewport_primer_mosaico = false;
-    uint64_t texturas_ps_version = 0;  // EntradaTexturasPs::version bound on DkStage_Fragment when valido
+    static uint64_t EmpaquetarEstadoFijo(uint32_t rr, uint32_t cm, uint32_t ds, bool re, bool pm) {
+      if (rr == UINT32_MAX || cm == UINT32_MAX || ds == UINT32_MAX) return UINT64_MAX;
+      return uint64_t(rr & 0x1Fu) | (uint64_t(cm & 0xFFFFFu) << 5) | (uint64_t(ds & 0x7u) << 25) |
+             (uint64_t(re ? 1u : 0u) << 28) | (uint64_t(pm ? 1u : 0u) << 29);
+    }
+    void RefrescarEstadoFijo() {
+      raw_estado_fijo = EmpaquetarEstadoFijo(raw_raster, raw_color_mask, raw_ds_flags, reinicio, viewport_primer_mosaico);
+    }
   } g_;
   // The deferred sky: its whole state as the draw left it in g_, and what g_ does not hold.
   struct CieloDk {
@@ -1182,6 +1368,10 @@ class RenderDk final : public DestinosNativos {
   uint32_t cielo_guardia_en_fotograma_ = 0, cielo_guardia_max_ = 0;
   uint64_t cielo_guardia_fotogramas_ = 0, cielo_guardia_con_uno_ = 0;
   uint64_t cielo_aplazados_ = 0, cielo_emitidos_ = 0;
+  // W6-A3: sky guard rejection diagnostics (exposed in InformePeriodico when guard != passed).
+  uint64_t cielo_ps_visto_ = 0;
+  uint64_t cielo_rej_cat_ = 0, cielo_rej_opaco_ = 0, cielo_rej_z_ = 0, cielo_rej_stencil_ = 0;
+  uint64_t cielo_rej_salidas_ = 0, cielo_rej_idx_ = 0, cielo_rej_dib0_ = 0, cielo_rej_ocl_ = 0;
   // Vertex uploads already made in this work slot (the Vulkan path's DedupeVertices: exact within a work, forgotten at
   // every guest wait for the GPU, g_sincronizaciones_anillo).
   DedupeVertices dedupe_;
@@ -1379,10 +1569,19 @@ class RenderDk final : public DestinosNativos {
   // that never ends is named. Only with fh1_dk_progreso_gpu.
   void MarcarTransferencia(uint32_t sitio, const ImagenDk* origen, const ImagenDk* destino, uint32_t ancho,
                            uint32_t alto);
+  struct CacheAtribEnmascarados {
+    const EntradaVerticesDk* entrada = nullptr;
+    uint32_t drop_mask = 0;
+    uint32_t pad = 0;
+    DkVtxAttribState atributos[32]{};
+  };
+  static constexpr uint32_t kCacheAtribEnmascarados = 32;
+  std::array<CacheAtribEnmascarados, kCacheAtribEnmascarados> cache_atrib_enmascarados_{};
   // Two-level PS texture cache: 4-way set-associative (64 sets x 4 ways) per-PS + active-fetch handle table
   // validated by per-slot fetch_slot_gen_[32] (driven by PeticionDibujo::fetch_sucias_mask), backed by a 32-slot
   // L1-hot per-slot texture/sampler cache so changing 1 diffuse slot never re-hashes the other 5 slots. Keyed by
   // the PS pointer and a hash of its active fetch constants, with the exact fetch words stored and compared.
+  static constexpr uint32_t kMaxFetchPsCache = 16;
   struct EntradaTexturasPs {
     const EntradaShader* ps = nullptr;
     uint64_t trabajo = UINT64_MAX, generacion = 0, generacion_resueltas = 0, valido_hasta = 0;
@@ -1394,12 +1593,14 @@ class RenderDk final : public DestinosNativos {
     uint64_t peligro_reg_ranuras = 0;
     uint64_t clave_fetch = 0;      // hash of the active fetch constants (checked against exact words below)
     uint32_t mascara_ranuras = 0;  // bit r: texture/sampler fetch slot r (0..31) read by ps
+    uint32_t resuelta_mask = 0;    // bit k: handles[k] resolved from a dynamic/resolved texture
     uint32_t n_texturas = 0;
     bool tiene_resuelta = false;
     uint64_t validado_entero = 0;  // frame in which every bound texture passed whole validation (HUD reuse proof)
     std::array<DkResHandle, 32> texturas{};
+    std::array<uint32_t, 32> tex_slot_ids{};
     std::array<uint32_t, 4> tex0{};
-    std::array<std::array<uint32_t, 6>, 32> fetch{};  // exact fetch words of active slots, compacted by bit order
+    std::array<std::array<uint32_t, 6>, kMaxFetchPsCache> fetch{};  // exact fetch words of active slots, compacted
   };
   static constexpr uint32_t kSetsTexturasPs = 64;
   static constexpr uint32_t kViasTexturasPs = 4;
@@ -1409,6 +1610,11 @@ class RenderDk final : public DestinosNativos {
   };
   std::array<ConjuntoTexturasPs, kSetsTexturasPs> cache_texturas_ps_{};
   EntradaTexturasPs* ultimo_tp_ps_ = nullptr;  // 1-entry MRU fast path before the 4-way probe
+  EntradaTexturasPs* previo_tp_ps_ = nullptr;  // 2nd MRU slot for A/B material alternation
+  // Wave 7-1: 4-entry pointer MRU (index-tracked, never an EntradaTexturasPs struct copy on hit).
+  // tp_ps_mru_[0] mirrors ultimo_tp_ps_; entries validated exactly like the 2-entry path.
+  std::array<EntradaTexturasPs*, 4> tp_ps_mru_{};
+  uint8_t tp_ps_mru_n_ = 0;
   uint64_t texturas_ps_version_ = 0;
   uint64_t peligros_pase_escrito_barrera_ = 0;
   uint64_t peligros_pase_escrito_serie_ = UINT64_MAX;
@@ -1419,6 +1625,7 @@ class RenderDk final : public DestinosNativos {
     uint64_t valido_hasta = 0;
     uint32_t ranura = 0, sampler = 0, ancho = 0, alto = 0;
     uint32_t formato = 0;
+    uint32_t tex_slot_id = UINT32_MAX;
     uint16_t tipo = 0;
     bool es_resuelta = false;
     uint64_t validado_entero = 0;  // frame in which the bound texture passed whole validation (HUD reuse proof)
@@ -1459,6 +1666,7 @@ class RenderDk final : public DestinosNativos {
   // Dirty-group fixed-function state accumulator (drained from PeticionDibujo::estado_sucio_mask at Dibujar entry
   // so skipped/early-returned draws never lose a register write; cleared only after state sync).
   uint32_t estado_sucio_pendiente_ = kEstadoSucioTodo;
+  uint64_t estado_epoca_ = 1;
   // Inline translation caches for the fixed-function state structs (pure functions of the raw guest registers, so
   // they never need invalidation): (raw_color_mask, rm0..3) -> color/write/blend states and
   // (raw_ds_flags, raw_ds_ctrl) -> depth/stencil state.
@@ -1519,7 +1727,13 @@ class RenderDk final : public DestinosNativos {
   uint32_t compartidas_color_ctrl_raw_ = UINT32_MAX;
   bool compartidas_alfa_valido_ = false;
   uint64_t compartidas_bool_gen_ = UINT64_MAX;
-  bool compartidas_base_sucia_ = true;
+  static constexpr uint8_t kCompSucioRango512 = 1u << 0;   // [512, 576): booleans, alpha ref/fn, screen offset/scale
+  static constexpr uint8_t kCompSucioRango960 = 1u << 1;   // [960, 976): pantalla, bytes_fetch
+  static constexpr uint8_t kCompSucioVmin = 1u << 2;       // [1040, 1056): teselado/vmin (single 16B vec4)
+  static constexpr uint8_t kCompSucioPuntos = 1u << 3;     // [1312, 1328): point sprites (single 16B vec4)
+  static constexpr uint8_t kCompSucioRango1328 = 1u << 4;  // [1328, 1344): viewport size, res scale, flt_max
+  static constexpr uint8_t kCompSucioBaseTodo = 0x1Fu;
+  uint8_t compartidas_sucias_ = kCompSucioBaseTodo;
   // Constants: the last upload of each block, valid within one slot
   uint64_t constantes_vs_generacion_ = UINT64_MAX, constantes_ps_generacion_ = UINT64_MAX;
   uint32_t constantes_vs_bytes_ = 0, constantes_ps_bytes_ = 0;
@@ -1608,8 +1822,8 @@ class RenderDk final : public DestinosNativos {
   int escalado_anotado_ = -1;
   std::array<std::array<uint16_t, 3>, 256> rampa_juego_{};
   std::array<float, 256 * 4 + 8> rampa_valores_{};
-  std::array<uint16_t, 256 * 4> rampa_f16_{};  // RGBA16F packed ramp table (2 KB vs 4 KB RGBA32F)
-  ImagenDk rampa_tabla_;                       // the ramp as a 256x1 RGBA16F texture (kFsRampa)
+  std::array<uint8_t, 256 * 4> rampa_u8_{};  // RGBA8 packed ramp table (1 KB = 16 cache lines)
+  ImagenDk rampa_tabla_;                     // the ramp as a 256x1 RGBA8 texture (kFsRampa)
   bool rampa_subir_ = true;                    // rampa_valores_ changed: upload it before the next output pass
   bool rampa_identidad_ = true;                // true when the LUT is an exact 8-bit identity (RAMPA 0)
   uint64_t version_posproceso_ = UINT64_MAX;
@@ -1663,9 +1877,296 @@ class RenderDk final : public DestinosNativos {
   // The counters at the previous report: the report gives what happened in its interval
   uint64_t informe_copias_ = 0, informe_borrados_ = 0, informe_barreras_ = 0, informe_creadas_ = 0;
   uint64_t informe_subidas_ = 0, informe_bytes_subidos_ = 0, informe_ns_grabando_ = 0, informe_lecturas_ = 0;
-  uint64_t informe_gpu_ns_ = 0, informe_gpu_trabajos_ = 0, informe_espera_ns_ = 0, informe_saltados_ = 0;
+  uint64_t informe_gpu_ns_ = 0, informe_gpu_trabajos_ = 0, informe_gpu_trabajos_detallados_ = 0,
+           informe_espera_ns_ = 0, informe_saltados_ = 0;
   uint64_t informe_z_temprana_ = 0;
   std::array<uint64_t, kGpuCategorias> informe_categorias_{};
+
+  // ---- R6 / W6-A2: CompiledChunk cache & capture state (fh1_dk_dibujos.cpp)
+  // 8,192-slot open-addressed linear-probing table of 32-byte slots with 256-bucket page index
+  // for O(1) bucketed DrainRetiredChunks().
+  static constexpr uint32_t kChunkTableSize = 8192;
+  static constexpr uint32_t kChunkTableMask = kChunkTableSize - 1u;
+  static constexpr uint32_t kChunkPageBuckets = 256;
+  static constexpr uint32_t kChunkPageMask = kChunkPageBuckets - 1u;
+  static constexpr uint32_t kMaxChunkTexturas = 16;
+  struct GeoSlotRef {
+    uint32_t slot_id = UINT32_MAX;
+    uint32_t gen = 0;
+  };
+  struct TexSlotRef {
+    uint32_t slot_id = UINT32_MAX;
+    uint32_t gen = 0;
+  };
+  struct ChunkResolvedTexRef {
+    uint16_t draw_idx = 0;
+    uint16_t tex_offset = 0;
+    uint16_t tipo = 0;
+    uint8_t reg_slot = 0;
+    uint8_t reg_sampler_slot = 0;
+    uint32_t fetch[6] = {};
+    uint32_t sampler_fetch[6] = {};
+  };
+  struct ChunkVtxBinding {
+    DkBufExtents buf{};
+    const uint8_t* datos = nullptr;
+    uint32_t bytes = 0;
+    uint32_t orden = 0;
+    GeoSlotRef geo{};
+  };
+  struct CompiledDraw {
+    // Shaders & constant read masks
+    const DkShader* vs = nullptr;
+    const DkShader* fs = nullptr;
+    const EntradaShader* vs_lit = nullptr;
+    const EntradaShader* ps_lit = nullptr;
+    uint32_t vs_inputs_dibujo = ~0u;
+    uint32_t vs_const_bytes = 0;
+    uint32_t ps_const_bytes = 0;
+    uint64_t lee_vs_const[4] = {};
+    uint64_t lee_ps_const[4] = {};
+    // Slice float writes occurring right before this draw
+    uint32_t fw_begin = 0;
+    uint32_t fw_end = 0;
+    // Compact offsets into parent CompiledChunk pools
+    uint16_t vtx_begin = 0;
+    uint16_t vtx_count = 0;
+    uint16_t tex_begin = 0;
+    uint16_t tex_count = 0;
+    uint16_t masked_attrib_begin = 0;
+    // Fixed state
+    DkRasterizerState raster{};
+    DkColorState color{};
+    DkColorWriteState mascaras{};
+    DkDepthStencilState profundidad{};
+    std::array<DkBlendState, 4> mezclas{};
+    float viewport[6] = {};
+    float raw_viewport[6] = {};
+    DkScissor tijera{};
+    float mezcla_constante[4] = {};
+    uint32_t raw_mezcla_constante[4] = {};
+    float sesgo[2] = {};
+    uint32_t stencil[2] = {};
+    uint32_t raw_raster = 0;
+    uint32_t raw_color_mask = 0;
+    uint32_t raw_mezclas[4] = {};
+    uint32_t raw_ds_flags = 0;
+    uint32_t raw_ds_ctrl = 0;
+    // Vertex input
+    const EntradaVerticesDk* entrada = nullptr;
+    uint32_t drop_mask = 0;
+    uint32_t eff_inputs = 0;
+    // Index buffer & draw call
+    uint32_t idx_fmt = UINT32_MAX;
+    DkGpuAddr idx_gpu = 0;
+    GeoSlotRef idx_geo{};
+    DkPrimitive primitiva = DkPrimitive_Triangles;
+    uint32_t n_indices = 0;
+    uint32_t cuenta = 0;
+    uint32_t vmin = 0;
+    uint64_t tp_ps_version = 0;
+    // SharedConstants deltas
+    uint32_t bool_words[8] = {};
+    uint32_t alfa_ref_bits = 0;
+    uint32_t raw_alfa_ref = 0;
+    uint32_t raw_color_ctrl = 0;
+    float renut_despl[2] = {};
+    float renut_escala[2] = {};
+    float renut_tamano[2] = {};
+    uint8_t n_colores = 0;
+    uint8_t alfa_fn = 7;
+    // Flags: bit 0=has_ps, 1=skipped, 2=con_indices, 3=con_sesgo, 4=con_z,
+    //        5=reinicio, 6=volteado, 7=tiene_resuelta, 8=vs_const_din, 9=ps_const_din,
+    //        10=renut_pantalla
+    uint16_t flags = 0;
+    uint32_t cap_begin = 0;
+    uint16_t cap_words = 0;
+    uint8_t cap_mode = 0;  // 0=none, 1=vtx+idx+draw (draw 0), 2=delta state+vtx+idx+draw (draw i>0)
+    uint32_t max_necesarios = 0;
+  };
+  static constexpr uint16_t kCDHasPs = 1u << 0;
+  static constexpr uint16_t kCDSkipped = 1u << 1;
+  static constexpr uint16_t kCDConIndices = 1u << 2;
+  static constexpr uint16_t kCDConSesgo = 1u << 3;
+  static constexpr uint16_t kCDConZ = 1u << 4;
+  static constexpr uint16_t kCDReinicio = 1u << 5;
+  static constexpr uint16_t kCDVolteado = 1u << 6;
+  static constexpr uint16_t kCDTieneResuelta = 1u << 7;
+  static constexpr uint16_t kCDVsConstDin = 1u << 8;
+  static constexpr uint16_t kCDPsConstDin = 1u << 9;
+  static constexpr uint16_t kCDRenutPantalla = 1u << 10;
+  enum class ChunkState : uint8_t { kEmpty = 0, kCompiled = 1, kUnsupported = 2, kTombstone = 3 };
+  struct CompiledChunk {
+    ChunkState state = ChunkState::kEmpty;
+    uint32_t retry_after_frame = 0;  // 0 = permanent unsupported; else re-attempt capture at this frame
+    const uint32_t* slice = nullptr;
+    uint32_t word_count = 0;
+    int32_t tiling_override = INT32_MIN;
+    uint32_t alto_destilado = 0;
+    // Pass & renderer validity guards
+    uint64_t entry_pase_claves[5] = {};
+    float entry_pase_escala = 1.0f;
+    uint32_t entry_msaa = 1;
+    uint64_t generacion_shaders = 0;
+    uint64_t generacion_texturas = 0;
+    uint64_t generacion_resueltas = 0;
+    uint64_t min_tex_valido_hasta = UINT64_MAX;
+    uint32_t min_geo_valido_hasta = UINT32_MAX;
+    bool tiene_resuelta = false;
+    bool es_provisional = false;
+    uint32_t max_necesarios = 0;
+    // Entry shader & register preconditions
+    bool loads_vs_before_first_draw = false;
+    bool loads_ps_before_first_draw = false;
+    bool loads_vs = false;
+    bool loads_ps = false;
+    void* entry_vs = nullptr;
+    void* entry_ps = nullptr;
+    void* end_vs = nullptr;
+    void* end_ps = nullptr;
+    uint32_t end_estado_sucio_mask = 0;
+    uint32_t end_fetch_sucias_mask = 0;
+    bool writes_vs_const = false;
+    bool writes_ps_const = false;
+    bool writes_bool = false;
+    bool writes_loop = false;
+    bool writes_encuadre = false;
+    uint32_t tail_fw_begin = 0;
+    uint32_t tail_fw_end = 0;
+    // Fast-path epoch bypass over entry_ext_regs: when no touched state group, fetch slot, or bool gen
+    // changed since verified_*, skip the entire entry_ext_regs scan in ~2 ns.
+    uint32_t ext_estado_mask = 0;
+    uint32_t ext_fetch_mask = 0;
+    uint64_t verified_estado_epoca = 0;
+    uint64_t verified_fetch_epoca = 0;
+    uint64_t verified_bool_gen = UINT64_MAX;
+    bool ext_checks_bool = false;
+    static constexpr uint32_t kExtInlineCap = 32;
+    static constexpr uint32_t kGeoInlineCap = 8;
+    static constexpr uint32_t kTexInlineCap = 8;
+    uint32_t ext_inline_count = 0;
+    uint32_t geo_inline_count = 0;
+    uint32_t tex_inline_count = 0;
+    bool cmd_capture_done = false;
+    ChunkStateReg ext_inline[kExtInlineCap]{};
+    GeoSlotRef geo_inline[kGeoInlineCap]{};
+    TexSlotRef tex_inline[kTexInlineCap]{};
+    std::vector<ChunkStateReg> ext_overflow;
+    std::vector<ChunkStateReg> entry_ext_regs;
+    std::vector<ChunkStateReg> end_state_regs;
+    std::vector<ChunkFloatWrite> float_writes;
+    std::vector<ChunkVtxBinding> vtx_bindings;
+    std::vector<DkResHandle> tex_handles;
+    std::vector<DkVtxAttribState> masked_attribs_pool;
+    std::vector<GeoSlotRef> geo_unique;
+    std::vector<TexSlotRef> tex_unique;
+    std::vector<ChunkResolvedTexRef> resolved_tex_refs;
+    std::vector<uint32_t> captured_cmd_words;
+    std::vector<CompiledDraw> draws;
+  };
+  struct ChunkCaptureState {
+    bool activo = false;
+    bool abortado = false;
+    uint32_t motivo = 0;
+    uint32_t fw_begin = 0;
+    uint32_t fw_end = 0;
+    uint64_t written_state_mask[16] = {};
+    uint64_t written_high_mask[5] = {};
+    uint64_t pase_inicial[5] = {};
+    uint64_t pase_serie_inicial = UINT64_MAX;
+    uint64_t trabajo_inicial = UINT64_MAX;
+    uint32_t envios_inicial = 0;
+    uint32_t dibujos_en_pase_inicial = 0;
+    uint64_t vs_esperando_inicial = 0;
+    uint64_t ps_esperando_inicial = 0;
+    uint32_t entry_msaa = 1;
+    float entry_pase_escala = 1.0f;
+    std::vector<uint32_t> ext_reg_seen;
+    CompiledChunk temp;
+  };
+  static inline uint32_t HashChunkSlot(const uint32_t* slice, uint32_t word_count, int32_t tiling_override) {
+    uint64_t h = uint64_t(uintptr_t(slice)) * 0x9E3779B97F4A7C15ull;
+    h ^= uint64_t(word_count) * 0xBF58476D1CE4E5B9ull;
+    h ^= uint64_t(uint32_t(tiling_override)) * 0x94D049BB133111EBull;
+    h ^= h >> 30;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 27;
+    return uint32_t(h) & kChunkTableMask;
+  }
+  struct ChunkSlot {
+    const uint32_t* slice = nullptr;
+    std::unique_ptr<CompiledChunk> data;
+    uint32_t word_count = 0;
+    int32_t tiling_override = INT32_MIN;
+    uint32_t retry_after_frame = 0;
+    ChunkState state = ChunkState::kEmpty;
+    uint8_t fail_count = 0;
+    uint8_t pad[2]{};
+  };
+  static_assert(sizeof(ChunkSlot) == 32, "ChunkSlot must fit two per 64-byte cache line");
+  ChunkSlot* FindChunkSlot(const uint32_t* slice, uint32_t word_count, int32_t tiling_override);
+  ChunkSlot* AllocChunkSlot(const uint32_t* slice, uint32_t word_count, int32_t tiling_override);
+  void RegistrarExtRegChunk(uint32_t reg, const uint32_t* regs);
+  void CapturarDibujoChunk(bool skipped, const uint32_t* r, const PeticionDibujo& p,
+                           const EntradaShader* ps, const InfoShader* info_ps,
+                           const DkShader* vs, const DkShader* fs, uint32_t vs_inputs_dibujo,
+                           const EntradaVerticesDk* entrada, uint32_t drop_mask, uint32_t eff_inputs,
+                           const std::array<DkBufExtents, 16>& bufers,
+                           const std::array<const uint8_t*, 16>& vtx_datos,
+                           const std::array<uint32_t, 16>& vtx_bytes,
+                           const std::array<uint32_t, 16>& vtx_orden,
+                           const std::array<deko::AlmacenGeometria::Entrada*, 16>& vtx_geo,
+                           bool con_indices, uint32_t idx_fmt, DkGpuAddr idx_gpu,
+                           deko::AlmacenGeometria::Entrada* idx_geo, DkPrimitive primitiva,
+                           uint32_t n_indices, uint32_t cuenta, uint32_t vmin,
+                           const DkResHandle* texturas_ptr, uint32_t n_texturas,
+                           const uint32_t* tex_slot_ids_ptr, uint32_t resuelta_mask,
+                           const EntradaTexturasPs* tp_ps, bool tiene_resuelta,
+                           uint64_t min_tex_valido_hasta, uint32_t raw_raster, uint32_t raw_color_mask,
+                           const uint32_t raw_mezclas[4], uint32_t raw_ds_flags, uint32_t raw_ds_ctrl,
+                           uint32_t n_colores, bool con_sesgo, const float sesgo[2],
+                           bool con_z, const uint32_t stencil[2], bool reinicio,
+                           const float raw_viewport[6], const float viewport[6], bool volteado,
+                           const DkScissor& tijera, const uint32_t raw_mezcla_constante[4],
+                           const float mezcla_constante[4], const EncuadreRenut& renut,
+                           uint32_t raw_alfa_ref, uint32_t raw_color_ctrl, bool repetible,
+                           uint32_t max_necesarios);
+  struct ChunkPageLink {
+    uint32_t prev = UINT32_MAX;
+    uint32_t next = UINT32_MAX;
+  };
+  void LinkChunkPage(uint32_t slot_idx, const uint32_t* slice);
+  void UnlinkChunkPage(uint32_t slot_idx, const uint32_t* slice);
+  void RebuildChunkPageLinks();
+  void DrainRetiredChunks();
+  DkCmdBuf captura_cmdbuf_{};
+  std::mutex chunks_mutex_;
+  std::atomic<uint32_t> chunks_retirados_pendientes_{0};
+  std::vector<std::pair<uintptr_t, uintptr_t>> chunks_retirados_;
+  std::array<ChunkSlot, kChunkTableSize> chunks_compilados_{};
+  std::array<uint32_t, kChunkPageBuckets> chunk_page_head_{};
+  std::array<ChunkPageLink, kChunkTableSize> chunk_page_links_{};
+  uint32_t chunks_live_ = 0;
+  uint32_t chunks_tombstones_ = 0;
+  ChunkCaptureState captura_chunk_{};
+  mutable CompiledChunkStats chunk_stats_{};
+  uint64_t informe_chunk_hits_ = 0;
+  uint64_t informe_chunk_draws_ = 0;
+  uint64_t informe_chunk_built_ = 0;
+  uint64_t informe_chunk_expired_ = 0;
+  uint64_t informe_chunk_ctx_mismatch_ = 0;
+  uint64_t informe_chunk_unsupported_ = 0;
+  uint64_t informe_chunk_invalidated_ = 0;
+  uint64_t informe_chunk_exp_sh_ = 0;
+  uint64_t informe_chunk_exp_tx_ = 0;
+  uint64_t informe_chunk_exp_rs_ = 0;
+  uint64_t informe_chunk_exp_mt_ = 0;
+  uint64_t informe_chunk_exp_geo_ = 0;
+  uint64_t informe_chunk_rs_refreshed_ = 0;
+  uint64_t informe_chunk_mt_revalidated_ = 0;
+  uint64_t informe_chunk_geo_revalidated_ = 0;
+  uint64_t informe_chunk_replay_cmds_draws_ = 0;
+  uint64_t informe_chunk_reasons_[16] = {};
 };
 
 std::unique_ptr<DestinosNativos> CrearDestinosDeko3d(deko::BaseDeko3d* proveedor, rex::memory::Memory* memoria,

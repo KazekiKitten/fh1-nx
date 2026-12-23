@@ -137,6 +137,21 @@
 # is the game's own.
 #fh1_audio_mezcla_hz = 32000
 
+# Your music (AUDIO page, live): play the MP3 and WAV files from pinyon_shift_music_folder instead of the game's radio,
+# which the game then mutes (the title is told the system's music player has the music). Decoded on its own thread and
+# mixed into the 48 kHz audout stream with the game's sound; plays only in game (free roam, events, festival menus).
+#pinyon_shift_music = false
+
+# The folder (and its subfolders) your music plays from; empty: the "music" folder next to fh1nx.nro on the SD card
+# (default sdmc:/switch/fh1-nx/music). A path may be given with or without the "sdmc:" prefix.
+#pinyon_shift_music_folder = ""
+
+# Shuffle your music (live).
+#pinyon_shift_music_shuffle = false
+
+# Your music's volume, 0 to 100 (live, besides the master volume).
+#pinyon_shift_music_volume = 80
+
 # Reflection rate (PERFORMANCE page, live): how often the cube map the cars reflect is redrawn. 1.0 (default) is
 # the game's own rate; lower values redraw it less often for frame time (a manual tradeoff, not the default).
 #pinyon_shift_fh1_env_map_rate = 1.0

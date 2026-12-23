@@ -17,8 +17,8 @@ REXCVAR_DEFINE_BOOL(pinyon_shift_music, false, "Audio",
                     "instead of the game's radio, which the game then mutes")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(pinyon_shift_music_folder, "", "Audio",
-                      "The folder (and its subfolders) your music plays from; empty: "
-                      "<state>/music")
+                      "The folder (and its subfolders) your music plays from; empty: the music "
+                      "folder (Switch: next to fh1nx.nro; PC: the state folder)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pinyon_shift_music_shuffle, false, "Audio",
                     "Play your music in a random order")
@@ -47,11 +47,43 @@ std::string Fit(std::string text) {
 
 // The state's own folder by name; another one by its last two parts.
 std::string ShortFolder() {
-  if (REXCVAR_GET(pinyon_shift_music_folder).empty()) return "THE STATE'S MUSIC FOLDER";
+  if (REXCVAR_GET(pinyon_shift_music_folder).empty()) {
+#if defined(__SWITCH__)
+    return "THE GAME'S MUSIC FOLDER";
+#else
+    return "THE STATE'S MUSIC FOLDER";
+#endif
+  }
   const auto folder = Folder();
   const auto parent = folder.parent_path().filename();
   return Upper(rex::path_to_utf8(parent.empty() ? folder.filename()
                                                : parent / folder.filename()));
+}
+
+// On the Switch newlib resolves "sdmc:/..." on the SD device, but libstdc++ sees no root in it and treats it as
+// relative. Use the mounted form ("/...") with std::filesystem, as rex::filesystem does for the executable path.
+std::filesystem::path NormalizeFolder(std::string folder) {
+#if defined(__SWITCH__)
+  if (folder.size() >= 5) {
+    std::string prefix = folder.substr(0, 5);
+    std::transform(prefix.begin(), prefix.end(), prefix.begin(),
+                   [](unsigned char c) { return char(std::tolower(c)); });
+    if (prefix == "sdmc:") folder.erase(0, 4);
+  }
+#endif
+  return rex::to_path(folder);
+}
+
+std::filesystem::path DefaultFolder() {
+#if defined(__SWITCH__)
+  // Next to fh1nx.nro (sdmc:/switch/fh1-nx/music, or wherever the NRO lives); fall back to the usual place when the
+  // executable path is unknown (an emulator that starts NROs without argv).
+  const auto folder = rex::filesystem::GetExecutableFolder();
+  return NormalizeFolder(folder.empty() ? std::string("/switch/fh1-nx/music")
+                                        : rex::path_to_utf8(folder / "music"));
+#else
+  return diagnostics::StateRoot() / "music";
+#endif
 }
 
 std::filesystem::path g_playing_folder;
@@ -89,7 +121,7 @@ void Apply() {
 
 std::filesystem::path Folder() {
   const std::string folder = REXCVAR_GET(pinyon_shift_music_folder);
-  return folder.empty() ? diagnostics::StateRoot() / "music" : rex::to_path(folder);
+  return folder.empty() ? DefaultFolder() : NormalizeFolder(folder);
 }
 
 void Install(std::function<void(std::function<void()>)> post_to_ui) {

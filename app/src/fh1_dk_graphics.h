@@ -73,6 +73,14 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   void WriteRegistersFromMem(uint32_t start_index, uint32_t* base, uint32_t num_registers) override;
   void WriteRegistersHost(uint32_t start_index, const uint32_t* values, uint32_t num_registers) override;
   size_t ExecuteRecordRegisterRun(const uint32_t* words, size_t count) override;
+  size_t ExecuteRecordWordSliceFast(const uint32_t* words, size_t count,
+                                    int32_t tiling_override) override;
+  template <bool AllowDraw>
+  size_t ExecuteRecordWordSliceImpl(const uint32_t* words, size_t count,
+                                    int32_t tiling_override);
+  bool WantsRecordRefFast() const override;
+  bool TryExecuteRecordRefFast(const uint32_t* slice, uint32_t word_count, int32_t tiling_override) override;
+  void OnPackedWordsRetired(const uint32_t* base, size_t word_count) override;
 
   rex::graphics::Shader* LoadShader(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
                                     const uint32_t* host_address, uint32_t dword_count) override;
@@ -84,7 +92,12 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   // gpu_record_thread (the SDK's decoder / recorder split): see their definitions.
   bool SupportsRecordThread() const override;
   bool SupportsDecoderShaderIdentity() const override { return true; }
+  bool GetVertexShaderPatchOffsets(rex::graphics::Shader* shader, uint32_t dword_count,
+                                   uint16_t* out_offsets, uint32_t max_offsets,
+                                   uint32_t* out_count) const override;
   bool SkipsDeadRecordRegisters() const override { return record_split() && decode_time_callbacks(); }
+  bool SkipsDeadFlushRegisters() const override { return record_split(); }
+  bool NeedsPrimaryBufferEndCall() const override { return false; }
   rex::graphics::Shader* IdentifyShaderOnDecoder(rex::graphics::xenos::ShaderType shader_type, uint32_t guest_address,
                                                  const uint32_t* host_address, uint32_t dword_count) override;
   void OnIdentifiedShaderLoaded(rex::graphics::xenos::ShaderType shader_type, rex::graphics::Shader* shader) override;

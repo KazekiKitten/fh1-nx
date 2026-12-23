@@ -133,7 +133,7 @@ Target: locked 30 FPS (`p99 <= 33.5 ms` over a continuous 600 s drive on `<heavy
 
 ### Wave 1 + P1 console result (`fh1nx_005.log` vs baseline `fh1nx_001.log`, 1020 / 460.8 / 1331.2 MHz, native 720p, SMAA, `env_map_rate = 1.0`)
 
-Build deployed and SHA-256 verified on `--console switch` (`192.168.1.13`, `nx-autodev` 0.9.0, Mariko, HOS 22.5.0 / AMS 1.11.2): `fh1nx.nro` (`132f429d…`, Wave 1 P0/P2/P3 + `cache_texturas_ps_` A/B reuse fix) + `shadercache_dksh.bin` (`8c44ece3…`, 13,204/13,204 variants, `uam` patches 16–19, `UAM_SCHED_CHECK=1` 0 wrong).
+Build deployed and SHA-256 verified on `--console switch` (`nx-autodev` 0.9.0, Mariko, HOS 22.5.0 / AMS 1.11.2): `fh1nx.nro` (`132f429d…`, Wave 1 P0/P2/P3 + `cache_texturas_ps_` A/B reuse fix) + `shadercache_dksh.bin` (`8c44ece3…`, 13,204/13,204 variants, `uam` patches 16–19, `UAM_SCHED_CHECK=1` 0 wrong).
 
 | Metric | Baseline (`fh1nx_001.log`) | Wave 1 + P1 (`fh1nx_005.log`) | Delta |
 |---|---:|---:|---:|
@@ -188,3 +188,73 @@ All three Wave 2b mechanisms verified on hardware (0 crashes, 0 geometry disagre
 **Remaining wall in ≥ 3,500-draw scenes (`n=25`, avg 3,928 draws, 40.70 ms mean / 59.61 ms p99):**
 - **GPU active: 36.54 ms** (3.04 ms over the 33.5 ms budget): `scene` **18.28**, `scene without depth` **6.01**, `copies` **4.67**, `SMAA` **2.65**, `smaller` **1.87**, `reflection` **1.73**, `320` **0.96**, `clears` **0.38**.
 - **GPU idle between works: 4.15 ms** (down ~50% from 8.29 ms, still ~4 ms of CPU/pipeline latency left on heavy frames).
+
+### Wave 3 lossless candidates (ranked by estimated ms saved & effort)
+
+Ruled out in Wave 3 pre-audit:
+- `renut_nx_ultimate_base` Port 44/51 (`plain_fetches` / `fetch_conversion_spec`): verified against `ps_2F8EB954DA5B553C_spec.glsl` (`PS n715`) — FH1's `reblue-XenosRecomp` GLSL emits direct `texture(dk_tex_bN, ...)` calls with no runtime per-fetch sign/gamma/exponent conversion branches.
+
+Ranked lossless Wave 3 targets (all 100% visual-baseline preserving: native 720p, SMAA, DR off, `env_map_rate = 1.0`):
+
+1. **W3-0 — Zero-code-change TOML A/Bs on Switch (`fh1_dk_tiled_cache`, `fh1_dk_tiled_cache_sombras`, `fh1_dk_envio_parcial_primero`) [Est. −0.5 to −2.0 ms]:**
+   - `fh1_dk_tiled_cache = true` currently activates and flushes **44.9 tiled-cache passes/frame** (`ActivarTiledCacheSiToca` in `src/renderer/fh1_dk_destinos.cpp:1513`), including 1–8 draw fullscreen/post-process passes with depth bound (e.g. frame 11731 passes 18, 20, 21, 92, 97) that pay `DkTiledCacheOp_Enable` + `DkTiledCacheOp_Flush` with minimal tile reuse.
+   - `fh1_dk_envio_parcial_primero = 350` holds the first GPU submit of each frame until 350 draws are recorded (~2+ ms into the frame), contributing directly to the `4.15 ms` GPU idle bubble.
+   - Test `fh1_dk_tiled_cache = false` vs `true` and `fh1_dk_envio_parcial_primero = 120` vs `350` on the Switch first to establish hard baselines before writing code.
+2. **W3-1 — Defer Maxwell tiled cache to multi-draw passes (`fh1_dk_tiled_cache_min_dibujos`) (`src/renderer/fh1_dk_destinos.cpp`, `src/renderer/fh1_dk_dibujos.cpp`) [Est. −0.5 to −1.5 ms GPU if tiled cache helps large passes]:**
+   - If the W3-0 A/B shows tiled caching helps large passes (`scene` 379–754 draws, `shadows` 199–330 draws), defer `ActivarTiledCache()` until `dibujos_en_pase_ >= fh1_dk_tiled_cache_min_dibujos` (e.g., 8) so 1–7 draw passes with depth bound avoid binning + `DkTiledCacheOp_Flush` overhead.
+3. **W3-2 — SMAA 1:1 no-copy Pass 1 + 8-bit gamma ramp LUT (`src/renderer/fh1_dk_smaa.cpp`, `src/renderer/fh1_dk_destinos.cpp`) [Est. −0.5 to −1.0 ms GPU SMAA]:**
+   - Frame 11731 SMAA breakdown: Pass 1 (`edges and colour copy`) **1.50 ms**, Pass 2 (`weights`) **0.52 ms**, Pass 3 (`blend`) **0.32 ms** (heavy-window total **2.65 ms**).
+   - At native 1:1 720p with gamma ramp active, Pass 1 (`SMAA_COPIA 1, SMAA_RAMPA 1`) writes MRT `smaa_bordes_` (RG8) + `salida_final` (uncompressed swapchain RGBA8) + `smaa_profundidad_` (Z16) and runs 3× `texelFetch(rampa_tabla_)` per pixel (2.76M fetches), and Pass 3 then overwrites edge+neighbour pixels (~35–45% of screen) and runs the gamma ramp a second time.
+   - Add a CVar-gated `SMAA_COPIA 0` 1:1 path (`fh1_smaa_copia_en_bordes`, mirroring `usar_fusion_dr`: Pass 1 writes only `smaa_bordes_` RG8 + Z16 mask; Pass 2 stays Z16-masked; Pass 3 runs unmasked with `dot(a, 1) < 1e-5` early-out and writes `salida_final` + ramp once), and change `rampa_tabla_` (`fh1_dk_destinos.cpp:5959`) from `DkImageFormat_RGBA16_Float` to `DkImageFormat_RGBA8_Unorm` for 8-bit swapchain output (half the L1 texture footprint, `renut_nx_ultimate_base` Port `k10`).
+4. **W3-3 — Recorder CPU `state` trim: narrow `BorrarFilas` invalidation (`src/renderer/fh1_dk_dibujos.cpp:1333`) + skip `DkFace_FrontAndBack` culled draws [Est. −0.5 to −1.2 ms recorder CPU / GPU idle]:**
+   - `EmpezarPase` currently sets `g_.valido = false; g_.vtx_mascara = 0;` whenever a pass has a pending clear (`BorrarFilas`), even though `BorrarFilas` only modifies the scissor rect. Replacing this with scissor-only invalidation avoids re-emitting shaders, rasterizer, blend, depth-stencil, viewports, vertex attribs/buffers, and PS/VS textures on the first draw of every cleared pass.
+   - Add Port 82 (`sasrt_gpu_skip_cull_both`) early skip for non-rectangle, non-occlusion draws with `modo_sc & 3 == 3` (`DkFace_FrontAndBack`).
+5. **W3-4 — Cubemap 54-slice resolve barrier/copy reduction (`src/renderer/fh1_dk_destinos.cpp`) [Est. −0.8 to −1.5 ms GPU copies/barriers]:**
+   - At `env_map_rate = 1.0`, the 54 cubemap face/mip draws reuse a single EDRAM scratch target (`320×720` / `160×720`), forcing 54 `CopiarCarasCubo3D` draws and ~108 RAW+WAR fragment barriers per frame (out of 83.1 copies / 165.0 barriers total).
+   - Investigate either direct-to-cubemap-slice rendering (when no EDRAM aliasing occurs) or 2-buffer ping-ponging of the cubemap scratch target to eliminate WAR barriers between consecutive face draws and copies.
+
+---
+
+## Wave D+R — Decoder & Recorder 5×–10× Structural Acceleration Plan (2026-12-20)
+
+### Heavy-Race Baseline (`logs/logs/fh1nx_002.log`, `1020 / 460.8 / 1331.2 MHz`, 4,801 draws/frame, 24.9 FPS)
+- **Decoder (`GPU Commands`):** **25.7 ms CPU/frame** (longest 36.6 ms).
+  - `DL-2.1` already intercepts **99.90%** of nested lists (`912,776 / 913,668` runs in 600 swaps = 1,521 runs/frame, 3,027 issued draws/frame, only 504 compiles in 600 swaps), yet Decoder still pays:
+    1. Multi-call static list phase-hash wipe bug (`d3d_list_compiler.cpp:916-977`) forcing full-buffer CRC32C every call when a static list runs ≥2×/frame at `skip_mode == 0`, plus global `mem_write_epoch_` forcing 30.4M `skip3` check-word scans.
+    2. `Chunk::kFloatConst` (`0x4000..0x47FF`) split out of `kWords`, fragmenting zero-copy `kRecordRef` into `<16`-word `memcpy`s and running decoder-side `PacketWriteFloatConstantsHost` diff+copy.
+    3. `packed_end_regs` scattering hundreds of shadow register writes per list even though the decoder only reads ~5 registers (`0x2000`, `0x2080`, `0x2208`, `RB_SAMPLE_COUNT_ADDR`, `< 0x2000`).
+    4. `Chunk::kShaderGuest` (`IM_LOAD`) breaking `kWords` and re-identifying guest microcode every run.
+    5. ~1,970 non-packed Depth-1 draws/frame falling out of `linear_unified_eligible` (`command_processor.cpp:4654-4665`) into `RingBuffer` sync + `ExecutePacketType3_DRAW_INDX`, plus no-op `RecordCall` closures at every `ExecutePrimaryBuffer` end.
+- **Recorder (`GPU Recorder` / `RenderDk`):** **36.3 ms CPU/frame** (longest 41.9 ms):
+  - **28.1 ms inside `RenderDk::Dibujar`** (`4,681 draws × 6.02 µs/draw`): `setup 0.86`, `textures 1.33`, `state 1.70`, `vertices 0.90`, `indices 0.08`, `constants+draw 1.13 µs/draw`.
+  - **~8.2 ms outside `Dibujar`:** `ExecuteRecordWordSlice` / `ExecuteRecordRegisterRun` / `ExecuteDrawRecord` (4,801 atomic RMWs `skip_shaders_changed.exchange(false)` + `REXCVAR_GET` per draw), ~165 `OlvidarEstado()` calls/frame across 78.6 copies + 85.9 clears, 5.4 partial submits (`kTrozoComandos = 64 KiB`), plus ~1.2–1.5 ms irreducible libnx/nvhost kernel floor (`kickoff`, `window queue`, `dequeue`).
+- **Explicitly Rejected (Prior Regression):** Do **NOT** re-introduce whole-list `dkCmdBufBeginCaptureCmds` + `bloques_fijos_` (`fh1_dk_listas_gpu`, regressed 19–24 → 9–13 FPS in `docs/structural-opt-veinte49.md` due to 4.5 KB context hashing + GPU regression from fixed UBOs). Use zero-overhead `kRecordRef`-keyed CPU `CompiledChunk` bundles instead.
+
+### Milestone 0 — Switch-Calibrated Linux Benchmark + Semantic Digest Verifier
+- Build `tools/bench/gpu_pipeline_bench` linking the **real** `sdk-fh1nx` `CommandProcessor`/`D3dListCompiler` + **real** `Deko3dCommandProcessor` + **real** `RenderDk` against real `/opt/devkitpro/libnx/include/deko3d.h` + `mock_deko3d.cpp` (real `DkMemBlock` RAM, realistic Maxwell method word counts & `cbAddMem` chunking, canonical per-frame semantic digest verifier).
+- **Workload A:** 12 consecutive real gameplay captures (`anillo1_frame_1558..1569.fh1frame` + `fh1_shaders.nfsspv`).
+- **Workload B:** Heavy-race 4,801-draw 3-tile + DL-2.1 hierarchical PM4 stream calibrated to `fh1nx_002.log`.
+- Reports: raw Linux wall time (core-pinned), `--cold-llc` (8 MiB L3-flush mode exposing Cortex-A57 2 MiB L2/DRAM costs), per-stage `Dibujar` µs/draw, architecture-invariant counters (dkCmdBuf calls, cmdbuf KB, guest MB hashed, words copied vs ref'd, shadow reg writes, atomic RMWs, `OlvidarEstado` calls), and A57-calibrated projected Switch ms/frame.
+
+### Milestone 1 — Decoder Structural Overhaul (Target: `25.7 ms → ~3–5 ms`, 5×–8×)
+- **D1:** Fix `!once_per_swap` phase-hash wipe (`d3d_list_compiler.cpp:916-977`); add page-bucket `mem_write_page_epochs_[64]` + same-swap 2-word fast clean for proven-immutable static lists (`dirty==0 && changes==0 && stable_runs>=16`); set `last_clean_swap` on compile & `skip3`.
+- **D2:** Pack `Chunk::kFloatConst` directly into `kWords` (collapsing lists into single zero-copy `kRecordRef`s with coarse float-shadow dirty tracking).
+- **D3:** Eliminate non-decoder `packed_end_regs` scatter writes (keep only the ~5 decoder-read regs + coarse 64-reg shadow-dirty bitmap for uncompiled elision).
+- **D4:** Cache proven-immutable `Chunk::kShaderGuest` (`IM_LOAD`) into `kRecordLoadShader(kIdentifiedLoad)` inside `kWords`, guarded by `mem_write_page_epochs_`.
+- **D5:** Inline non-skipped `PM4_DRAW_INDX`/`PM4_DRAW_INDX_2` in `linear_unified_eligible`; skip no-op `ExecutePrimaryBuffer` `RecordCall` via `NeedsPrimaryBufferEndCall()`; decouple `0x21F9`/`0x5000..0x5002` dead-reg stripping from `decode_time_callbacks()`.
+
+### Milestone 2 — Recorder Per-Draw & Non-List Structural Cleanup (Target: `36.3 ms → ~14–18 ms`, 2×–2.5×)
+- **R1:** Collapse `ExecuteDrawRecord` per-draw `REXCVAR_GET` + `skip_shaders_changed.exchange(false)` + `skip_ranges` into one `debug_draw_hooks_active_` bool; relax `RecordThreadMain` `seq_cst` barrier.
+- **R2:** Fix `estado_fijo_igual` broken on all shadow draws (`&& !con_sesgo`); fix `SharedConstants` `vmin` churn (4-bit `compartidas_rangos_sucios_` + `info_vs.lee_base_vertex`); tighten `ultimo_dps_rapido_valido_`; pre-cache masked `DkVtxAttribState` per `(EntradaVerticesDk*, vs_inputs)`.
+- **R3:** Split `OlvidarEstado()` into `OlvidarTrasBorrado()` and `OlvidarTrasCopia3D()`; batch `dkCmdBufBindVtxBuffers` within existing 256 B `kHolguraComandos` slack; raise `kTrozoComandos` `64 KiB → 256 KiB`.
+- **R4:** Compact `EntradaTexturasPs` (240 KiB → ~128 KiB, 4× more ways); avoid global `generacion_texturas_` bump on idle eviction; enable guarded texture hash sampling (`fh1_nativo_huellas_muestreo = 16`); raise immutable `fh1_dk_geometria_intervalo_max` to `64`.
+- **R5:** Eliminate float-constant double-copy (`ExecuteRecordRegisterRun` → `register_file_->values` → `EmpujarSucias`) via single-pass dirty-block diff/copy.
+
+### Milestone 3 — Recorder `CompiledChunk` (`kRecordRef`) Fast-Path Replay (Target: `14–18 ms → ~4.5–7.5 ms`, 5×–8× total / 10×+ on DL-2.1 draws)
+- **R6 (`fh1_dk_compiled_chunks`, default `true`):** Key pre-resolved `CompiledChunk` bundles by immutable `kRecordRef` `(addr, word_count)` + `(tiling_override, pass_claves, pase_escala_, msaa, generacion_shaders_)`. Each `CompiledDraw` holds pre-resolved shaders, masked vertex attribs, fixed state, `DkResHandle` textures, persistent `AlmacenGeometria::Entrada*` pointers, and compact constant deltas; replay does O(1) validity + single chunk `AntesDe3D` hazard check + tight draw emit + compact `end_regs`/`end_g_` exit sync, with clean fallback for dynamic ring vertices, HUD `exigir_frescas_`, occlusion queries, sky, headlights, pass changes, or compiling shaders.
+- **R7 (Stretch, CVar-gated):** Pre-encode stateless Maxwell state-diff words via `dkCmdBufReplayCmds` (matching `gtav-nx`/`renut` `plume_deko3d_commands.cpp`, never using `bloques_fijos_`) if Milestone 3 still leaves >2 ms in `dkCmdBufBind*` calls.
+
+### Non-Negotiable Quality & Verification Gates
+- Every milestone gated behind CVars for instant rollback/A-B on console.
+- **0 semantic digest diffs** across all 12 consecutive `.fh1frame` captures (Workload A) and Workload B before moving to the next milestone, plus `gpu_d3d_list_compile=1` verify and `run_packed_record_stream_test.sh`.
+- Full audit + Switch AArch64 NRO build after each milestone, followed by on-console matched `1020 / 460.8 / 1331.2 MHz` native 720p + SMAA verification.

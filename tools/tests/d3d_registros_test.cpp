@@ -21,6 +21,7 @@
 #include "fh1_d3d_registros_nativo.h"
 #include "stubs.h"
 
+extern "C" REX_FUNC(__imp__sub_82413240);
 extern "C" REX_FUNC(__imp__sub_82415EA8);
 extern "C" REX_FUNC(__imp__sub_82415D50);
 extern "C" REX_FUNC(__imp__sub_82450160);
@@ -42,6 +43,7 @@ FH1_IEEE_STUB(sub_8243FEE0)
 FH1_IEEE_STUB(sub_824415F0)
 FH1_IEEE_STUB(sub_8243FA20)
 FH1_IEEE_STUB(sub_82441048)
+FH1_IEEE_STUB(sub_824416C8)
 
 namespace rex::runtime {
 PPCFunc* ResolveIndirectFunction(uint32_t addr) {
@@ -1246,6 +1248,241 @@ bool TestFrustumAabb8And6(std::mt19937_64& rng) {
   return true;
 }
 
+bool TestComprobarObjetoSuperficie(std::mt19937_64& rng) {
+  constexpr uint32_t kCb = 0x82451080u;
+  static uint32_t s_ret = 0;
+  static uint32_t s_seen_r3 = 0;
+  static uint32_t s_seen_lr = 0;
+  static uint32_t s_seen_bc = 0;
+  static uint32_t s_calls = 0;
+  auto mock_cb = [](PPCContext& ctx, uint8_t* base) {
+    ++s_calls;
+    s_seen_r3 = ctx.r3.u32;
+    s_seen_lr = uint32_t(ctx.lr);
+    s_seen_bc = R32(base, ctx.r1.u32);
+    ctx.r3.u64 = s_ret;
+    ctx.r11.u64 = 0xDEADBEEFull;
+    ctx.r12.u64 = 0xCAFEBABEull;
+  };
+  RegisterDispatch(kCb, mock_cb);
+
+  const uint32_t wrap = kMemBase + 0x200u;
+  const uint32_t inner = kMemBase + 0x400u;
+  const uint32_t vt = kMemBase + 0x600u;
+  W32(g_base, vt + 52u, kCb);
+  W32(g_base, inner + 0u, vt);
+
+  constexpr int kCases = 2000;
+  int n_null = 0, n_true = 0, n_false = 0;
+  for (int i = 0; i < kCases; ++i) {
+    const bool is_null = (i % 5 == 0);
+    W32(g_base, wrap + 4u, is_null ? 0u : inner);
+    const uint32_t ret_val = (i % 4 == 0) ? 0u
+                             : (i % 4 == 1) ? 0x100u
+                             : (i % 4 == 2) ? 1u
+                                            : uint32_t(rng());
+
+    s_ret = ret_val;
+    s_calls = 0; s_seen_r3 = 0; s_seen_lr = 0; s_seen_bc = 0;
+    PPCContext c_ref{};
+    c_ref.r1.u32 = kStack;
+    c_ref.r3.u32 = wrap;
+    c_ref.lr = 0x82410777ull;
+    __imp__sub_82413240(c_ref, g_base);
+    const uint32_t rc_calls = s_calls, rc_r3 = s_seen_r3, rc_lr = s_seen_lr, rc_bc = s_seen_bc;
+
+    s_calls = 0; s_seen_r3 = 0; s_seen_lr = 0; s_seen_bc = 0;
+    PPCContext c_nat{};
+    c_nat.r1.u32 = kStack;
+    c_nat.r3.u32 = wrap;
+    c_nat.lr = 0x82410777ull;
+    fh1::d3d_registros::ComprobarObjetoSuperficie(c_nat, g_base);
+
+    if (c_ref.r3.u64 != c_nat.r3.u64 || c_ref.r1.u32 != c_nat.r1.u32 || c_ref.lr != c_nat.lr ||
+        rc_calls != s_calls || rc_r3 != s_seen_r3 || rc_lr != s_seen_lr || rc_bc != s_seen_bc) {
+      std::fprintf(stderr, "[FAIL] sub_82413240 case %d (null=%d ret=0x%X): r3=0x%llx/0x%llx calls=%u/%u\n",
+                   i, int(is_null), ret_val,
+                   (unsigned long long)c_ref.r3.u64, (unsigned long long)c_nat.r3.u64,
+                   rc_calls, s_calls);
+      return false;
+    }
+    if (is_null) ++n_null;
+    else if (c_ref.r3.u32 == 1u) ++n_true;
+    else ++n_false;
+  }
+
+  // Host benchmark (non-null path returning 0)
+  constexpr int kBench = 2000000;
+  W32(g_base, wrap + 4u, inner);
+  s_ret = 0u;
+  PPCContext cb{};
+  cb.r1.u32 = kStack;
+  uint64_t sink = 0;
+  auto t0 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBench; ++i) {
+    cb.r3.u32 = wrap;
+    __imp__sub_82413240(cb, g_base);
+    sink += cb.r3.u64;
+  }
+  auto t1 = std::chrono::steady_clock::now();
+  for (int i = 0; i < kBench; ++i) {
+    cb.r3.u32 = wrap;
+    fh1::d3d_registros::ComprobarObjetoSuperficie(cb, g_base);
+    sink += cb.r3.u64;
+  }
+  auto t2 = std::chrono::steady_clock::now();
+  (void)sink;
+  const double ms_ref = std::chrono::duration<double, std::milli>(t1 - t0).count();
+  const double ms_nat = std::chrono::duration<double, std::milli>(t2 - t1).count();
+  std::printf("[PASS] ComprobarObjetoSuperficie sub_82413240: %d cases (null=%d true=%d false=%d) bit-exact "
+              "(gen=%.2f ms, native=%.2f ms, speedup=%.2fx)\n",
+              kCases, n_null, n_true, n_false, ms_ref, ms_nat, ms_ref / std::max(0.001, ms_nat));
+  return true;
+}
+
+bool TestCopiarVec16Nodo(std::mt19937_64& rng) {
+  constexpr int kCases = 10000;
+  double ns_gen = 0.0, ns_nat = 0.0;
+  for (int c = 0; c < kCases; ++c) {
+    const uint32_t obj = kMemBase + 0x100u;
+    const uint32_t src_base = kMemBase + 0x200u + uint32_t((c & 3) * 4u);
+    const uint32_t src_aligned = (src_base + 192u) & ~0xFu;
+    const uint32_t dst_raw = (c % 19 == 0) ? src_aligned : (kMemBase + 0x500u + uint32_t((c & 3) * 4u));
+    const uint32_t dst_aligned = dst_raw & ~0xFu;
+
+    W32(g_base, obj + 16u, src_base);
+    for (uint32_t i = 0; i < 16u; ++i) g_base[src_aligned + i] = uint8_t(rng());
+    if (dst_aligned != src_aligned) std::memset(g_base + dst_aligned, 0xCC, 16u);
+
+    std::vector<uint8_t> snap(g_base + dst_aligned, g_base + dst_aligned + 16u);
+    PPCContext ctx{};
+    auto setup = [&]() {
+      std::memset(&ctx, 0, sizeof(ctx));
+      ctx.r1.u64 = kStack;
+      ctx.r3.u64 = dst_raw;
+      ctx.r4.u64 = obj;
+    };
+
+    setup();
+    auto t0 = std::chrono::steady_clock::now();
+    __imp__sub_824416C8(ctx, g_base);
+    auto t1 = std::chrono::steady_clock::now();
+    ns_gen += std::chrono::duration<double, std::nano>(t1 - t0).count();
+    const uint64_t ref_r10 = ctx.r10.u64;
+    uint8_t ref_out[16];
+    std::memcpy(ref_out, g_base + dst_aligned, 16u);
+
+    std::memcpy(g_base + dst_aligned, snap.data(), 16u);
+    setup();
+    auto t2 = std::chrono::steady_clock::now();
+    fh1::d3d_registros::CopiarVec16Nodo(ctx, g_base);
+    auto t3 = std::chrono::steady_clock::now();
+    ns_nat += std::chrono::duration<double, std::nano>(t3 - t2).count();
+
+    if (ctx.r10.u64 != ref_r10 || std::memcmp(ref_out, g_base + dst_aligned, 16u) != 0) {
+      std::fprintf(stderr, "[FAIL] sub_824416C8 case %d\n", c);
+      return false;
+    }
+  }
+  std::printf("[PASS] CopiarVec16Nodo sub_824416C8: %d cases bit-exact "
+              "(gen=%.1f us, native=%.1f us, speedup=%.2fx)\n",
+              kCases, ns_gen / 1000.0, ns_nat / 1000.0, ns_gen / std::max(1.0, ns_nat));
+  return true;
+}
+
+bool TestEmpaquetarNodoRender(std::mt19937_64& rng) {
+  constexpr int kCases = 10000;
+  double ns_gen = 0.0, ns_nat = 0.0;
+  int n_neg1 = 0, n_null = 0, n_full = 0;
+
+  // Initialize .rdata constant 0x8223A6E0 = {127.0f, 127.0f, 127.0f, 127.0f}.
+  for (uint32_t i = 0; i < 4u; ++i) WF32(g_base, 0x8223A6E0u + i * 4u, 127.0f);
+
+  std::uniform_real_distribution<float> fdist(-2.5f, 2.5f);
+  const float specials[] = {0.0f, -0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 0.5f, -0.5f,
+                            std::numeric_limits<float>::quiet_NaN(),
+                            std::numeric_limits<float>::infinity(),
+                            -std::numeric_limits<float>::infinity(), 1.0f / 254.0f};
+
+  for (int c = 0; c < kCases; ++c) {
+    const uint32_t self = kMemBase + 0x100u;
+    const uint32_t arr = kMemBase + 0x1000u;
+    const int32_t idx = (c == 0 || c % 29 == 0) ? -1 : int32_t(c % 4);
+    W32(g_base, self + 8u, arr);
+
+    const uint32_t node = (idx >= 0) ? (arr + uint32_t(idx) * 240u) : arr;
+    std::memset(g_base + node, 0xA5, 240u);
+    const uint32_t enabled = (c == 1 || c % 23 == 0) ? 0u : 1u;
+    W32(g_base, node + 224u, enabled);
+    // Initialize dead-read fields at 116, 120, 176, 180.
+    WF32(g_base, node + 116u, fdist(rng));
+    WF32(g_base, node + 120u, fdist(rng));
+    WF32(g_base, node + 176u, fdist(rng));
+    WF32(g_base, node + 180u, fdist(rng));
+
+    auto pick_f = [&]() -> float {
+      return (c % 11 == 0) ? specials[rng() % 12] : fdist(rng);
+    };
+    const float f1 = pick_f();
+    const float v1[4] = {pick_f(), pick_f(), pick_f(), pick_f()};
+    const float v2[4] = {pick_f(), pick_f(), pick_f(), pick_f()};
+
+    std::vector<uint8_t> snap(g_base + node, g_base + node + 240u);
+    PPCContext ctx{};
+    auto setup = [&]() {
+      std::memset(&ctx, 0, sizeof(ctx));
+      ctx.r1.u64 = kStack;
+      ctx.r3.u64 = self;
+      ctx.r4.s64 = idx;
+      ctx.r30.u64 = 0x1122334455667788ull;
+      ctx.r31.u64 = 0x99AABBCCDDEEFF00ull;
+      ctx.f1.f64 = double(f1);
+      for (int i = 0; i < 4; ++i) {
+        ctx.v1.f32[i] = v1[i];
+        ctx.v2.f32[i] = v2[i];
+      }
+      ctx.lr = 0x8245C200ull;
+    };
+
+    setup();
+    auto t0 = std::chrono::steady_clock::now();
+    __imp__sub_8245BFE0(ctx, g_base);
+    auto t1 = std::chrono::steady_clock::now();
+    ns_gen += std::chrono::duration<double, std::nano>(t1 - t0).count();
+    const uint64_t ref_r30 = ctx.r30.u64, ref_r31 = ctx.r31.u64, ref_r1 = ctx.r1.u64;
+    std::vector<uint8_t> ref_mem(g_base + node, g_base + node + 240u);
+
+    std::memcpy(g_base + node, snap.data(), 240u);
+    setup();
+    auto t2 = std::chrono::steady_clock::now();
+    fh1::d3d_registros::EmpaquetarNodoRender(ctx, g_base);
+    auto t3 = std::chrono::steady_clock::now();
+    ns_nat += std::chrono::duration<double, std::nano>(t3 - t2).count();
+
+    if (ctx.r30.u64 != ref_r30 || ctx.r31.u64 != ref_r31 || ctx.r1.u64 != ref_r1 ||
+        std::memcmp(ref_mem.data(), g_base + node, 240u) != 0) {
+      std::fprintf(stderr, "[FAIL] sub_8245BFE0 case %d (idx=%d enabled=%u f1=%g)\n",
+                   c, idx, enabled, f1);
+      for (uint32_t i = 0; i < 240u; ++i) {
+        if (ref_mem[i] != g_base[node + i]) {
+          std::fprintf(stderr, "  first diff at node+%u: gen=0x%02X nat=0x%02X\n",
+                       i, ref_mem[i], g_base[node + i]);
+          break;
+        }
+      }
+      return false;
+    }
+    if (idx == -1) ++n_neg1;
+    else if (!enabled) ++n_null;
+    else ++n_full;
+  }
+  std::printf("[PASS] EmpaquetarNodoRender sub_8245BFE0: %d cases (neg1=%d null=%d full=%d) bit-exact "
+              "(gen=%.1f us, native=%.1f us, speedup=%.2fx)\n",
+              kCases, n_neg1, n_null, n_full, ns_gen / 1000.0, ns_nat / 1000.0,
+              ns_gen / std::max(1.0, ns_nat));
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -1276,6 +1513,7 @@ int main() {
   RegisterDispatch(kCustomCb2, &MockCb2);
 
   std::mt19937_64 rng(2026112601ull);
+  if (!TestComprobarObjetoSuperficie(rng)) return 1;
   if (!TestFlushStates(rng)) return 1;
   if (!TestFlushFetch(rng)) return 1;
   if (!TestCmdListWalker(rng)) return 1;
@@ -1287,5 +1525,7 @@ int main() {
   if (!TestPropFastExitAndRbTree(rng)) return 1;
   if (!TestAabbRadiusList(rng)) return 1;
   if (!TestFrustumAabb8And6(rng)) return 1;
+  if (!TestCopiarVec16Nodo(rng)) return 1;
+  if (!TestEmpaquetarNodoRender(rng)) return 1;
   return 0;
 }

@@ -196,7 +196,13 @@ void AlmacenGeometria::Crear(Nucleo& nucleo, uint32_t mb, bool muestreo, uint32_
   libres_.assign(1, {0u, uint32_t(bytes_total_)});
   max_libre_ = uint32_t(bytes_total_);
   cubeta_barrido_ = 0;
-  tabla_.reserve(1u << 16);
+  tabla_hash_.assign(kTablaCapInicial, {});
+  tabla_vivos_ = 0;
+  tabla_ocupados_ = 0;
+  entradas_bloques_.clear();
+  entradas_libres_.clear();
+  entradas_usadas_ = 0;
+  slots_.reserve(kTablaCapInicial);
 }
 
 void AlmacenGeometria::Destruir() {
@@ -206,7 +212,14 @@ void AlmacenGeometria::Destruir() {
   bloque_ = nullptr;
   cpu_ = nullptr;
   gpu_ = 0;
-  tabla_.clear();
+  tabla_hash_.clear();
+  tabla_vivos_ = 0;
+  tabla_ocupados_ = 0;
+  entradas_bloques_.clear();
+  entradas_libres_.clear();
+  entradas_usadas_ = 0;
+  slots_.clear();
+  free_slots_.clear();
   rapida_.fill({});
   libres_.clear();
   libres_tmp_.clear();
@@ -237,6 +250,30 @@ bool AlmacenGeometria::Terminado(uint64_t trabajo) {
     ++terminado_hasta_;
   }
   return trabajo <= terminado_hasta_;
+}
+
+bool AlmacenGeometria::RevalidarEntrada(Entrada* e, uint32_t fotograma) {
+  if (!activo() || !e || !e->tam || !e->datos || !e->bytes) {
+    return false;
+  }
+  if (fotograma <= e->confiar_hasta) {
+    e->fotograma = fotograma;
+    e->epoca = epoca_;
+    return true;
+  }
+  const uint8_t* datos = reinterpret_cast<const uint8_t*>(uintptr_t(e->datos));
+  uint32_t fases[kFasesMax];
+  const uint64_t huella = Huellas(datos, e->bytes, fases_, fases);
+  estadisticas_.bytes_huella += e->bytes;
+  if (huella != e->huella) {
+    return false;
+  }
+  e->cambios = 0;
+  const uint64_t clave = Clave(e->datos, e->bytes, e->modo);
+  Estable(*e, clave);
+  e->fotograma = fotograma;
+  e->epoca = epoca_;
+  return true;
 }
 
 void AlmacenGeometria::NuevoTrabajo(uint64_t trabajo_abierto) {
@@ -304,9 +341,7 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(uint64_t clave, const ui
     std::swap(set.clave0, set.clave1);
     std::swap(set.entrada0, set.entrada1);
   } else {
-    auto [it, insertada] = tabla_.try_emplace(clave);
-    encontrada = &it->second;
-    nueva = insertada;
+    encontrada = BuscarOInsertar(clave, nueva);
     set.clave1 = set.clave0;
     set.entrada1 = set.entrada0;
     set.clave0 = clave;
@@ -316,7 +351,14 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(uint64_t clave, const ui
   if (!nueva && (e.datos != direccion || e.bytes != bytes || e.modo != modo)) {
     ++estadisticas_.colisiones;
     SoltarBloque(e);
+    const uint32_t old_slot = e.slot_id;
     e = Entrada{};
+    e.slot_id = old_slot;
+    if (old_slot != UINT32_MAX) {
+      InvalidarSlot(old_slot);
+    } else {
+      AsignarSlot(e);
+    }
     nueva = true;
   }
   // HUD/UI-target draws are verified whole every frame: the sampling/trust shortcuts could return the previous
@@ -449,6 +491,7 @@ AlmacenGeometria::Resultado AlmacenGeometria::Consultar(uint64_t clave, const ui
   e.fases_validas = con_fases;
   e.sin_muestra = true;  // mutated once: always verify whole from now on
   std::copy(fases, fases + fases_, e.fases);
+  InvalidarSlot(e.slot_id);
   SoltarBloque(e);
   if (++e.cambios >= 2) {
     e.volatil_hasta = fotograma_ + kFotogramasVolatil;
@@ -596,6 +639,7 @@ void AlmacenGeometria::SoltarBloque(Entrada& e) {
   if (!e.tam) {
     return;
   }
+  InvalidarSlot(e.slot_id);
   bytes_usados_ -= e.tam;
   if (Terminado(e.trabajo)) {
     Devolver(e.offset, e.tam);
@@ -607,12 +651,130 @@ void AlmacenGeometria::SoltarBloque(Entrada& e) {
   e.trabajo = 0;
 }
 
+uint32_t AlmacenGeometria::AsignarSlot(Entrada& e) {
+  uint32_t id;
+  if (!free_slots_.empty()) {
+    id = free_slots_.back();
+    free_slots_.pop_back();
+    Slot& s = slots_[id];
+    s.entrada = &e;
+    if (++s.gen == 0) {
+      s.gen = 1;
+    }
+  } else {
+    id = uint32_t(slots_.size());
+    slots_.push_back(Slot{1u, 0u, &e});
+  }
+  e.slot_id = id;
+  return id;
+}
+
+void AlmacenGeometria::InvalidarSlot(uint32_t id) noexcept {
+  if (id < slots_.size()) {
+    if (++slots_[id].gen == 0) {
+      slots_[id].gen = 1;
+    }
+  }
+}
+
+void AlmacenGeometria::LiberarSlot(uint32_t id) noexcept {
+  if (id < slots_.size()) {
+    Slot& s = slots_[id];
+    s.entrada = nullptr;
+    if (++s.gen == 0) {
+      s.gen = 1;
+    }
+    free_slots_.push_back(id);
+  }
+}
+
+uint32_t AlmacenGeometria::AlocarEntrada() {
+  if (!entradas_libres_.empty()) {
+    const uint32_t idx = entradas_libres_.back();
+    entradas_libres_.pop_back();
+    return idx;
+  }
+  const uint32_t idx = entradas_usadas_++;
+  if (idx % kEntradasPorBloque == 0) {
+    entradas_bloques_.push_back(std::make_unique<std::array<Entrada, kEntradasPorBloque>>());
+  }
+  return idx;
+}
+
+void AlmacenGeometria::LiberarEntrada(uint32_t idx) noexcept {
+  entradas_libres_.push_back(idx);
+}
+
+void AlmacenGeometria::RehashTabla(size_t nueva_cap) {
+  std::vector<TablaHueco> nueva(nueva_cap);
+  const size_t mask = nueva_cap - 1;
+  for (const TablaHueco& h : tabla_hash_) {
+    if (h.estado != 1) {
+      continue;
+    }
+    size_t pos = size_t(h.clave) & mask;
+    while (nueva[pos].estado == 1) {
+      pos = (pos + 1) & mask;
+    }
+    nueva[pos] = {h.clave, h.idx, 1};
+  }
+  tabla_hash_.swap(nueva);
+  tabla_ocupados_ = tabla_vivos_;
+}
+
+AlmacenGeometria::Entrada* AlmacenGeometria::BuscarOInsertar(uint64_t clave, bool& nueva) {
+  if (tabla_hash_.empty()) [[unlikely]] {
+    tabla_hash_.assign(kTablaCapInicial, {});
+  } else if (tabla_vivos_ * 2 >= tabla_hash_.size()) [[unlikely]] {
+    RehashTabla(tabla_hash_.size() * 2);
+  } else if (tabla_ocupados_ * 3 >= tabla_hash_.size() * 2) [[unlikely]] {
+    RehashTabla(tabla_hash_.size());
+  }
+  const size_t mask = tabla_hash_.size() - 1;
+  size_t pos = size_t(clave) & mask;
+  size_t primer_tombstone = SIZE_MAX;
+  while (true) {
+    TablaHueco& h = tabla_hash_[pos];
+    if (h.estado == 1) {
+      if (h.clave == clave) {
+        nueva = false;
+        return &EntradaDe(h.idx);
+      }
+    } else if (h.estado == 2) {
+      if (primer_tombstone == SIZE_MAX) {
+        primer_tombstone = pos;
+      }
+    } else {
+      const size_t dst_pos = (primer_tombstone != SIZE_MAX) ? primer_tombstone : pos;
+      TablaHueco& dst = tabla_hash_[dst_pos];
+      if (dst.estado == 0) {
+        ++tabla_ocupados_;
+      }
+      const uint32_t idx = AlocarEntrada();
+      dst.clave = clave;
+      dst.idx = idx;
+      dst.estado = 1;
+      ++tabla_vivos_;
+      Entrada& e = EntradaDe(idx);
+      e = Entrada{};
+      AsignarSlot(e);
+      nueva = true;
+      return &e;
+    }
+    pos = (pos + 1) & mask;
+  }
+}
+
 void AlmacenGeometria::Desalojar(uint32_t necesarios) {
   // The blocks not used in this frame or the last, oldest first, until an eighth of the store (or what is needed)
   // is free again. Batch-returns freed runs in O(K log K) instead of O(N^2) per-block vector inserts.
   std::vector<std::pair<uint32_t, Entrada*>> candidatas;
-  candidatas.reserve(tabla_.size() / 4);
-  for (auto& [clave, e] : tabla_) {
+  candidatas.reserve(tabla_vivos_ / 4);
+  for (const TablaHueco& h : tabla_hash_) {
+    if (h.estado != 1) {
+      continue;
+    }
+    Entrada& e = EntradaDe(h.idx);
     if (e.tam && fotograma_ >= e.fotograma && fotograma_ - e.fotograma >= 2u) {
       candidatas.emplace_back(e.fotograma, &e);
     }
@@ -628,6 +790,7 @@ void AlmacenGeometria::Desalojar(uint32_t necesarios) {
     }
     liberados += e->tam;
     ++estadisticas_.desalojos;
+    InvalidarSlot(e->slot_id);
     bytes_usados_ -= e->tam;
     if (Terminado(e->trabajo)) {
       lote_trabajo_.emplace_back(e->offset, e->tam);
@@ -658,70 +821,71 @@ void AlmacenGeometria::Desalojar(uint32_t necesarios) {
 }
 
 void AlmacenGeometria::BarrerIncremental() {
-  const size_t n_cubetas = tabla_.bucket_count();
-  if (!n_cubetas) {
+  const size_t n_huecos = tabla_hash_.size();
+  if (!n_huecos) {
     return;
   }
   const uint64_t limite_suave = std::min<uint64_t>(bytes_total_ / 8 * 7, uint64_t(96) << 20);
-  const bool desalojar_suave = bytes_usados_ > limite_suave || tabla_.size() >= 16000;
-  const bool purgar_vacias = tabla_.size() >= 12000;
+  const bool desalojar_suave = bytes_usados_ > limite_suave || tabla_vivos_ >= 16000;
+  const bool purgar_vacias = tabla_vivos_ >= 12000;
   if (!desalojar_suave && !purgar_vacias) {
     return;
   }
-  if (cubeta_barrido_ >= n_cubetas) {
+  if (cubeta_barrido_ >= n_huecos) {
     cubeta_barrido_ = 0;
   }
-  // Scan ~1/128th of the table per frame: reaps expired one-off entries once tabla_ >= 12,000, and gently
-  // evicts cold blocks (> 300 frames idle, or >= 90 frames when near memory cap) to keep tabla_ <= ~16K and
-  // bytes_usados_ <= ~96 MB without stop-the-world Desalojar() stalls.
-  const size_t cubetas_paso = std::min<size_t>(n_cubetas, std::max<size_t>(256, n_cubetas / 128));
+  // Scan ~1/128th of the flat open-addressed table per frame: reaps expired one-off entries once
+  // tabla_vivos_ >= 12,000, and gently evicts cold blocks (> 300 frames idle, or >= 90 frames when near
+  // memory cap) without stop-the-world Desalojar() stalls.
+  const size_t huecos_paso = std::min<size_t>(n_huecos, std::max<size_t>(512, n_huecos / 128));
   const uint64_t presupuesto_suave = bytes_total_ / 64;
   const uint32_t edad_desalojo = bytes_usados_ > bytes_total_ / 8 * 7 ? 90u : 300u;
   uint64_t liberados_suave = 0;
   lote_trabajo_.clear();
-  uint64_t a_borrar[64];
-  for (size_t paso = 0; paso < cubetas_paso; ++paso) {
+  for (size_t paso = 0; paso < huecos_paso; ++paso) {
     const size_t b = cubeta_barrido_;
-    if (++cubeta_barrido_ >= n_cubetas) {
+    if (++cubeta_barrido_ >= n_huecos) {
       cubeta_barrido_ = 0;
     }
-    size_t n_borrar = 0;
-    for (auto it = tabla_.begin(b); it != tabla_.end(b); ++it) {
-      Entrada& e = it->second;
-      if (!e.tam) {
-        if (purgar_vacias && fotograma_ > e.fotograma && fotograma_ - e.fotograma > 180u &&
-            n_borrar < std::size(a_borrar)) {
-          a_borrar[n_borrar++] = it->first;
-        }
-      } else if (desalojar_suave && liberados_suave < presupuesto_suave && fotograma_ >= e.fotograma &&
-                 fotograma_ - e.fotograma >= edad_desalojo) {
-        liberados_suave += e.tam;
-        ++estadisticas_.desalojos;
-        bytes_usados_ -= e.tam;
-        if (Terminado(e.trabajo)) {
-          lote_trabajo_.emplace_back(e.offset, e.tam);
-        } else {
-          pendientes_.push_back({e.offset, e.tam, e.trabajo});
-        }
-        e.tam = 0;
-        e.offset = 0;
-        e.trabajo = 0;
-        e.epoca = 0;
-        e.vistas_iguales = 0;
-      }
+    TablaHueco& h = tabla_hash_[b];
+    if (h.estado != 1) {
+      continue;
     }
-    for (size_t i = 0; i < n_borrar; ++i) {
-      const uint64_t clave = a_borrar[i];
-      ConjuntoRapida& set = rapida_[clave & (kConjuntosRapida - 1)];
-      if (set.clave0 == clave) {
-        set.clave0 = 0;
-        set.entrada0 = nullptr;
+    Entrada& e = EntradaDe(h.idx);
+    if (!e.tam) {
+      if (purgar_vacias && fotograma_ > e.fotograma && fotograma_ - e.fotograma > 180u) {
+        const uint64_t clave = h.clave;
+        ConjuntoRapida& set = rapida_[clave & (kConjuntosRapida - 1)];
+        if (set.clave0 == clave) {
+          set.clave0 = 0;
+          set.entrada0 = nullptr;
+        }
+        if (set.clave1 == clave) {
+          set.clave1 = 0;
+          set.entrada1 = nullptr;
+        }
+        LiberarSlot(e.slot_id);
+        LiberarEntrada(h.idx);
+        h.estado = 2;
+        h.idx = UINT32_MAX;
+        --tabla_vivos_;
       }
-      if (set.clave1 == clave) {
-        set.clave1 = 0;
-        set.entrada1 = nullptr;
+    } else if (desalojar_suave && liberados_suave < presupuesto_suave && fotograma_ >= e.fotograma &&
+               fotograma_ - e.fotograma >= edad_desalojo) {
+      liberados_suave += e.tam;
+      ++estadisticas_.desalojos;
+      InvalidarSlot(e.slot_id);
+      bytes_usados_ -= e.tam;
+      if (Terminado(e.trabajo)) {
+        lote_trabajo_.emplace_back(e.offset, e.tam);
+      } else {
+        pendientes_.push_back({e.offset, e.tam, e.trabajo});
       }
-      tabla_.erase(clave);
+      e.tam = 0;
+      e.offset = 0;
+      e.trabajo = 0;
+      e.epoca = 0;
+      e.vistas_iguales = 0;
     }
   }
   if (!lote_trabajo_.empty()) {

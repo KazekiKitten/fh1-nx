@@ -113,6 +113,11 @@ REXCVAR_DEFINE_BOOL(fh1_mosaico_registros_sin_efecto, true, "FH1",
                     "fh1_saltar_buffers_mosaico: a buffer that writes WAIT_UNTIL or a scratch register not written "
                     "back (SCRATCH_UMSK) can still be captured (false: refused, as before 2026-10-28)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+REXCVAR_DEFINE_BOOL(fh1_dk_compiled_chunks, false, "FH1",
+                    "Recorder: compile and replay immutable kRecordRef slices directly on the recorder thread "
+                    "(experimental, off by default: FH1's 1-draw chunks + per-frame resolved texture swaps thrash "
+                    "expiry on Switch). Hot-reloadable for A/B testing.")
+    .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(fh1_dk_medir_decodificador, false, "FH1",
                     "Sample decoder packet-class timing for 1 s after each 10 s report (disables the linear IB "
                     "fast path during the 1 s sample window; keep false for normal play and FPS benchmarks)")
@@ -166,6 +171,11 @@ constexpr uint32_t kRegWindowOffset = 0x2080, kRegScissorTl = 0x2081, kRegScisso
 constexpr uint32_t kRegScModeCntl = 0x2205, kRegVtxCntl = 0x2302;
 constexpr uint32_t kRegFetch = 0x4800;
 
+// Plain bool latched on SetupContext / IssueSwap and CVar callback so TryExecuteRecordRefFast /
+// WantsRecordRefFast avoid per-slice atomic loads and function-local static init guards.
+bool g_compiled_chunks_enabled = false;
+bool g_compiled_chunks_cb_registered = false;
+
 // The renderer's files, the GLSL package and the FH1 shader library: next to the NRO, or else in replay/ beside it,
 // where the replay NRO's setup put them (docs/console-testing.md).
 std::filesystem::path Carpeta() {
@@ -212,6 +222,14 @@ Deko3dCommandProcessor::Deko3dCommandProcessor(Deko3dGraphicsSystem* graphics_sy
 Deko3dCommandProcessor::~Deko3dCommandProcessor() = default;
 
 bool Deko3dCommandProcessor::SetupContext() {
+  g_compiled_chunks_enabled = REXCVAR_GET(fh1_dk_compiled_chunks);
+  if (!g_compiled_chunks_cb_registered) {
+    g_compiled_chunks_cb_registered = true;
+    rex::cvar::RegisterChangeCallback("fh1_dk_compiled_chunks", [](std::string_view, std::string_view) {
+      g_compiled_chunks_enabled = REXCVAR_GET(fh1_dk_compiled_chunks);
+    });
+  }
+  SetWantsRecordRefFast(g_compiled_chunks_enabled);
   // FH1-nx: the command thread floated over the three cores and lost its cache on each move (renut-nx banjo_ring_core).
   char nucleos[192];
   RexSwitchSystemCoreDescribe(nucleos, sizeof(nucleos));
@@ -557,15 +575,62 @@ void Deko3dCommandProcessor::WriteRegistersHost(uint32_t start_index, const uint
   WriteRegistersHostBase(start_index, values, num_registers);
 }
 
-[[gnu::hot]] size_t Deko3dCommandProcessor::ExecuteRecordRegisterRun(const uint32_t* words, size_t count) {
+template <bool AllowDraw>
+[[gnu::hot]] size_t Deko3dCommandProcessor::ExecuteRecordWordSliceImpl(const uint32_t* words, size_t count,
+                                                                        int32_t tiling_override) {
   if (track_register_state_ || CapturandoEnHilo()) {
     return 0;
   }
   uint32_t* const regs = register_file_->values;
+  uint64_t local_const[8] = {};
   uint32_t local_estado = 0;
   uint32_t local_fetch = 0;
-  bool vs_dirty = false;
-  bool ps_dirty = false;
+  const auto flush_local_masks = [&]() {
+    if (local_const[0] | local_const[1] | local_const[2] | local_const[3]) {
+      ++generacion_constantes_vs_;
+      constantes_sucias_[0] |= local_const[0];
+      constantes_sucias_[1] |= local_const[1];
+      constantes_sucias_[2] |= local_const[2];
+      constantes_sucias_[3] |= local_const[3];
+      local_const[0] = 0;
+      local_const[1] = 0;
+      local_const[2] = 0;
+      local_const[3] = 0;
+    }
+    if (local_const[4] | local_const[5] | local_const[6] | local_const[7]) {
+      ++generacion_constantes_ps_;
+      constantes_sucias_[4] |= local_const[4];
+      constantes_sucias_[5] |= local_const[5];
+      constantes_sucias_[6] |= local_const[6];
+      constantes_sucias_[7] |= local_const[7];
+      local_const[4] = 0;
+      local_const[5] = 0;
+      local_const[6] = 0;
+      local_const[7] = 0;
+    }
+    if (local_fetch) {
+      ++generacion_fetch_;
+      fetch_sucias_mask_ |= local_fetch;
+      local_fetch = 0;
+    }
+    if (local_estado) {
+      estado_sucio_mask_ |= local_estado;
+      if (local_estado & fh1::nativo::kEstadoSucioEncuadre) {
+        ++generacion_encuadre_;
+      }
+      local_estado = 0;
+    }
+  };
+  const auto diff_vec4_bit = [](uint32_t* dst, const uint32_t* src) noexcept -> uint64_t {
+    uint64_t v0, v1, c0, c1;
+    std::memcpy(&v0, src, 8);
+    std::memcpy(&v1, src + 2, 8);
+    std::memcpy(&c0, dst, 8);
+    std::memcpy(&c1, dst + 2, 8);
+    std::memcpy(dst, &v0, 8);
+    std::memcpy(dst + 2, &v1, 8);
+    return ((v0 ^ c0) | (v1 ^ c1)) != 0 ? uint64_t(1) : uint64_t(0);
+  };
   size_t pos = 0;
   size_t next_prefetch_pos = 0;
   while (pos < count) {
@@ -586,84 +651,70 @@ void Deko3dCommandProcessor::WriteRegistersHost(uint32_t start_index, const uint
         const uint32_t ultimo = start + run - 1;
         uint32_t* const destino = regs + start;
         if (start >= 0x4000 && ultimo <= 0x47FF) {
-          // Shader float constants: GPU Commands already elided unchanged runs, and EmpujarSucias compares
-          // against sombra before uploading to the ring. Pure write-only copy avoids all destino reads, XORs,
-          // and cross-domain vmaxvq_u32 stalls.
-#if defined(__aarch64__)
-          if (run == 4) {
-            vst1q_u32(destino, vld1q_u32(values));
-          } else if (run == 8) {
-            const uint32x4_t v0 = vld1q_u32(values);
-            const uint32x4_t v1 = vld1q_u32(values + 4);
-            vst1q_u32(destino, v0);
-            vst1q_u32(destino + 4, v1);
-          } else if (run == 12) {
-            const uint32x4_t v0 = vld1q_u32(values);
-            const uint32x4_t v1 = vld1q_u32(values + 4);
-            const uint32x4_t v2 = vld1q_u32(values + 8);
-            vst1q_u32(destino, v0);
-            vst1q_u32(destino + 4, v1);
-            vst1q_u32(destino + 8, v2);
-          } else if (run == 16) {
-            const uint32x4_t v0 = vld1q_u32(values);
-            const uint32x4_t v1 = vld1q_u32(values + 4);
-            const uint32x4_t v2 = vld1q_u32(values + 8);
-            const uint32x4_t v3 = vld1q_u32(values + 12);
-            vst1q_u32(destino, v0);
-            vst1q_u32(destino + 4, v1);
-            vst1q_u32(destino + 8, v2);
-            vst1q_u32(destino + 12, v3);
-          } else {
-            uint32_t i = 0;
-            if (run >= 4) {
-              for (; i + 16 <= run; i += 16) {
+          if (((start | run) & 3u) == 0u) [[likely]] {
+            // Aligned vec4 float constant runs: branchless 64-bit GPR XOR diff-on-write so
+            // unchanged vec4s never set dirty bits in local_const (zero branch mispredictions,
+            // avoids Cortex-A57 vmaxvq_u32 stalls, filters unchanged vec4s from GPU upload).
+            const uint32_t desde = (start - 0x4000) >> 2;
+            const uint32_t bit = desde & 63u;
+            if (run == 4) {
+              local_const[desde >> 6] |= diff_vec4_bit(destino, values) << bit;
+            } else if (run == 8) {
+              const uint64_t b0 = diff_vec4_bit(destino, values);
+              const uint64_t b1 = diff_vec4_bit(destino + 4, values + 4);
+              if (bit <= 62u) [[likely]] {
+                local_const[desde >> 6] |= (b0 | (b1 << 1)) << bit;
+              } else {
+                local_const[desde >> 6] |= b0 << 63u;
+                local_const[(desde + 1) >> 6] |= b1;
+              }
+            } else if (run == 12) {
+              const uint64_t b0 = diff_vec4_bit(destino, values);
+              const uint64_t b1 = diff_vec4_bit(destino + 4, values + 4);
+              const uint64_t b2 = diff_vec4_bit(destino + 8, values + 8);
+              if (bit <= 61u) [[likely]] {
+                local_const[desde >> 6] |= (b0 | (b1 << 1) | (b2 << 2)) << bit;
+              } else {
+                local_const[desde >> 6] |= b0 << bit;
+                local_const[(desde + 1) >> 6] |= b1 << ((desde + 1) & 63u);
+                local_const[(desde + 2) >> 6] |= b2 << ((desde + 2) & 63u);
+              }
+            } else if (run == 16) {
+              const uint64_t b0 = diff_vec4_bit(destino, values);
+              const uint64_t b1 = diff_vec4_bit(destino + 4, values + 4);
+              const uint64_t b2 = diff_vec4_bit(destino + 8, values + 8);
+              const uint64_t b3 = diff_vec4_bit(destino + 12, values + 12);
+              if (bit <= 60u) [[likely]] {
+                local_const[desde >> 6] |= (b0 | (b1 << 1) | (b2 << 2) | (b3 << 3)) << bit;
+              } else {
+                local_const[desde >> 6] |= b0 << bit;
+                local_const[(desde + 1) >> 6] |= b1 << ((desde + 1) & 63u);
+                local_const[(desde + 2) >> 6] |= b2 << ((desde + 2) & 63u);
+                local_const[(desde + 3) >> 6] |= b3 << ((desde + 3) & 63u);
+              }
+            } else {
+              for (uint32_t i = 0, s = desde; i < run; i += 4, ++s) {
                 if (i + 48 < run) {
                   __builtin_prefetch(values + i + 48);
                 }
-                const uint32x4_t v0 = vld1q_u32(values + i);
-                const uint32x4_t v1 = vld1q_u32(values + i + 4);
-                const uint32x4_t v2 = vld1q_u32(values + i + 8);
-                const uint32x4_t v3 = vld1q_u32(values + i + 12);
-                vst1q_u32(destino + i, v0);
-                vst1q_u32(destino + i + 4, v1);
-                vst1q_u32(destino + i + 8, v2);
-                vst1q_u32(destino + i + 12, v3);
-              }
-              if (i + 8 <= run) {
-                const uint32x4_t v0 = vld1q_u32(values + i);
-                const uint32x4_t v1 = vld1q_u32(values + i + 4);
-                vst1q_u32(destino + i, v0);
-                vst1q_u32(destino + i + 4, v1);
-                i += 8;
-              }
-              if (i + 4 <= run) {
-                vst1q_u32(destino + i, vld1q_u32(values + i));
-                i += 4;
+                local_const[s >> 6] |= diff_vec4_bit(destino + i, values + i) << (s & 63u);
               }
             }
-            switch (run - i) {
-              case 3: destino[i + 2] = values[i + 2]; [[fallthrough]];
-              case 2: destino[i + 1] = values[i + 1]; [[fallthrough]];
-              case 1: destino[i] = values[i]; [[fallthrough]];
-              default: break;
-            }
-          }
-#else
-          std::memcpy(destino, values, size_t(run) * sizeof(uint32_t));
-#endif
-          if (start <= 0x43FF) vs_dirty = true;
-          if (ultimo >= 0x4400) ps_dirty = true;
-          const uint32_t desde = (start - 0x4000) >> 2;
-          const uint32_t hasta = (ultimo - 0x4000) >> 2;
-          const uint32_t p0 = desde >> 6;
-          const uint32_t p1 = hasta >> 6;
-          if (p0 == p1) [[likely]] {
-            constantes_sucias_[p0] |= (~uint64_t(0) >> (63 - (hasta & 63))) & (~uint64_t(0) << (desde & 63));
           } else {
-            for (uint32_t palabra = p0; palabra <= p1; ++palabra) {
-              const uint32_t bajo = palabra == p0 ? (desde & 63) : 0;
-              const uint32_t alto = palabra == p1 ? (hasta & 63) : 63;
-              constantes_sucias_[palabra] |= (~uint64_t(0) >> (63 - alto)) & (~uint64_t(0) << bajo);
+            // Unaligned or non-multiple-of-4 float constant run: copy + mark full vec4 span dirty.
+            std::memcpy(destino, values, size_t(run) * sizeof(uint32_t));
+            const uint32_t desde = (start - 0x4000) >> 2;
+            const uint32_t hasta = (ultimo - 0x4000) >> 2;
+            const uint32_t p0 = desde >> 6;
+            const uint32_t p1 = hasta >> 6;
+            if (p0 == p1) [[likely]] {
+              local_const[p0] |= (~uint64_t(0) >> (63 - (hasta & 63))) & (~uint64_t(0) << (desde & 63));
+            } else {
+              for (uint32_t palabra = p0; palabra <= p1; ++palabra) {
+                const uint32_t bajo = palabra == p0 ? (desde & 63) : 0;
+                const uint32_t alto = palabra == p1 ? (hasta & 63) : 63;
+                local_const[palabra] |= (~uint64_t(0) >> (63 - alto)) & (~uint64_t(0) << bajo);
+              }
             }
           }
         } else if (run == 6 && start >= kRegFetch && ultimo < 0x48C0) {
@@ -790,23 +841,311 @@ void Deko3dCommandProcessor::WriteRegistersHost(uint32_t start_index, const uint
         active_pixel_shader_ = shader;
       }
       pos += 1 + kLoadShaderRecordWords;
+    } else if constexpr (AllowDraw) {
+      if (op == kRecordDraw && pos + 1 + kDrawRecordWords <= count) {
+        flush_local_masks();
+        ExecuteRecordDrawWords(words + pos + 1, tiling_override);
+        pos += 1 + kDrawRecordWords;
+        continue;
+      }
+      break;
     } else {
       break;
     }
   }
-  if (vs_dirty) ++generacion_constantes_vs_;
-  if (ps_dirty) ++generacion_constantes_ps_;
-  if (local_fetch) {
-    ++generacion_fetch_;
-    fetch_sucias_mask_ |= local_fetch;
+  flush_local_masks();
+  return pos;
+}
+
+[[gnu::hot]] size_t Deko3dCommandProcessor::ExecuteRecordRegisterRun(const uint32_t* words, size_t count) {
+  return ExecuteRecordWordSliceImpl<false>(words, count, kTilingPassNoOverride);
+}
+
+[[gnu::hot]] size_t Deko3dCommandProcessor::ExecuteRecordWordSliceFast(const uint32_t* words, size_t count,
+                                                                        int32_t tiling_override) {
+  return ExecuteRecordWordSliceImpl<true>(words, count, tiling_override);
+}
+
+namespace {
+inline bool ChunkRegPassChanging(uint32_t reg) {
+  return reg == gr::XE_GPU_REG_PA_SC_WINDOW_OFFSET ||
+         reg == gr::XE_GPU_REG_RB_SAMPLE_COUNT_ADDR;
+}
+
+inline void MarkChunkRegWritten(uint32_t reg, uint64_t state_mask[16], uint64_t high_mask[5]) {
+  if (reg >= 0x2000u && reg < 0x2400u) {
+    const uint32_t off = reg - 0x2000u;
+    state_mask[off >> 6] |= uint64_t(1) << (off & 63u);
+  } else if (reg >= 0x4800u && reg < 0x4940u) {
+    const uint32_t off = reg - 0x4800u;
+    high_mask[off >> 6] |= uint64_t(1) << (off & 63u);
   }
-  if (local_estado) {
-    estado_sucio_mask_ |= local_estado;
-    if (local_estado & fh1::nativo::kEstadoSucioEncuadre) {
-      ++generacion_encuadre_;
+}
+}  // namespace
+
+void Deko3dCommandProcessor::OnPackedWordsRetired(const uint32_t* base, size_t word_count) {
+  if (destinos_) {
+    destinos_->InvalidarChunksEnRango(base, word_count);
+  }
+}
+
+bool Deko3dCommandProcessor::WantsRecordRefFast() const {
+  return g_compiled_chunks_enabled;
+}
+
+[[gnu::hot]] bool Deko3dCommandProcessor::TryExecuteRecordRefFast(const uint32_t* slice, uint32_t word_count,
+                                                                   int32_t tiling_override) {
+  if (!g_compiled_chunks_enabled || !destinos_ || !slice || word_count < 16u ||
+      HasDebugDrawHooksActive() || CapturandoEnHilo() || track_register_state_ ||
+      record_cost_enabled_ || volcado_ || trazando_) {
+    return false;
+  }
+  using DN = fh1::nativo::DestinosNativos;
+  DN::ChunkReplayContext ctx{};
+  ctx.regs = register_file_->values;
+  ctx.constantes_sucias = constantes_sucias_.data();
+  ctx.fetch_sucias_mask = &fetch_sucias_mask_;
+  ctx.estado_sucio_mask = &estado_sucio_mask_;
+  ctx.generacion_vs = generacion_vs_;
+  ctx.generacion_constantes_vs = generacion_constantes_vs_;
+  ctx.generacion_constantes_ps = generacion_constantes_ps_;
+  ctx.generacion_fetch = generacion_fetch_;
+  ctx.generacion_encuadre = generacion_encuadre_;
+  ctx.generacion_bucles = generacion_bucles_;
+  ctx.generacion_booleanos = generacion_booleanos_;
+  ctx.alto_destilado = alto_destilado_;
+  ctx.primer_mosaico = alto_destilado_ && (tiling_override == 0);
+  ctx.active_vs = active_vertex_shader_;
+  ctx.active_ps = active_pixel_shader_;
+
+  const DN::ChunkReplayOut rep = destinos_->IntentarReproducirChunk(slice, word_count, tiling_override, ctx);
+  if (rep.hit) [[likely]] {
+    if (rep.loads_vs) {
+      active_vertex_shader_ = static_cast<gr::Shader*>(rep.end_vs);
+      ++generacion_vs_;
+    }
+    if (rep.loads_ps) {
+      active_pixel_shader_ = static_cast<gr::Shader*>(rep.end_ps);
+    }
+    if (rep.writes_vs_const) ++generacion_constantes_vs_;
+    if (rep.writes_ps_const) ++generacion_constantes_ps_;
+    if (rep.writes_bool) ++generacion_booleanos_;
+    if (rep.writes_loop) ++generacion_bucles_;
+    if (rep.writes_encuadre) ++generacion_encuadre_;
+    if (rep.end_fetch_sucias_mask) {
+      ++generacion_fetch_;
+      fetch_sucias_mask_ |= rep.end_fetch_sucias_mask;
+    }
+    if (rep.end_estado_sucio_mask) {
+      estado_sucio_mask_ |= rep.end_estado_sucio_mask;
+    }
+    debug_frame_draw_index_ += rep.draws_executed;
+    return true;
+  }
+  if (!rep.need_compile) {
+    return false;
+  }
+
+  // Check EmpezarCapturaChunk BEFORE pre-scanning slice so ineligible renderer states never waste a scan.
+  if (!destinos_->EmpezarCapturaChunk(slice, word_count, tiling_override, ctx)) {
+    return false;
+  }
+
+  // ---- Compile-on-first-replay: O(word_count) structural pre-scan + single normal capture replay.
+  DN::ChunkEndDesc desc{};
+  desc.entry_vs = active_vertex_shader_;
+  desc.entry_ps = active_pixel_shader_;
+  desc.end_vs = active_vertex_shader_;
+  desc.end_ps = active_pixel_shader_;
+  uint32_t draw_count = 0;
+  bool seen_draw = false;
+  static thread_local std::vector<std::pair<uint32_t, uint32_t>> end_state_tmp;
+  end_state_tmp.clear();
+  auto touch_end_state = [&](uint32_t reg, uint32_t val) {
+    for (auto& kv : end_state_tmp) {
+      if (kv.first == reg) {
+        kv.second = val;
+        return;
+      }
+    }
+    end_state_tmp.emplace_back(reg, val);
+  };
+  for (uint32_t i = 0; i < word_count;) {
+    const uint32_t op = slice[i];
+    if (op == kRecordRun) {
+      if (i + 3 > word_count) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+        return false;
+      }
+      const uint32_t start = slice[i + 1];
+      const uint32_t run = slice[i + 2];
+      if (i + 3 + run > word_count || start < 0x2000u ||
+          uint64_t(start) + run > gr::RegisterFile::kRegisterCount) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+        return false;
+      }
+      const uint32_t ultimo = run ? start + run - 1u : start;
+      if (run && start >= 0x4000u && ultimo <= 0x47FFu) {
+        if (run > 0xFFFFu || (start - 0x4000u) > 0xFFFFu) {
+          destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+          return false;
+        }
+        if (start <= 0x43FFu) desc.writes_vs_const = true;
+        if (ultimo >= 0x4400u) desc.writes_ps_const = true;
+        desc.float_writes.push_back({uint16_t(start - 0x4000u), uint16_t(run), i + 3u});
+      } else if (run) {
+        for (uint32_t k = 0; k < run; ++k) {
+          const uint32_t reg = start + k;
+          if (ChunkRegPassChanging(reg)) {
+            destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 4);
+            return false;
+          }
+          touch_end_state(reg, slice[i + 3u + k]);
+        }
+        if (start < 0x2400u) {
+          const uint32_t m = fh1::nativo::MascaraEstadoRango(start, std::min<uint32_t>(ultimo, 0x23FFu));
+          desc.end_estado_sucio_mask |= m;
+          if (m & fh1::nativo::kEstadoSucioEncuadre) desc.writes_encuadre = true;
+        }
+        if (start < 0x48C0u && ultimo >= kRegFetch) {
+          const uint32_t d = (std::max<uint32_t>(start, kRegFetch) - kRegFetch) / 6u;
+          const uint32_t h = (std::min<uint32_t>(ultimo, 0x48BFu) - kRegFetch) / 6u;
+          desc.end_fetch_sucias_mask |= (~0u >> (31u - h)) & (~0u << d);
+        }
+        if (start <= gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_224_255 &&
+            ultimo >= gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031) {
+          desc.writes_bool = true;
+        }
+        if (start <= gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_31 &&
+            ultimo >= gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_00) {
+          desc.writes_loop = true;
+        }
+      }
+      i += 3u + run;
+    } else if (op == kRecordOne) {
+      if (i + 3 > word_count) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+        return false;
+      }
+      const uint32_t reg = slice[i + 1];
+      const uint32_t val = slice[i + 2];
+      if (reg < 0x2000u || reg >= gr::RegisterFile::kRegisterCount) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+        return false;
+      }
+      if (ChunkRegPassChanging(reg)) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 4);
+        return false;
+      }
+      if (reg >= 0x4000u && reg <= 0x47FFu) {
+        if (reg <= 0x43FFu) desc.writes_vs_const = true;
+        else desc.writes_ps_const = true;
+        desc.float_writes.push_back({uint16_t(reg - 0x4000u), 1u, i + 2u});
+      } else {
+        touch_end_state(reg, val);
+        if (reg < 0x2400u) {
+          const uint32_t m = fh1::nativo::MascaraEstadoRegistro(reg);
+          desc.end_estado_sucio_mask |= m;
+          if (m & fh1::nativo::kEstadoSucioEncuadre) desc.writes_encuadre = true;
+        } else if (reg >= kRegFetch && reg < 0x48C0u) {
+          desc.end_fetch_sucias_mask |= 1u << ((reg - kRegFetch) / 6u);
+        } else if (reg >= gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 &&
+                   reg <= gr::XE_GPU_REG_SHADER_CONSTANT_BOOL_224_255) {
+          desc.writes_bool = true;
+        } else if (reg >= gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_00 &&
+                   reg <= gr::XE_GPU_REG_SHADER_CONSTANT_LOOP_31) {
+          desc.writes_loop = true;
+        }
+      }
+      i += 3u;
+    } else if (op == kRecordLoadShader) {
+      if (i + 1u + kLoadShaderRecordWords > word_count || slice[i + 3u] != kIdentifiedLoad) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+        return false;
+      }
+      const auto st = gr::xenos::ShaderType(slice[i + 1u]);
+      uint64_t ptr_bits = 0;
+      std::memcpy(&ptr_bits, slice + i + 4u, sizeof(ptr_bits));
+      void* const sh = reinterpret_cast<void*>(uintptr_t(ptr_bits));
+      if (st == gr::xenos::ShaderType::kVertex) {
+        desc.loads_vs = true;
+        desc.end_vs = sh;
+        if (!seen_draw) desc.loads_vs_before_first_draw = true;
+      } else {
+        desc.loads_ps = true;
+        desc.end_ps = sh;
+        if (!seen_draw) desc.loads_ps_before_first_draw = true;
+      }
+      i += 1u + kLoadShaderRecordWords;
+    } else if (op == kRecordDraw) {
+      if (i + 1u + kDrawRecordWords > word_count) {
+        destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+        return false;
+      }
+      seen_draw = true;
+      ++draw_count;
+      i += 1u + kDrawRecordWords;
+    } else {
+      destinos_->AbortarCapturaChunk(slice, word_count, tiling_override, 15);
+      return false;
     }
   }
-  return pos;
+  if (!draw_count) {
+    destinos_->CancelarCapturaChunk();
+    return false;
+  }
+  desc.draw_count = draw_count;
+  desc.end_state_regs.reserve(end_state_tmp.size());
+  for (const auto& kv : end_state_tmp) {
+    desc.end_state_regs.push_back({kv.first, kv.second});
+  }
+
+  // Execute the slice normally once while RenderDk captures each resolved draw.
+  uint64_t written_state_mask[16] = {};
+  uint64_t written_high_mask[5] = {};
+  uint32_t fw_cursor = 0;
+  uint32_t fw_draw_begin = 0;
+  for (uint32_t i = 0; i < word_count;) {
+    const uint32_t op = slice[i];
+    if (op == kRecordRun) {
+      const uint32_t start = slice[i + 1];
+      const uint32_t run = slice[i + 2];
+      WriteRegistersHost(start, slice + i + 3, run);
+      if (run && start >= 0x4000u && start + run - 1u <= 0x47FFu) {
+        ++fw_cursor;
+      } else {
+        for (uint32_t k = 0; k < run; ++k) {
+          MarkChunkRegWritten(start + k, written_state_mask, written_high_mask);
+        }
+      }
+      i += 3u + run;
+    } else if (op == kRecordOne) {
+      const uint32_t reg = slice[i + 1];
+      const uint32_t val = slice[i + 2];
+      WriteRegister(reg, val);
+      if (reg >= 0x4000u && reg <= 0x47FFu) {
+        ++fw_cursor;
+      } else {
+        MarkChunkRegWritten(reg, written_state_mask, written_high_mask);
+      }
+      i += 3u;
+    } else if (op == kRecordLoadShader) {
+      ExecuteRecordLoadShaderWords(slice + i + 1u);
+      i += 1u + kLoadShaderRecordWords;
+    } else if (op == kRecordDraw) {
+      destinos_->NotificarFloatWritesAntesDeDibujoChunk(fw_draw_begin, fw_cursor, written_state_mask,
+                                                        written_high_mask);
+      fw_draw_begin = fw_cursor;
+      ExecuteRecordDrawWords(slice + i + 1u, tiling_override);
+      i += 1u + kDrawRecordWords;
+    } else {
+      break;
+    }
+  }
+  desc.tail_fw_begin = fw_draw_begin;
+  desc.tail_fw_end = fw_cursor;
+  destinos_->FinalizarCapturaChunk(std::move(desc));
+  return true;
 }
 
 // ---- gpu_record_thread: the SDK's decoder / recorder split (docs/command-thread-plan.md section C)
@@ -830,6 +1169,26 @@ gr::Shader* Deko3dCommandProcessor::IdentifyShaderOnDecoder(gr::xenos::ShaderTyp
     }
   }
   return shader;
+}
+
+bool Deko3dCommandProcessor::GetVertexShaderPatchOffsets(gr::Shader* shader, uint32_t dword_count,
+                                                         uint16_t* out_offsets,
+                                                         uint32_t max_offsets,
+                                                         uint32_t* out_count) const {
+  const auto* s = static_cast<const ShaderDk*>(shader);
+  if (!s || !s->entrada || s->entrada->elementos.size() > max_offsets) {
+    return false;
+  }
+  uint32_t n = 0;
+  for (const fh1::nativo::ElementoVertice& el : s->entrada->elementos) {
+    const uint32_t off = uint32_t(el.instruccion) * 3u;
+    if (off + 2u >= dword_count || off > 0xFFFFu) {
+      return false;
+    }
+    out_offsets[n++] = uint16_t(off);
+  }
+  *out_count = n;
+  return true;
 }
 
 void Deko3dCommandProcessor::OnIdentifiedShaderLoaded(gr::xenos::ShaderType shader_type, gr::Shader* shader) {
@@ -2553,6 +2912,8 @@ void Deko3dCommandProcessor::LimitarRitmo() {
 void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                        uint32_t frontbuffer_height) {
   Fase("swap (present)");
+  g_compiled_chunks_enabled = REXCVAR_GET(fh1_dk_compiled_chunks);
+  SetWantsRecordRefFast(g_compiled_chunks_enabled);
   alto_destilado_ = untile_tiling_ ? uint32_t(std::max(0, REXCVAR_GET(fh1_untile_height))) : 0;
   if (grabador_por_fijar_) {
     // gpu_record_thread: this is the recorder (every draw, copy and swap runs here): the command thread's core.

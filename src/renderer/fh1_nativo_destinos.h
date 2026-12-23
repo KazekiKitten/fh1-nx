@@ -160,6 +160,120 @@ class DestinosNativos {
   //  output submissions, ns in the lock, ns in vkQueueSubmit; RefreshGuestOutput, ns before the callback,
   //  ns inside it, ns after}.
   virtual void CostePresentar(uint64_t coste[12]) const = 0;
+
+  // ---- R6: CompiledChunk fast-path replay for immutable kRecordRef slices.
+  struct ChunkFloatWrite {
+    uint16_t start_reg = 0;   // offset from 0x4000 (0..2047)
+    uint16_t count_regs = 0;  // float dwords
+    uint32_t slice_offset = 0;
+  };
+  struct ChunkStateReg {
+    uint32_t reg = 0;
+    uint32_t value = 0;
+  };
+  struct ChunkReplayContext {
+    uint32_t* regs = nullptr;
+    uint64_t* constantes_sucias = nullptr;
+    uint32_t* fetch_sucias_mask = nullptr;
+    uint32_t* estado_sucio_mask = nullptr;
+    uint64_t generacion_vs = 0;
+    uint64_t generacion_constantes_vs = 0;
+    uint64_t generacion_constantes_ps = 0;
+    uint64_t generacion_fetch = 0;
+    uint64_t generacion_encuadre = 0;
+    uint64_t generacion_bucles = 0;
+    uint64_t generacion_booleanos = 0;
+    uint32_t alto_destilado = 0;
+    bool primer_mosaico = false;
+    void* active_vs = nullptr;
+    void* active_ps = nullptr;
+  };
+  struct ChunkEndDesc {
+    bool loads_vs_before_first_draw = false;
+    bool loads_ps_before_first_draw = false;
+    bool loads_vs = false;
+    bool loads_ps = false;
+    void* entry_vs = nullptr;
+    void* entry_ps = nullptr;
+    void* end_vs = nullptr;
+    void* end_ps = nullptr;
+    uint32_t end_estado_sucio_mask = 0;
+    uint32_t end_fetch_sucias_mask = 0;
+    bool writes_vs_const = false;
+    bool writes_ps_const = false;
+    bool writes_bool = false;
+    bool writes_loop = false;
+    bool writes_encuadre = false;
+    uint32_t tail_fw_begin = 0;
+    uint32_t tail_fw_end = 0;
+    uint32_t draw_count = 0;
+    std::vector<ChunkStateReg> end_state_regs;
+    std::vector<ChunkFloatWrite> float_writes;
+  };
+  struct ChunkReplayOut {
+    bool hit = false;            // true: slice completely executed (skip fallback)
+    bool need_compile = false;   // true: slot empty or expired; caller may run capture pass
+    uint32_t draws_executed = 0;
+    bool loads_vs = false;
+    bool loads_ps = false;
+    void* end_vs = nullptr;
+    void* end_ps = nullptr;
+    bool writes_vs_const = false;
+    bool writes_ps_const = false;
+    bool writes_bool = false;
+    bool writes_loop = false;
+    bool writes_encuadre = false;
+    uint32_t end_estado_sucio_mask = 0;
+    uint32_t end_fetch_sucias_mask = 0;
+  };
+  struct CompiledChunkStats {
+    uint64_t built = 0;
+    uint64_t hits = 0;
+    uint64_t misses = 0;
+    uint64_t unsupported = 0;
+    uint64_t invalidated = 0;
+    uint64_t expired = 0;
+    uint64_t ctx_mismatch = 0;
+    uint64_t draws_replayed = 0;
+    uint64_t exp_sh = 0;
+    uint64_t exp_tx = 0;
+    uint64_t exp_rs = 0;
+    uint64_t exp_mt = 0;
+    uint64_t exp_geo = 0;
+    uint64_t rs_refreshed = 0;
+    uint64_t mt_revalidated = 0;
+    uint64_t geo_revalidated = 0;
+    uint64_t replay_cmds_draws = 0;
+    uint64_t unsupported_reasons[16] = {};
+  };
+  virtual ChunkReplayOut IntentarReproducirChunk(const uint32_t* slice, uint32_t word_count,
+                                                 int32_t tiling_override, const ChunkReplayContext& ctx) {
+    (void)slice; (void)word_count; (void)tiling_override; (void)ctx;
+    return {};
+  }
+  virtual bool EmpezarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                                   const ChunkReplayContext& ctx) {
+    (void)slice; (void)word_count; (void)tiling_override; (void)ctx;
+    return false;
+  }
+  virtual void NotificarFloatWritesAntesDeDibujoChunk(uint32_t fw_begin, uint32_t fw_end,
+                                                      const uint64_t written_state_mask[16],
+                                                      const uint64_t written_high_mask[5]) {
+    (void)fw_begin; (void)fw_end; (void)written_state_mask; (void)written_high_mask;
+  }
+  virtual bool FinalizarCapturaChunk(ChunkEndDesc&& desc) {
+    (void)desc;
+    return false;
+  }
+  virtual void AbortarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
+                                   uint32_t motivo) {
+    (void)slice; (void)word_count; (void)tiling_override; (void)motivo;
+  }
+  virtual void CancelarCapturaChunk() {}
+  virtual void InvalidarChunksEnRango(const uint32_t* base, size_t word_count) {
+    (void)base; (void)word_count;
+  }
+  virtual CompiledChunkStats EstadisticasChunks() const { return {}; }
 };
 
 }  // namespace fh1::nativo

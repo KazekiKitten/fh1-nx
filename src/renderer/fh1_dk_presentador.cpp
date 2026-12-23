@@ -670,6 +670,9 @@ class DibujanteDeko3d final : public rex::ui::ImmediateDrawer {
     if (propia) {
       nucleo_.TerminarTrabajo();
     }
+    if (!t->memoria) {
+      return nullptr;  // its descriptor was not written: the caller draws without it and can ask again
+    }
     return t;
   }
 

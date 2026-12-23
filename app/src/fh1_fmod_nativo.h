@@ -125,6 +125,27 @@ inline float UnpackF16D3D(uint16_t h) {
   return f;
 }
 
+// Exact bit-for-bit match of generated vpkd3d128(..., 5, 2, 0) (both NEON and scalar paths).
+inline uint16_t PackF16D3D(float f) {
+  uint32_t u;
+  std::memcpy(&u, &f, 4);
+  const uint32_t absu = u & 0x7FFFFFFFu;
+  const uint32_t sign = (u & 0x80000000u) >> 16;
+  if (absu > 0x477FE000u) {
+    return static_cast<uint16_t>(0x7FFFu | sign);
+  }
+  const uint32_t exp = (u & 0x7F800000u) >> 23;
+  const uint32_t mant = (u & 0x007FE000u) >> 13;
+  uint32_t body;
+  if (exp > 0x70u) {
+    body = ((exp - 0x70u) << 10) + mant;
+  } else {
+    const uint32_t sh = 0x71u - exp;
+    body = (sh > 31u) ? 0u : ((0x400u + mant) >> sh);
+  }
+  return static_cast<uint16_t>(body | sign);
+}
+
 #if defined(__aarch64__)
 inline float32x4_t Load4fBE(const uint8_t* p) {
   return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(p)));
@@ -498,6 +519,184 @@ inline bool MixIsCol0Only(uint8_t* base, uint32_t self, int32_t outch, int32_t i
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// 2b. FMOD::DSPConnectionI::mixRamp (sub_82FAB740)
+//     Generated: generated/default/pinyon_shift_recomp.52.cpp:32381-33453
+//     4-phase volume-ramp mixer:
+//       Phase 1: unpack f16 levels (self+72) & deltas (self+104) to float[8][16]
+//       Phase 2: sample loop with exact pair FMA + odd-tail mul + delta step
+//       Phase 3: pack updated float levels & deltas back to f16
+//       Phase 4: self+144 -= len; if 0, delta[o][i] = pack(vol * level[o][i])
+// ---------------------------------------------------------------------------
+inline bool RampMixDirect(uint8_t* base, uint32_t self, uint32_t out_addr, uint32_t in_addr,
+                          int32_t outch, int32_t inch, uint32_t len) {
+  if (outch < 0 || outch > 8 || inch < 0 || inch > 16) [[unlikely]] {
+    return false;
+  }
+  if (self == 0 || !UnaRegion(self, 152u)) [[unlikely]] {
+    return false;
+  }
+  const int16_t max_out = static_cast<int16_t>(L16(base, self + 36u));
+  const int16_t max_in = static_cast<int16_t>(L16(base, self + 38u));
+  if (max_out < 0 || max_out > 8 || max_in < 0 || max_in > 16) [[unlikely]] {
+    return false;
+  }
+
+  const uint64_t out_bytes = uint64_t(len) * uint64_t(outch) * 4ull;
+  const uint64_t in_bytes = uint64_t(len) * uint64_t(inch) * 4ull;
+  if (len != 0 && outch != 0) {
+    if (out_bytes > 0x10000000ull || in_bytes > 0x10000000ull ||
+        Solapan(out_addr, out_addr + out_bytes, in_addr, in_addr + in_bytes) ||
+        !UnaRegion(out_addr, static_cast<uint32_t>(out_bytes)) ||
+        !UnaRegion(in_addr, static_cast<uint32_t>(in_bytes))) [[unlikely]] {
+      return false;
+    }
+  }
+
+  // Validate all target/level/delta row pointers touched by Phases 1, 3, and 4.
+  const int32_t rows_needed = (outch > max_out) ? outch : max_out;
+  const int32_t cols_p4 = max_in;
+  const uint16_t old_rem = L16(base, self + 144u);
+  const int16_t new_rem = static_cast<int16_t>(old_rem - static_cast<uint16_t>(len));
+  const bool run_p4 = (new_rem == 0) && (max_out > 0) && (max_in > 0);
+  uint32_t tgt_rows[8]{};
+  uint32_t lvl_rows[8]{};
+  uint32_t dlt_rows[8]{};
+  for (int32_t o = 0; o < rows_needed; ++o) {
+    const bool need_p13 = (o < outch) && (inch > 0);
+    const bool need_p4 = run_p4 && (o < max_out);
+    if (!need_p13 && !need_p4) continue;
+    if (need_p13) {
+      const uint32_t lr = L32(base, self + 72u + uint32_t(o) * 4u);
+      const uint32_t dr = L32(base, self + 104u + uint32_t(o) * 4u);
+      const uint32_t row_bytes = uint32_t(inch) * 2u;
+      if (lr == 0 || dr == 0 || !UnaRegion(lr, row_bytes) || !UnaRegion(dr, row_bytes)) [[unlikely]] {
+        return false;
+      }
+      if (Solapan(lr, uint64_t(lr) + row_bytes, dr, uint64_t(dr) + row_bytes)) [[unlikely]] {
+        return false;
+      }
+      if (len != 0 && outch != 0) {
+        if (Solapan(out_addr, out_addr + out_bytes, lr, uint64_t(lr) + row_bytes) ||
+            Solapan(out_addr, out_addr + out_bytes, dr, uint64_t(dr) + row_bytes) ||
+            Solapan(in_addr, in_addr + in_bytes, lr, uint64_t(lr) + row_bytes) ||
+            Solapan(in_addr, in_addr + in_bytes, dr, uint64_t(dr) + row_bytes)) [[unlikely]] {
+          return false;
+        }
+      }
+      lvl_rows[o] = lr;
+      dlt_rows[o] = dr;
+    }
+    if (need_p4) {
+      const uint32_t tr = L32(base, self + 40u + uint32_t(o) * 4u);
+      const uint32_t lr = L32(base, self + 72u + uint32_t(o) * 4u);
+      const uint32_t row_bytes = uint32_t(cols_p4) * 2u;
+      if (tr == 0 || lr == 0 || !UnaRegion(tr, row_bytes) || !UnaRegion(lr, row_bytes)) [[unlikely]] {
+        return false;
+      }
+      if (Solapan(tr, uint64_t(tr) + row_bytes, lr, uint64_t(lr) + row_bytes)) [[unlikely]] {
+        return false;
+      }
+      tgt_rows[o] = tr;
+      lvl_rows[o] = lr;
+    }
+  }
+
+  float levels[8][16];
+  float deltas[8][16];
+
+  // Phase 1: unpack f16 levels & deltas.
+  for (int32_t o = 0; o < outch; ++o) {
+    if (inch <= 0) continue;
+    const uint8_t* lr = Hp(base, lvl_rows[o]);
+    const uint8_t* dr = Hp(base, dlt_rows[o]);
+    for (int32_t i = 0; i < inch; ++i) {
+      levels[o][i] = UnpackF16D3D(L16Raw(lr + uint32_t(i) * 2u));
+      deltas[o][i] = UnpackF16D3D(L16Raw(dr + uint32_t(i) * 2u));
+    }
+  }
+
+  // Phase 2: sample loop with exact PPC accumulation order.
+  if (len != 0 && outch > 0) {
+    uint8_t* out_p = Hp(base, out_addr);
+    const uint8_t* in_p = Hp(base, in_addr);
+    const uint32_t in_stride = uint32_t(inch) * 4u;
+    const uint32_t out_stride = uint32_t(outch) * 4u;
+    const bool has_odd = (inch & 1) != 0;
+    const int32_t pair_end = inch & ~1;
+
+    for (uint32_t n = 0; n < len; ++n) {
+      const uint8_t* in_s = in_p + n * in_stride;
+      uint8_t* out_s = out_p + n * out_stride;
+      for (int32_t o = 0; o < outch; ++o) {
+        const float cur = LfRaw(out_s + uint32_t(o) * 4u);
+        float acc0 = 0.0f;
+        float acc1 = 0.0f;
+        float acc_tail = 0.0f;
+        float* lv = levels[o];
+        const float* dl = deltas[o];
+
+        for (int32_t i = 0; i < pair_end; i += 2) {
+          const float x0 = LfRaw(in_s + uint32_t(i) * 4u);
+          const float x1 = LfRaw(in_s + uint32_t(i + 1) * 4u);
+          const float lv0 = lv[i];
+          const float lv1 = lv[i + 1];
+          acc0 = std::fma(lv0, x0, acc0);
+          acc1 = std::fma(lv1, x1, acc1);
+          lv[i] = dl[i] + lv0;
+          lv[i + 1] = dl[i + 1] + lv1;
+        }
+        if (has_odd) {
+          const int32_t i = pair_end;
+          const float l = lv[i];
+          const float d = dl[i];
+          const float x = LfRaw(in_s + uint32_t(i) * 4u);
+          lv[i] = d + l;
+          acc_tail = x * l;
+        }
+        const float sum = (acc1 + acc0) + acc_tail;
+        EfRaw(out_s + uint32_t(o) * 4u, sum + cur);
+      }
+    }
+  }
+
+  // Phase 3: pack updated float levels & deltas back to f16.
+  for (int32_t o = 0; o < outch; ++o) {
+    if (inch <= 0) continue;
+    uint8_t* lr = Hp(base, lvl_rows[o]);
+    uint8_t* dr = Hp(base, dlt_rows[o]);
+    for (int32_t i = 0; i < inch; ++i) {
+      E16Raw(lr + uint32_t(i) * 2u, PackF16D3D(levels[o][i]));
+      E16Raw(dr + uint32_t(i) * 2u, PackF16D3D(deltas[o][i]));
+    }
+  }
+
+  // Phase 4: decrement ramp remaining; when ramp completes, levels = pack(vol * target).
+  E16(base, self + 144u, static_cast<uint16_t>(new_rem));
+  if (run_p4) {
+    const float vol = Lf(base, self + 148u);
+    for (int32_t o = 0; o < max_out; ++o) {
+      const uint8_t* tr = Hp(base, tgt_rows[o]);
+      uint8_t* lr = Hp(base, lvl_rows[o]);
+      for (int32_t i = 0; i < max_in; ++i) {
+        const float tv = UnpackF16D3D(L16Raw(tr + uint32_t(i) * 2u));
+        E16Raw(lr + uint32_t(i) * 2u, PackF16D3D(vol * tv));
+      }
+    }
+  }
+  return true;
+}
+
+inline void RampMix(PPCContext& ctx, uint8_t* base) {
+  ctx.fpscr.disableFlushMode();
+  if (!RampMixDirect(base, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32,
+                     ctx.r6.s32, ctx.r7.s32, ctx.r8.u32)) [[unlikely]] {
+    __imp__sub_82FAB740(ctx, base);
+    return;
+  }
+  ctx.r3.u64 = 0;
+}
+
 inline void MixConnection(PPCContext& ctx, uint8_t* base) {
   ctx.fpscr.disableFlushMode();
   const uint32_t self = ctx.r3.u32;
@@ -530,25 +729,27 @@ inline void MixConnection(PPCContext& ctx, uint8_t* base) {
     return;
   }
 
-  // Handle active volume/matrix ramp via FMOD's own ramp kernel (lazy 128B guest frame).
+  // Handle active volume/matrix ramp natively (fallback to guest kernel on bounds/overlap edge cases).
   const int16_t ramp_s16 = static_cast<int16_t>(L16(base, self + 144u));
   if (ramp_s16 != 0) [[unlikely]] {
     const uint32_t ramp_n = (uint32_t(int32_t(ramp_s16)) > len) ? len : uint32_t(int32_t(ramp_s16));
-    const uint64_t saved_lr = ctx.lr;
-    const uint32_t r1_orig = ctx.r1.u32;
-    const uint32_t sp = r1_orig - 128u;
-    E32(base, sp, r1_orig);
-    ctx.r1.u32 = sp;
-    ctx.r3.u64 = self;
-    ctx.r4.u64 = out_addr;
-    ctx.r5.u64 = in_addr;
-    ctx.r6.u64 = static_cast<uint32_t>(outch);
-    ctx.r7.u64 = static_cast<uint32_t>(inch);
-    ctx.r8.u64 = ramp_n;
-    ctx.lr = 0x82FAE140;
-    __imp__sub_82FAB740(ctx, base);
-    ctx.r1.u32 = r1_orig;
-    ctx.lr = saved_lr;
+    if (!RampMixDirect(base, self, out_addr, in_addr, outch, inch, ramp_n)) [[unlikely]] {
+      const uint64_t saved_lr = ctx.lr;
+      const uint32_t r1_orig = ctx.r1.u32;
+      const uint32_t sp = r1_orig - 128u;
+      E32(base, sp, r1_orig);
+      ctx.r1.u32 = sp;
+      ctx.r3.u64 = self;
+      ctx.r4.u64 = out_addr;
+      ctx.r5.u64 = in_addr;
+      ctx.r6.u64 = static_cast<uint32_t>(outch);
+      ctx.r7.u64 = static_cast<uint32_t>(inch);
+      ctx.r8.u64 = ramp_n;
+      ctx.lr = 0x82FAE140;
+      __imp__sub_82FAB740(ctx, base);
+      ctx.r1.u32 = r1_orig;
+      ctx.lr = saved_lr;
+    }
     out_addr += (ramp_n * uint32_t(outch)) << 2;
     in_addr += (ramp_n * uint32_t(inch)) << 2;
     len -= ramp_n;

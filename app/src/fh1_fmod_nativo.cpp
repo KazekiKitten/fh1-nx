@@ -1,6 +1,7 @@
 // FH1-nx: Strong hooks for hot FMOD leaf kernels & connection mixer (Item 3):
 //   - sub_8301CC08 (FMOD_Resampler_Linear, 7.7% of Guest 82FB4AF8 Mixer)
 //   - sub_82FAE0B8 (FMOD::DSPConnectionI::mix, 6.2% of Guest 82FB4AF8 Mixer)
+//   - sub_82FAB740 (FMOD::DSPConnectionI::mixRamp, 4-phase volume-ramp kernel)
 //   - sub_8302A1B8 (FMOD MPEG Layer-3 polyphase synthesis windowing, 5.4% of Guest 82FB4AF8 Mixer)
 //
 // Strong sub_X over the generated weak aliases; routed through tools/direct_calls.py --redo.
@@ -48,6 +49,14 @@ extern "C" REX_FUNC(sub_82FAE0B8) {
     return;
   }
   fh1::fmod::MixConnection(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_82FAB740) {
+  if (!Activo()) [[unlikely]] {
+    __imp__sub_82FAB740(ctx, base);
+    return;
+  }
+  fh1::fmod::RampMix(ctx, base);
 }
 
 extern "C" REX_FUNC(sub_8302A1B8) {

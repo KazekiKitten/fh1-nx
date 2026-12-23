@@ -227,6 +227,30 @@ inline float FlushSubnormalF(float f) {
   return f;
 }
 
+#if defined(__aarch64__)
+inline float32x4_t LoadF32x4Be(const uint8_t* p) {
+  return vreinterpretq_f32_u8(vrev32q_u8(vld1q_u8(p)));
+}
+
+// Loads exactly 12 bytes (3 big-endian floats) without reading past p + 12; lane 3 is 0.0f.
+inline float32x4_t LoadF32x3Be(const uint8_t* p) {
+  const uint8x8_t lo = vrev32_u8(vld1_u8(p));
+  uint32_t hi = 0u;
+  std::memcpy(&hi, p + 8, 4);
+  hi = __builtin_bswap32(hi);
+  const uint32x2_t hi2 = vset_lane_u32(hi, vdup_n_u32(0u), 0);
+  return vreinterpretq_f32_u32(vcombine_u32(vreinterpret_u32_u8(lo), hi2));
+}
+
+inline float32x4_t FlushSubnormalF32x4(float32x4_t v) {
+  const uint32x4_t u = vreinterpretq_u32_f32(v);
+  const uint32x4_t exp_mask = vdupq_n_u32(0x7F800000u);
+  const uint32x4_t sign_mask = vdupq_n_u32(0x80000000u);
+  const uint32x4_t is_sub = vceqzq_u32(vandq_u32(u, exp_mask));
+  return vreinterpretq_f32_u32(vbslq_u32(is_sub, vandq_u32(u, sign_mask), u));
+}
+#endif
+
 // Bit-exact match to rex::ppc::simde_mm_vmsum3fp128(v, v) lane 0.
 // Accumulates (x*x + z*z) + y*y in double precision, narrows to float,
 // flushes subnormals to signed zero, and maps finite->inf overflow to qNaN.
@@ -490,20 +514,36 @@ inline void VrsqrteNorm3(float x, float y, float z, float w, float out[4]) {
 // Returns 1 if clamped (and writes world-space clamped point to out_pt[3]), 0 if already inside.
 inline uint32_t AcotarPuntoObbCore(const uint8_t* base, uint32_t obb, float in_x, float in_y, float in_z,
                                    float out_pt[3]) {
+#if defined(__aarch64__)
+  const uint8_t* p = Hp(base, obb);
+  const float32x4_t v0 = LoadF32x4Be(p + 0u);   // (m00, m01, m02, m10)
+  const float32x4_t v1 = LoadF32x4Be(p + 16u);  // (m11, m12, m20, m21)
+  const float32x4_t v2 = LoadF32x4Be(p + 32u);  // (m22, tx,  ty,  tz )
+  const float32x4_t v3 = LoadF32x3Be(p + 48u);  // (ex,  ey,  ez,  0  ) — exact 12B read, never past obb + 60
+  const float m00 = vgetq_lane_f32(v0, 0), m01 = vgetq_lane_f32(v0, 1), m02 = vgetq_lane_f32(v0, 2);
+  const float m10 = vgetq_lane_f32(v0, 3), m11 = vgetq_lane_f32(v1, 0), m12 = vgetq_lane_f32(v1, 1);
+  const float m20 = vgetq_lane_f32(v1, 2), m21 = vgetq_lane_f32(v1, 3), m22 = vgetq_lane_f32(v2, 0);
+  const float tx = vgetq_lane_f32(v2, 1), ty = vgetq_lane_f32(v2, 2), tz = vgetq_lane_f32(v2, 3);
+  const float ex = vgetq_lane_f32(v3, 0), ey = vgetq_lane_f32(v3, 1), ez = vgetq_lane_f32(v3, 2);
+  const float dx = in_x - tx;
+  const float dy = in_y - ty;
+  const float dz = in_z - tz;
+#else
   const float dx = in_x - Lf32(base, obb + 36u);
   const float dy = in_y - Lf32(base, obb + 40u);
   const float dz = in_z - Lf32(base, obb + 44u);
   const float m00 = Lf32(base, obb + 0u), m01 = Lf32(base, obb + 4u), m02 = Lf32(base, obb + 8u);
   const float m10 = Lf32(base, obb + 12u), m11 = Lf32(base, obb + 16u), m12 = Lf32(base, obb + 20u);
   const float m20 = Lf32(base, obb + 24u), m21 = Lf32(base, obb + 28u), m22 = Lf32(base, obb + 32u);
+  const float ex = Lf32(base, obb + 48u);
+  const float ey = Lf32(base, obb + 52u);
+  const float ez = Lf32(base, obb + 56u);
+#endif
   // Exact FMA evaluation order of sub_8243FEE0:
   float lx = std::fmaf(dx, m00, std::fmaf(dy, m01, m02 * dz));
   float ly = std::fmaf(dz, m12, std::fmaf(m10, dx, m11 * dy));
   float lz = std::fmaf(m22, dz, std::fmaf(m20, dx, m21 * dy));
 
-  const float ex = Lf32(base, obb + 48u);
-  const float ey = Lf32(base, obb + 52u);
-  const float ez = Lf32(base, obb + 56u);
   uint32_t clamped = 0u;
   if (lx < -ex) {
     lx = -ex;
@@ -530,6 +570,17 @@ inline uint32_t AcotarPuntoObbCore(const uint8_t* base, uint32_t obb, float in_x
     return 0u;
   }
   // Exact vmaddfp order of sub_8243FF70 lines 700-706 (trans + lz*row2 + ly*row1 + lx*row0).
+#if defined(__aarch64__)
+  const float32x4_t row1 = vextq_f32(v0, v1, 3);   // (m10, m11, m12, m20)
+  const float32x4_t row2 = vextq_f32(v1, v2, 2);   // (m20, m21, m22, tx )
+  const float32x4_t trans = vextq_f32(v2, v3, 1);  // (tx,  ty,  tz,  ex )
+  const float32x4_t acc0 = FlushSubnormalF32x4(vfmaq_f32(trans, row2, vdupq_n_f32(lz)));
+  const float32x4_t acc1 = FlushSubnormalF32x4(vfmaq_f32(acc0, row1, vdupq_n_f32(ly)));
+  const float32x4_t acc2 = FlushSubnormalF32x4(vfmaq_f32(acc1, v0, vdupq_n_f32(lx)));
+  out_pt[0] = vgetq_lane_f32(acc2, 0);
+  out_pt[1] = vgetq_lane_f32(acc2, 1);
+  out_pt[2] = vgetq_lane_f32(acc2, 2);
+#else
   const float tx = Lf32(base, obb + 36u), ty = Lf32(base, obb + 40u), tz = Lf32(base, obb + 44u);
   out_pt[0] = FlushSubnormalF(
       std::fmaf(lx, m00, FlushSubnormalF(std::fmaf(ly, m10, FlushSubnormalF(std::fmaf(m20, lz, tx))))));
@@ -537,6 +588,7 @@ inline uint32_t AcotarPuntoObbCore(const uint8_t* base, uint32_t obb, float in_x
       std::fmaf(lx, m01, FlushSubnormalF(std::fmaf(ly, m11, FlushSubnormalF(std::fmaf(m21, lz, ty))))));
   out_pt[2] = FlushSubnormalF(
       std::fmaf(lx, m02, FlushSubnormalF(std::fmaf(ly, m12, FlushSubnormalF(std::fmaf(m22, lz, tz))))));
+#endif
   return 1u;
 }
 
@@ -585,6 +637,34 @@ inline float DistanciaObbEscena(const uint8_t* base, uint32_t obj, float cam_x, 
   const uint32_t m1_ea = (obj + 160u) & ~0xFu;
   const uint32_t m2_ea = (obj + 176u) & ~0xFu;
   const uint32_t m3_ea = (obj + 192u) & ~0xFu;
+#if defined(__aarch64__)
+  const float32x4_t m0 = LoadF32x4Be(Hp(base, m_ea));
+  const float32x4_t m1 = LoadF32x4Be(Hp(base, m1_ea));
+  const float32x4_t m2 = LoadF32x4Be(Hp(base, m2_ea));
+  const float32x4_t m3 = LoadF32x4Be(Hp(base, m3_ea));
+  const float32x4_t p_acc0 = FlushSubnormalF32x4(vfmaq_f32(m3, m2, vdupq_n_f32(cam_z)));
+  const float32x4_t p_acc1 = FlushSubnormalF32x4(vfmaq_f32(p_acc0, m1, vdupq_n_f32(cam_y)));
+  const float32x4_t p_acc2 = FlushSubnormalF32x4(vfmaq_f32(p_acc1, m0, vdupq_n_f32(cam_x)));
+  const float px = vgetq_lane_f32(p_acc2, 0);
+  const float py = vgetq_lane_f32(p_acc2, 1);
+  const float pz = vgetq_lane_f32(p_acc2, 2);
+  float clamped[3];
+  if (!AcotarPuntoObbCore(base, obj + 84u, px, py, pz, clamped)) {
+    return 0.0f;
+  }
+  // Transform clamped point back to world space by 4x3 matrix at obj+208..256 (12 unaligned floats).
+  const uint32_t w = obj + 208u;
+  const float32x4_t r0 = LoadF32x4Be(Hp(base, w + 0u));
+  const float32x4_t r1 = LoadF32x4Be(Hp(base, w + 12u));
+  const float32x4_t r2 = LoadF32x4Be(Hp(base, w + 24u));
+  const float32x4_t r3 = LoadF32x3Be(Hp(base, w + 36u));  // exact 12B read, never past w + 48 = obj + 256
+  const float32x4_t w_acc0 = FlushSubnormalF32x4(vfmaq_f32(r3, r2, vdupq_n_f32(clamped[2])));
+  const float32x4_t w_acc1 = FlushSubnormalF32x4(vfmaq_f32(w_acc0, r1, vdupq_n_f32(clamped[1])));
+  const float32x4_t w_v = FlushSubnormalF32x4(vfmaq_f32(w_acc1, r0, vdupq_n_f32(clamped[0])));
+  const float32x4_t cam_v = {cam_x, cam_y, cam_z, 0.0f};
+  const float32x4_t d_v = FlushSubnormalF32x4(vsubq_f32(FlushSubnormalF32x4(cam_v), w_v));
+  return Vmsum3Sq(vgetq_lane_f32(d_v, 0), vgetq_lane_f32(d_v, 1), vgetq_lane_f32(d_v, 2));
+#else
   const float px = FlushSubnormalF(std::fmaf(
       cam_x, Lf32(base, m_ea + 0u),
       FlushSubnormalF(std::fmaf(cam_y, Lf32(base, m1_ea + 0u),
@@ -619,6 +699,7 @@ inline float DistanciaObbEscena(const uint8_t* base, uint32_t obj, float cam_x, 
   const float dy = FlushSubnormalF(FlushSubnormalF(cam_y) - wy);
   const float dz = FlushSubnormalF(FlushSubnormalF(cam_z) - wz);
   return Vmsum3Sq(dx, dy, dz);
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -826,7 +907,7 @@ inline void EvaluarObjetoEscenaCore(PPCContext& ctx, uint8_t* base, uint32_t r26
 
     if (r30 == 24) {
       E32(base, kSlotLod, 0u);
-      const uint32_t f_word = L32(base, r31 + 4u);
+      const uint32_t f_word = r8;
       const bool b_hi = (f_word & 0x08000004u) == 0x08000004u;
       const bool b_lo = (f_word & 0x04000004u) == 0x04000004u;
       const bool r24 = b_lo && !b_hi;
@@ -843,7 +924,7 @@ inline void EvaluarObjetoEscenaCore(PPCContext& ctx, uint8_t* base, uint32_t r26
           continue;
         }
         int32_t tier_tmp = -1;
-        if (EvaluarTierLodCore(L32(base, r31 + 4u), dist_sq, Lf32(base, r23 + 164u), Lf32(base, r31 + 56u),
+        if (EvaluarTierLodCore(f_word, dist_sq, Lf32(base, r23 + 164u), Lf32(base, r31 + 56u),
                                Lf32(base, r31 + 60u), Lf32(base, r31 + 64u), L8(base, r23 + 173u), tier_tmp) != 0u) {
           continue;
         }
@@ -1077,7 +1158,7 @@ inline void EvaluarObjetoEscenaCore(PPCContext& ctx, uint8_t* base, uint32_t r26
       if (skip_lod) {
         keep = false;
       } else {
-        const uint32_t f_cur = L32(base, r31 + 4u);
+        const uint32_t f_cur = (r30 == 11) ? L32(base, r31 + 4u) : r8;
         const uint32_t lod_bits = f_cur & 0x3800u;
         const uint32_t rej = EvaluarTierLodCore(f_cur, dist_sq, Lf32(base, r23 + 164u), Lf32(base, r31 + 56u),
                                                 Lf32(base, r31 + 60u), Lf32(base, r31 + 64u), L8(base, r23 + 173u),

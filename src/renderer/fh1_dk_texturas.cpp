@@ -49,7 +49,7 @@ REXCVAR_DEFINE_INT32(fh1_nativo_texturas_mb_max, 512, "FH1",
                      "120 fotogramas (hasta quedar en el 75 %)")
     .range(64, 2048);
 // The Vulkan path's texture checks, same names and defaults (fh1_nativo_dibujos.cpp is not in the deko3d build).
-REXCVAR_DEFINE_INT32(fh1_nativo_huellas_muestreo, 0, "FH1",
+REXCVAR_DEFINE_INT32(fh1_nativo_huellas_muestreo, 16, "FH1",
                      "Renderizador nativo: las texturas ESTABLES se recomprueban con la huella de una muestra (primer y "
                      "ultimo bloque de 4 KB y 1 de cada 8, base y mips) en vez de con todos sus bytes; si la muestra "
                      "cambia se sigue por el camino completo. N = 1 de cada N recomprobaciones de cada textura sigue "
@@ -76,6 +76,9 @@ constexpr uint16_t kSwizzleRGGG = (1 << 3) | (1 << 6) | (1 << 9);
 constexpr uint16_t kSwizzleRGBA = (1 << 3) | (2 << 6) | (3 << 9);
 constexpr uint16_t kSwizzleBGRA = 2 | (1 << 3) | (0 << 6) | (3 << 9);
 constexpr uint64_t kFotogramasSinUsoParaSoltar = 120;
+// A cached binding asks again at least this often, or the eviction takes a texture in use as idle (its next check can be
+// 512 frames away). The answer is the fast hit: no fingerprint.
+constexpr uint64_t kFotogramasEnlaceMax = kFotogramasSinUsoParaSoltar / 2;
 constexpr uint32_t kDescriptoresReservados = 8;  // 0-2 empty textures, the rest free for the renderer
 
 // The sampler's type in the constant table (D3DXPARAMETER_TYPE): what the translator declared the texture as.
@@ -121,6 +124,9 @@ bool RenderDk::FormatoDe(uint32_t formato, FormatoDk& f) {
       return true;
     case 10:  // k_8_8
       f = {DkImageFormat_RG8_Unorm, 1, 2, 2, kSwizzleRGGG};
+      return true;
+    case 15:  // k_4_4_4_4 (the glyph atlas of the Chinese, Japanese and Korean fonts)
+      f = {DkImageFormat_RGBA4_Unorm, 1, 2, 2, kSwizzleRGBA};
       return true;
     case 6:   // k_8_8_8_8
     case 50:  // k_8_8_8_8_AS_16_16_16_16
@@ -377,7 +383,12 @@ uint32_t RenderDk::VistaDeSliceCubo(const ImagenDk& imagen, uint32_t nivel, uint
 // The stencil of a depth image, for an unsigned sampler. Freed with its image, as VistaDe's.
 uint32_t RenderDk::VistaEstencilDe(const ImagenDk& imagen) {
   const uint64_t clave = (imagen.serie << 24) ^ 0xFFFFFFu;
+  const uint64_t hash_vista = decltype(cache_vistas_)::HashDe(clave);
+  if (const uint32_t* v = cache_vistas_.Buscar(clave, hash_vista)) {
+    return *v;
+  }
   if (const auto it = vistas_.find(clave); it != vistas_.end()) {
+    cache_vistas_.Poner(clave, hash_vista, &it->second);
     return it->second;
   }
   const uint32_t ranura = ReservarDescriptorImagen();
@@ -390,7 +401,8 @@ uint32_t RenderDk::VistaEstencilDe(const ImagenDk& imagen) {
   v.dsSource = DkDsSource_Stencil;
   EscribirDescriptorImagen(ranura, v);
   FijarSerieRanura(ranura, imagen.rastrear_peligros ? imagen.serie : 0);
-  vistas_.emplace(clave, ranura);
+  auto [it_ins, _] = vistas_.emplace(clave, ranura);
+  cache_vistas_.Poner(clave, hash_vista, &it_ins->second);
   vistas_por_serie_[imagen.serie].push_back(clave);
   return ranura;
 }
@@ -591,15 +603,91 @@ bool RenderDk::LeerVolumen(const uint32_t* f, const FormatoDk& tf, uint32_t bloq
 
 // ---- The texture of a fetch constant
 
+uint32_t RenderDk::AsignarTexSlot(TexturaDk& t, uint32_t base) {
+  if (t.slot_id != UINT32_MAX && t.slot_id < tex_slots_.size()) {
+    TexSlot& s = tex_slots_[t.slot_id];
+    s.base = base;
+    s.tex = &t;
+    return t.slot_id;
+  }
+  uint32_t id = UINT32_MAX;
+  if (!tex_free_slots_.empty()) {
+    id = tex_free_slots_.back();
+    tex_free_slots_.pop_back();
+    TexSlot& s = tex_slots_[id];
+    s.gen = (s.gen + 1u) ? (s.gen + 1u) : 1u;
+    s.base = base;
+    s.tex = &t;
+  } else {
+    id = uint32_t(tex_slots_.size());
+    tex_slots_.push_back({1u, base, &t});
+  }
+  t.slot_id = id;
+  return id;
+}
+
+void RenderDk::InvalidarTexSlot(uint32_t id) noexcept {
+  if (id >= tex_slots_.size()) return;
+  TexSlot& s = tex_slots_[id];
+  s.gen = (s.gen + 1u) ? (s.gen + 1u) : 1u;
+}
+
+void RenderDk::LiberarTexSlot(uint32_t id) noexcept {
+  if (id >= tex_slots_.size()) return;
+  TexSlot& s = tex_slots_[id];
+  s.tex = nullptr;
+  s.base = 0;
+  s.gen = (s.gen + 1u) ? (s.gen + 1u) : 1u;
+  tex_free_slots_.push_back(id);
+}
+
+bool RenderDk::RevalidarTexturaEnSitio(TexturaDk& t) {
+  if (fotograma_ < t.siguiente) {
+    if (t.ultimo_uso < fotograma_) t.ultimo_uso = fotograma_;
+    return true;
+  }
+  if (!t.con_contenido || !t.imagen.viva || t.imagen.tipo != DkImageType_2D ||
+      t.ext_base == 0 || t.siguiente == 0 || t.dinamica || !memoria_) {
+    return false;
+  }
+  const uint8_t* const crudo_base = memoria_->TranslatePhysical(t.dir_base_phys);
+  if (!crudo_base) {
+    return false;
+  }
+  uint64_t huella = HuellaBytesRapida(crudo_base, t.ext_base, 0);
+  if (t.ext_mips != 0 && t.dir_mips_phys != 0) {
+    const uint8_t* const crudo_mips = memoria_->TranslatePhysical(t.dir_mips_phys);
+    if (!crudo_mips) {
+      return false;
+    }
+    huella = HuellaBytesRapida(crudo_mips, t.ext_mips, huella);
+  }
+  if (huella != t.huella_cruda) {
+    return false;
+  }
+  if (t.estables_seguidas < 255) {
+    ++t.estables_seguidas;
+  }
+  uint32_t jitter = 0;
+  t.intervalo = SiguienteIntervaloTextura(t.intervalo, t.dinamica, t.es_bc_grande,
+                                          t.estables_seguidas, intervalo_max_huellas_, t.clave_tex, jitter);
+  t.siguiente = fotograma_ + t.intervalo + jitter;
+  t.fotograma = fotograma_;
+  t.ultimo_uso = fotograma_;
+  t.validado_entero_fotograma = fotograma_;
+  return true;
+}
+
 uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint32_t& ancho_out, uint32_t& alto_out,
                                    bool& puntual, uint64_t& valido_hasta, bool& es_resuelta_out, bool forzar,
-                                   bool* fresco_out) {
+                                   bool* fresco_out, uint32_t* tex_slot_id_out) {
   ancho_out = 0;  // 0 = unknown (1/size is not written)
   alto_out = 0;
   puntual = false;
   valido_hasta = fotograma_;
   es_resuelta_out = false;
   if (fresco_out) *fresco_out = false;
+  if (tex_slot_id_out) *tex_slot_id_out = UINT32_MAX;
   // Non-guest-backed results (empty/unsupported placeholders and resolved images whose generation the caches check)
   // have no guest bytes that could be stale; everything else only proves fresh after a whole validation this frame.
   const auto prueba = [&](bool v) {
@@ -645,15 +733,20 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
           const int32_t ajuste = int32_t(((f[3] >> 13) & 0x3F) << 26) >> 26;
           auto it_tex = texturas_.find(dc.clave_cubo);
           if (!unidimensional && ancho_fetch == dc.ancho && alto_fetch == dc.alto &&
-              dc.ancho_res == dc.ancho && dc.alto_res == dc.alto && ajuste + dc.sesgo == 0 &&
+              dc.ancho_res >= dc.ancho && dc.alto_res >= dc.alto && ajuste + dc.sesgo == 0 &&
               it_tex != texturas_.end() && it_tex->second.imagen.viva &&
               it_tex->second.imagen.serie == dc.serie_cubo) {
             es_resuelta_out = true;
             ancho_out = dc.ancho;
             alto_out = dc.alto;
             prueba(true);
-            return VistaDeSliceCubo(it_tex->second.imagen, dc.nivel, dc.cara, swizzle,
-                                    dc.intercambio_rb ? kSwizzleBGRA : kSwizzleRGBA);
+            const uint32_t ranura_slice = VistaDeSliceCubo(it_tex->second.imagen, dc.nivel, dc.cara, swizzle,
+                                                           dc.intercambio_rb ? kSwizzleBGRA : kSwizzleRGBA);
+            if (rastrear_slice_cubo_) {
+              slice_leido_en_dibujo_ = {true, dc.clave_cubo, dc.serie_cubo, dc.nivel,
+                                        dc.cara, dc.ancho, dc.alto, ranura_slice};
+            }
+            return ranura_slice;
           }
           MaterializarCaraCubo2D(base_phys);
         }
@@ -763,7 +856,15 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       ancho_out = rapida->imagen.ancho;
       alto_out = rapida->imagen.alto;
       valido_hasta = forzar ? fotograma_
-                            : (rapida->siguiente > fotograma_ ? rapida->siguiente - 1 : fotograma_);
+                            : (rapida->siguiente > fotograma_
+                                   ? std::min(rapida->siguiente - 1, fotograma_ + kFotogramasEnlaceMax)
+                                   : fotograma_);
+      if (tex_slot_id_out && !cubo && !volumen && rapida->imagen.tipo == DkImageType_2D) {
+        if (rapida->slot_id == UINT32_MAX) {
+          AsignarTexSlot(*rapida, base & 0x1FFFFFFF);
+        }
+        *tex_slot_id_out = rapida->slot_id;
+      }
       prueba(rapida->validado_entero_fotograma == fotograma_);
       return VistaDe(rapida->imagen, swizzle, rapida->swizzle_host);
     }
@@ -957,6 +1058,10 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       TexturaDk& cubo_resuelto = *cubo_enc;
       if (cubo_resuelto.imagen.viva &&
           (cubo_resuelto.imagen.formato != formato_cubo || cubo_resuelto.imagen.niveles != niveles)) {
+        if (cubo_render_directo_.activo && cubo_render_directo_.serie_cubo == cubo_resuelto.imagen.serie) {
+          MaterializarCuboRenderDirecto(nullptr);
+        }
+        LimpiarCarasCuboDe(clave_cubo, 0);
         bytes_texturas_ -= cubo_resuelto.bytes;
         DestruirImagen(cubo_resuelto.imagen);
         cubo_resuelto = TexturaDk{};
@@ -988,6 +1093,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       uint32_t n_sucias = 0;
       const bool refrescar = cubo_resuelto.fotograma != fotograma_;
       cubo_resuelto.fotograma = fotograma_;
+      cubo_resuelto.ultimo_uso = fotograma_;  // or the eviction takes the reflection cube in use as idle
       const bool usar_3d = fs_copia_color_valido_ && vs_salida_valido_;
       for (uint32_t s = 0; refrescar && s < niveles; ++s) {
         const uint32_t w = std::max(ancho >> s, 1u), h = std::max(alto >> s, 1u);
@@ -1000,9 +1106,20 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
           const uint32_t addr_cara =
               s == 0 ? uint32_t((dir_base + c * zancada_cara) & 0x1FFFFFFF)
                      : uint32_t((dir_mips + regiones[s].desplazamiento + c * regiones[s].zancada) & 0x1FFFFFFF);
-          if (!caras_cubo_directo_.empty() && caras_cubo_directo_.count(addr_cara)) {
-            // Another cubemap key aliases these face addresses: materialize into the 2D Resuelta before copying.
-            MaterializarCaraCubo2D(addr_cara);
+          if (!caras_cubo_directo_.empty()) {
+            if (const auto it_cd = caras_cubo_directo_.find(addr_cara); it_cd != caras_cubo_directo_.end()) {
+              if (it_cd->second.clave_cubo != clave_cubo) {
+                // A different cubemap key aliases this face address: materialize into the 2D Resuelta and blacklist.
+                MaterializarCaraCubo2D(addr_cara);
+              } else if (it_cd->second.serie_cubo != cubo_resuelto.imagen.serie) {
+                // Same cubemap recreated with a new serie: erase stale mapping without blacklisting.
+                if (const auto it_res = resueltas_.find(addr_cara); it_res != resueltas_.end()) {
+                  it_res->second.en_cubo_directo = false;
+                }
+                caras_cubo_directo_.erase(it_cd);
+                ++generacion_resueltas_;
+              }
+            }
           }
           version = cara->version + 1;
           if (usar_3d) {
@@ -1056,6 +1173,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       // exponente_cubo == 0 and formats match (skips both 2D Resuelta copies and CopiarCarasCubo3D).
       if (refrescar && usar_3d && !escalar_cubo && formato_cubo == caras[0]->formato && cubo_resuelto.imagen.viva &&
           !cubo_resuelto.imagen.comprimido) {
+        LimpiarCarasCuboDe(clave_cubo, niveles);
         for (uint32_t s = 0; s < niveles; ++s) {
           const uint32_t w = std::max(ancho >> s, 1u), h = std::max(alto >> s, 1u);
           for (uint32_t c = 0; c < 6; ++c) {
@@ -1223,9 +1341,14 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
     }
   }
   const uint32_t ranura = VistaDe(textura.imagen, swizzle, tf_host.swizzle_host);
+  const uint32_t sid = AsignarTexSlot(textura, uint32_t(dir_base));
+  if (tex_slot_id_out) {
+    *tex_slot_id_out = sid;
+  }
   // Until its next check nothing about it changes: the draws' per-fetch cache keeps the answer that long.
   auto listo = [&]() {
-    valido_hasta = textura.siguiente > fotograma_ ? textura.siguiente - 1 : fotograma_;
+    valido_hasta = textura.siguiente > fotograma_ ? std::min(textura.siguiente - 1, fotograma_ + kFotogramasEnlaceMax)
+                                                  : fotograma_;
     return ranura;
   };
   ancho_out = textura.imagen.ancho;
@@ -1259,6 +1382,14 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
                       uint64_t(bloques_x_leidos) * tf.bytes;
     const uint64_t extension = (capas - 1) * zancada_cara + extension_capa;
     if (dir_base + extension <= kMemoriaFisica) {
+      if (!cubo) {
+        textura.dir_base_phys = uint32_t(dir_base);
+        textura.ext_base = extension;
+        textura.dir_mips_phys = extension_mips ? uint32_t(dir_mips) : 0u;
+        textura.ext_mips = extension_mips;
+        textura.clave_tex = clave;
+        textura.es_bc_grande = tf.bloque > 1 && (extension + extension_mips) > 65536;
+      }
       if (muestreo_huellas_ < 0) {
         const int32_t cada = REXCVAR_GET(fh1_nativo_huellas_muestreo);
         muestreo_huellas_ = cada >= 2 ? std::min<int32_t>(cada, 64) : 0;
@@ -1574,7 +1705,12 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
   const uint32_t desc_ahora = descriptores_en_uso();
   const bool duro_mem = bytes_texturas_ > limite;
   const bool duro_desc = desc_ahora > tabla / 8 * 7 && fotograma_ >= siguiente_intento_descriptores_;
-  const bool suave_mem = bytes_texturas_ > limite / 8 * 7;
+  // The render targets share the image heap (fh1_dk_imagenes_max_mb) with the textures. A long drive can fill it while
+  // the textures are still under their own limit; targets and resolves are then refused. So idle textures also go when
+  // the heap runs low: from 128 MB of room until there are 176.
+  const uint64_t holgura = nucleo_.HolguraImagenes();
+  poco_sitio_imagenes_ = holgura < (uint64_t(poco_sitio_imagenes_ ? 176 : 128) << 20);
+  const bool suave_mem = poco_sitio_imagenes_ || bytes_texturas_ > limite / 8 * 7;
   const bool suave_desc = desc_ahora > tabla / 5 * 4 && fotograma_ >= siguiente_intento_descriptores_;
   if (!duro_mem && !duro_desc && !suave_mem && !suave_desc) {
     return;
@@ -1584,20 +1720,32 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
     return;
   }
   const bool duro = duro_mem || duro_desc;
-  const uint64_t objetivo_mem = duro ? (limite / 16 * 15) : (limite / 16 * 13);
+  const uint64_t objetivo_mem = duro ? (limite / 16 * 15) : poco_sitio_imagenes_ ? 0 : (limite / 16 * 13);
   const uint32_t objetivo_desc = duro ? (tabla / 16 * 13) : (tabla / 4 * 3);
   // Per-frame budget in soft mode: small enough to cost < 0.3 ms while staying ahead of city streaming (~0.5 MB/s).
   const size_t max_cubetas = duro ? n_cubetas : std::min<size_t>(n_cubetas, 256);
   const uint64_t max_soltadas = duro ? UINT64_MAX : 48;
   const uint64_t max_bytes = duro ? UINT64_MAX : (uint64_t(6) << 20);
   uint64_t soltadas = 0, bytes = 0;
+  bool necesita_generacion = false;
   uint64_t a_borrar[64];
   if (cubeta_texturas_ >= n_cubetas) {
     cubeta_texturas_ = 0;
   }
-  // Cap eviction age at 180 frames (~6 s): eviction bumps generacion_texturas_, invalidating all cached valido_hasta.
+  // Cap eviction age at 180 frames (~6 s). Only bump generacion_texturas_ if an evicted texture still has
+  // t.siguiente >= fotograma_ (otherwise cached valido_hasta entries referencing it are already expired).
   const uint64_t umbral_inactivo =
       std::min<uint64_t>(std::max<uint64_t>(kFotogramasSinUsoParaSoltar, uint64_t(intervalo_max_huellas_) + 32u), 180u);
+  // A direct resolve leaves the face's pixels in the cube alone: such a cube stays until a 2D resolve replaces them.
+  const auto tiene_caras_directas = [&](const TexturaDk& t) {
+    return std::any_of(caras_cubo_directo_.begin(), caras_cubo_directo_.end(), [&](const auto& cara) {
+      if (cara.second.serie_cubo != t.imagen.serie) {
+        return false;
+      }
+      const auto it_res = resueltas_.find(cara.first);
+      return it_res != resueltas_.end() && it_res->second.en_cubo_directo;
+    });
+  };
   for (size_t paso = 0; paso < max_cubetas; ++paso) {
     const bool falta_mem = bytes_texturas_ > objetivo_mem;
     const bool falta_desc = (duro_desc || suave_desc) && descriptores_en_uso() - soltadas > objetivo_desc;
@@ -1611,7 +1759,7 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
     size_t n_borrar = 0;
     for (auto it = texturas_.begin(b); it != texturas_.end(b); ++it) {
       const TexturaDk& t = it->second;
-      if (t.fotograma != UINT64_MAX && t.ultimo_uso + umbral_inactivo < fotograma_) {
+      if (t.fotograma != UINT64_MAX && t.ultimo_uso + umbral_inactivo < fotograma_ && !tiene_caras_directas(t)) {
         a_borrar[n_borrar++] = it->first;
         if (n_borrar == std::size(a_borrar)) {
           break;
@@ -1624,9 +1772,22 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
         continue;
       }
       TexturaDk& t = it->second;
+      if (t.siguiente >= fotograma_) {
+        necesita_generacion = true;
+      }
       bytes_texturas_ -= t.bytes;
       bytes += t.bytes;
       ++soltadas;
+      if (t.imagen.tipo == DkImageType_Cubemap && !caras_cubo_directo_.empty()) {
+        if (cubo_render_directo_.activo && cubo_render_directo_.serie_cubo == t.imagen.serie) {
+          MaterializarCuboRenderDirecto(nullptr);
+        }
+        LimpiarCarasCuboDe(it->first, 0);
+      }
+      if (t.slot_id != UINT32_MAX) {
+        LiberarTexSlot(t.slot_id);
+        t.slot_id = UINT32_MAX;
+      }
       DestruirImagen(t.imagen);
       texturas_.erase(it);
       if (soltadas >= max_soltadas || bytes >= max_bytes) {
@@ -1639,8 +1800,10 @@ void RenderDk::SoltarTexturasSiHaceFalta() {
   }
   if (soltadas) {
     cache_texturas_.Vaciar();
-    ++generacion_texturas_;  // the per-fetch cache may name them
-    ++generacion_resueltas_;
+    if (necesita_generacion) {
+      ++generacion_texturas_;  // a live cached fetch entry may still reference an evicted slot
+      ++generacion_resueltas_;
+    }
     if (duro || bytes >= (uint64_t(4) << 20)) {
       REXLOG_INFO("[deko3d] textures: {} released ({} MB, {}{}); {} left ({} MB), {} of {} image descriptors",
                   soltadas, bytes >> 20, duro ? "hard/" : "soft/",

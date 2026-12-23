@@ -31,6 +31,14 @@ alignas(64) std::atomic<int8_t> g_d3d_registros_activo{-1};
 }
 }  // namespace
 
+extern "C" REX_FUNC(sub_82413240) {
+  if (!D3dRegistrosActivo()) [[unlikely]] {
+    __imp__sub_82413240(ctx, base);
+    return;
+  }
+  fh1::d3d_registros::ComprobarObjetoSuperficie(ctx, base);
+}
+
 extern "C" REX_FUNC(sub_82415EA8) {
   if (!D3dRegistrosActivo()) [[unlikely]] {
     __imp__sub_82415EA8(ctx, base);
@@ -125,4 +133,20 @@ extern "C" REX_FUNC(sub_82441048) {
     return;
   }
   fh1::d3d_registros::ClasificarFrustumAabb6(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_824416C8) {
+  if (!D3dRegistrosActivo()) [[unlikely]] {
+    __imp__sub_824416C8(ctx, base);
+    return;
+  }
+  fh1::d3d_registros::CopiarVec16Nodo(ctx, base);
+}
+
+extern "C" REX_FUNC(sub_8245BFE0) {
+  if (!D3dRegistrosActivo()) [[unlikely]] {
+    __imp__sub_8245BFE0(ctx, base);
+    return;
+  }
+  fh1::d3d_registros::EmpaquetarNodoRender(ctx, base);
 }

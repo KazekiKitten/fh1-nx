@@ -18,7 +18,7 @@ def main():
         for nombre in nombres:
             m = re.search(r'^DEFINE_REX_FUNC\(' + nombre + r'\) \{\n.*?^\}\n', texto, re.S | re.M)
             if m:
-                cuerpos[nombre] = m.group(0)
+                cuerpos[nombre] = re.sub(r'\bREX_INL\((sub_[0-9A-F]{8})\)', r'__imp__\1', m.group(0))
     faltan = [n for n in nombres if n not in cuerpos]
     if faltan:
         sys.exit(f'not found: {faltan}')
