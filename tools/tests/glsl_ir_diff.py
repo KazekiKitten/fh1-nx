@@ -522,9 +522,11 @@ def main():
         texts = [cache.variant_text(t, cache.variant_defines(cache.spec_defaults(t), ids)) for t in (old, new)]
         bad, finite = differences(*texts, 'frag' if kind == 'P' else 'vert', a.runs)
         done += 1
-        if bad or not finite:
+        if bad:
             failed += 1
-            print(f'{name} {spec}: {len(bad)} differences, {finite} finite words, first {bad[:2]}')
+            print(f'{name} {spec}: {len(bad)} differences, first {bad[:2]}')
+        elif not finite:
+            print(f'{name} {spec}: every output 0 or not finite, says little: more --runs')
     print(f'glsl_ir_diff: {done} variants, {failed} differ')
     return 1 if failed else 0
 
