@@ -212,6 +212,10 @@ process per shader.
    around every division, +-0.5 and +-1: the second MOV32I goes and its readers (ADD, MUL, MAD, MIN, MAX, SET of f32) take the
    first with the NEG modifier. Within a block only.
 
+23. **No upper clamp under a saturated product** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `sat(x *
+   min(max(r, k), FLT_MAX))`: with FMZ and an x that is no denormal the product is 0, or past 1 on the same side with infinity
+   as with FLT_MAX, so the FMNMX goes. The max stays (NaN).
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).

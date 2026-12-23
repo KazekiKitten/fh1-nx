@@ -6862,13 +6862,14 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
-// FH1-nx (2026-12-24, uam patches 21 to 22): the same bits with fewer or cheaper instructions, after the last select pass.
+// FH1-nx (2026-12-24, uam patches 21 to 23): the same bits with fewer or cheaper instructions, after the last select pass.
 class ExactForms : public Pass
 {
 private:
    virtual bool visit(BasicBlock *);
    bool selectTest(Instruction *);
    bool sharedNegative(Instruction *);
+   void clampTop(Instruction *);
 
    BuildUtil bld;
 };
@@ -7003,6 +7004,37 @@ ExactForms::sharedNegative(Instruction *mov)
    return true;
 }
 
+// Patch 23. sat(x * min(max(r, k), FLT_MAX)), x no denormal, 0 * anything = 0: any other x times FLT_MAX is past 1 on either
+// side (the smallest normal gives 4), as it is times infinity, and the max leaves no NaN. So the min does nothing there.
+void
+ExactForms::clampTop(Instruction *min)
+{
+   ImmediateValue k;
+   if (min->dType != TYPE_F32 || min->getPredicate() || min->src(0).mod || min->src(1).mod)
+      return;
+   const int s = isConstant(min->getSrc(1)->getUniqueInsn(), k) && k.reg.data.u32 == 0x7f7fffff ? 0 :
+                 isConstant(min->getSrc(0)->getUniqueInsn(), k) && k.reg.data.u32 == 0x7f7fffff ? 1 : -1;
+   Instruction *max = s < 0 ? NULL : min->getSrc(s)->getUniqueInsn();
+   if (!max || max->op != OP_MAX || max->dType != TYPE_F32 || max->getPredicate() || max->defCount() != 1)
+      return;
+   bool number = false;
+   for (int m = 0; m < 2; ++m)
+      number |= max->src(m).getFile() == FILE_GPR && isConstant(max->getSrc(m)->getUniqueInsn(), k) &&
+                (k.reg.data.u32 & 0x7fffffff) <= 0x7f800000;
+   if (!number)
+      return;
+   for (ValueRef *ref : min->getDef(0)->uses) {
+      Instruction *u = ref->getInsn();
+      if (!u || u->op != OP_MUL || u->dType != TYPE_F32 || !u->saturate || !u->dnz || u->postFactor)
+         return;
+      Instruction *x = u->getSrc(u->getSrc(0) == min->getDef(0) ? 1 : 0)->getUniqueInsn();
+      if (!x || x->dType != TYPE_F32 || prog->getType() == Program::TYPE_COMPUTE ||
+          (x->op != OP_ADD && x->op != OP_SUB && x->op != OP_MIN && x->op != OP_MAX))
+         return;  // (NVC0LegalizeSSA::handleFTZ makes these flush denormals)
+   }
+   min->def(0).replace(min->getSrc(s), false);
+}
+
 bool
 ExactForms::visit(BasicBlock *bb)
 {
@@ -7011,6 +7043,8 @@ ExactForms::visit(BasicBlock *bb)
       if (i->op == OP_SET) {
          if (selectTest(i))
             delete_Instruction(prog, i);
+      } else if (i->op == OP_MIN) {
+         clampTop(i);
       }
    }
    for (Instruction *i = bb->getEntry(), *next; i; i = next) {
