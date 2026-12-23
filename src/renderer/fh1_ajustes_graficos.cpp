@@ -182,6 +182,9 @@ REXCVAR_DEFINE_STRING(fh1_lsfg_quality, "performance", "Graficos",
     .allowed({"performance", "quality"});
 REXCVAR_DEFINE_STRING(fh1_lsfg_folder, "sdmc:/config/lsfg", "Graficos",
                       "Shared LSFG shader cache folder (searches <folder>/Cache/Deko3D/{Performance,Quality})");
+REXCVAR_DEFINE_INT32(fh1_lsfg_flow, 4, "Graficos",
+                     "LSFG motion detail: the motion search runs at 1/this of the generated frame's size (4 default, 2, 1)")
+    .range(1, 4);
 REXCVAR_DEFINE_INT32(fh1_lsfg_max_height, 720, "Graficos",
                      "Maximum output height (px) for LSFG frame generation (default 720 for Switch RAM budget)")
     .range(360, 1080);

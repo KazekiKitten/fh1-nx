@@ -140,7 +140,6 @@ class PresentadorDeko3d final : public Presenter {
     }
     cadena_.Destruir();
     proveedor_.dispositivo().EsperarInactiva();
-    DestruirFuentesLsfg();
     for (ImagenSalida& s : salidas_) {
       proveedor_.dispositivo().DestruirBloque(s.memoria);
       s.memoria = nullptr;
@@ -255,7 +254,6 @@ class PresentadorDeko3d final : public Presenter {
       return SurfacePaintConnectResult::kSuccessUnchanged;
     }
     lsfg::Drain();
-    DestruirFuentesLsfg();
     cadena_.Destruir();
     ventana_ = ventana;
     cadena_.Crear(proveedor_.dispositivo(), ancho, alto, 0, ventana);
@@ -265,7 +263,6 @@ class PresentadorDeko3d final : public Presenter {
 
   void DisconnectPaintingFromSurfaceFromUIThreadImpl() override {
     lsfg::Drain();
-    DestruirFuentesLsfg();
     cadena_.Destruir();
   }
 
@@ -313,19 +310,11 @@ class PresentadorDeko3d final : public Presenter {
       return PaintResult::kNotPresented;
     }
     const uint32_t ancho = cadena_.ancho(), alto = cadena_.alto();
-    const bool usar_lsfg = lsfg::Planned(execute_ui_drawers);
+    DkImage* destino_img =
+        lsfg::Planned(execute_ui_drawers) ? lsfg::BeginFrame(proveedor_.dispositivo(), cadena_) : nullptr;
+    const bool usar_lsfg = destino_img != nullptr;
     int imagen = -1;
-    uint32_t lsfg_i = 0;
-    DkImage* destino_img = nullptr;
-    if (usar_lsfg) {
-      AsegurarFuentesLsfg(ancho, alto);
-      lsfg_i = lsfg_fuente_idx_ ^= 1u;
-      if (lsfg_fuente_usada_[lsfg_i]) {
-        dkFenceWait(&lsfg_consumida_valla_[lsfg_i], -1);
-        lsfg_fuente_usada_[lsfg_i] = false;
-      }
-      destino_img = &lsfg_fuente_[lsfg_i].imagen;
-    } else {
+    if (!usar_lsfg) {
       lsfg::Drain();
       imagen = cadena_.Adquirir();
       destino_img = &cadena_.Imagen(imagen);
@@ -334,6 +323,9 @@ class PresentadorDeko3d final : public Presenter {
     DkCmdBuf c = nucleo_.comandos();
     nucleo_.BindDescriptores();
     nucleo_.InvalidarCodigoSiHaceFalta();
+    if (usar_lsfg) {
+      lsfg::BeginDraw(c);
+    }
     DkImageView vista;
     dkImageViewDefaults(&vista, destino_img);
     dkCmdBufBindRenderTarget(c, &vista, nullptr);
@@ -409,13 +401,9 @@ class PresentadorDeko3d final : public Presenter {
       DibujarOverlayFps(c, ancho, alto, gx, gy, gw, gh, !execute_ui_drawers);
     }
     if (usar_lsfg) {
-      dkCmdBufBarrier(c, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
-      dkCmdBufSignalFence(c, &lsfg_lista_valla_[lsfg_i], true);
+      lsfg::EndDraw(c);
       nucleo_.TerminarTrabajo();
-      if (lsfg::SubmitFrame(proveedor_.dispositivo().dispositivo(), cadena_, lsfg_fuente_[lsfg_i].imagen,
-                            lsfg_lista_valla_[lsfg_i], &lsfg_consumida_valla_[lsfg_i])) {
-        lsfg_fuente_usada_[lsfg_i] = true;
-      }
+      lsfg::SubmitFrame(proveedor_.dispositivo(), cadena_);
       return PaintResult::kPresented;
     }
     nucleo_.TerminarTrabajo();
@@ -509,56 +497,6 @@ class PresentadorDeko3d final : public Presenter {
     dkCmdBufDrawIndexed(c, DkPrimitive_Triangles, cuadro.index_count, 1, 0, 0, 0);
   }
 
-  void DestruirFuentesLsfg() {
-    Dispositivo& d = proveedor_.dispositivo();
-    bool alguna = false;
-    for (FuenteLsfg& f : lsfg_fuente_) {
-      if (f.memoria) {
-        alguna = true;
-      }
-    }
-    if (alguna) {
-      d.EsperarInactiva();
-      for (FuenteLsfg& f : lsfg_fuente_) {
-        d.DestruirBloque(f.memoria);
-        f = {};
-      }
-    }
-    lsfg_fuente_usada_[0] = lsfg_fuente_usada_[1] = false;
-  }
-
-  void AsegurarFuentesLsfg(uint32_t ancho, uint32_t alto) {
-    if (lsfg_fuente_[0].memoria && lsfg_fuente_[0].ancho == ancho && lsfg_fuente_[0].alto == alto) {
-      return;
-    }
-    lsfg::Drain();
-    DestruirFuentesLsfg();
-    Dispositivo& d = proveedor_.dispositivo();
-    DkImageLayoutMaker m;
-    dkImageLayoutMakerDefaults(&m, d.dispositivo());
-    m.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine;
-    m.format = DkImageFormat_RGBA8_Unorm;
-    m.dimensions[0] = ancho;
-    m.dimensions[1] = alto;
-    DkImageLayout disposicion;
-    dkImageLayoutInitialize(&disposicion, &m);
-    const uint32_t bytes = uint32_t(dkImageLayoutGetSize(&disposicion));
-    for (uint32_t i = 0; i < 2; ++i) {
-      char nombre[48];
-      std::snprintf(nombre, sizeof(nombre), "lsfg real source %u (%ux%u)", i, ancho, alto);
-      lsfg_fuente_[i].memoria = d.CrearBloque(bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, nombre);
-      dkImageInitialize(&lsfg_fuente_[i].imagen, &disposicion, lsfg_fuente_[i].memoria, 0);
-      lsfg_fuente_[i].ancho = ancho;
-      lsfg_fuente_[i].alto = alto;
-      lsfg_fuente_usada_[i] = false;
-    }
-  }
-
-  struct FuenteLsfg {
-    DkMemBlock memoria = nullptr;
-    DkImage imagen{};
-    uint32_t ancho = 0, alto = 0;
-  };
   struct ImagenSalida {
     DkMemBlock memoria = nullptr;
     DkImage imagen{};
@@ -578,11 +516,6 @@ class PresentadorDeko3d final : public Presenter {
   uint64_t fps_atlas_version_ = 0;
   bool fps_atlas_valido_ = false;
   uint64_t trabajo_ = 0;
-  std::array<FuenteLsfg, 2> lsfg_fuente_{};
-  DkFence lsfg_lista_valla_[2]{};
-  DkFence lsfg_consumida_valla_[2]{};
-  bool lsfg_fuente_usada_[2]{};
-  uint32_t lsfg_fuente_idx_ = 0;
   std::array<ImagenSalida, kGuestOutputMailboxSize> salidas_{};
   uint64_t siguiente_version_ = 1;
   // CaptureGuestOutput's own recorder and read-back memory
