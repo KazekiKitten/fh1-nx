@@ -6862,7 +6862,7 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
-// FH1-nx (2026-12-24, uam patches 21 to 23): the same bits with fewer or cheaper instructions, after the last select pass.
+// FH1-nx (2026-12-24, uam patches 21 to 24): the same bits with fewer or cheaper instructions, after the last select pass.
 class ExactForms : public Pass
 {
 private:
@@ -6870,6 +6870,7 @@ private:
    bool selectTest(Instruction *);
    bool sharedNegative(Instruction *);
    void clampTop(Instruction *);
+   void query(Instruction *);
 
    BuildUtil bld;
 };
@@ -7035,6 +7036,29 @@ ExactForms::clampTop(Instruction *min)
    min->def(0).replace(min->getSrc(s), false);
 }
 
+// Patch 24. A texture's size as a float and back is the size (at most 16 bits), and the level 0 it is asked for is RZ.
+void
+ExactForms::query(Instruction *i)
+{
+   ImmediateValue level;
+   if (i->op == OP_TXQ) {
+      if (i->asTex()->tex.query == TXQ_DIMS && i->asTex()->tex.rIndirectSrc < 0 && i->srcCount(0xff) == 1 &&
+          i->src(0).getImmediate(level) && !level.reg.data.u32)
+         i->setSrc(0, NULL);
+      return;
+   }
+   Instruction *f = i->getSrc(0)->getUniqueInsn();
+   if (i->dType != TYPE_S32 && i->dType != TYPE_U32)
+      return;
+   if (i->sType != TYPE_F32 || i->src(0).mod || i->getPredicate() || i->saturate || !f || f->op != OP_CVT ||
+       f->dType != TYPE_F32 || (f->sType != TYPE_U32 && f->sType != TYPE_S32) || f->subOp || f->src(0).mod ||
+       f->saturate || f->getPredicate() || f->src(0).getFile() != FILE_GPR)
+      return;
+   Instruction *q = f->getSrc(0)->getUniqueInsn();
+   if (q && q->op == OP_TXQ && q->asTex()->tex.query == TXQ_DIMS)
+      i->def(0).replace(f->getSrc(0), false);
+}
+
 bool
 ExactForms::visit(BasicBlock *bb)
 {
@@ -7045,6 +7069,8 @@ ExactForms::visit(BasicBlock *bb)
             delete_Instruction(prog, i);
       } else if (i->op == OP_MIN) {
          clampTop(i);
+      } else if (i->op == OP_TXQ || i->op == OP_CVT) {
+         query(i);
       }
    }
    for (Instruction *i = bb->getEntry(), *next; i; i = next) {

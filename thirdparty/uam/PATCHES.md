@@ -216,6 +216,9 @@ process per shader.
    min(max(r, k), FLT_MAX))`: with FMZ and an x that is no denormal the product is 0, or past 1 on the same side with infinity
    as with FLT_MAX, so the FMNMX goes. The max stays (NaN).
 
+24. **Texture sizes** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `int(float(textureSize))` is the TXQ's
+   register (at most 16 bits: exact as a float), and the level 0 a TXQ is asked for is RZ, not a MOV.
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).
