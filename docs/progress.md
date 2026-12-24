@@ -3891,3 +3891,8 @@ changed: their profile is stale until a new capture.
   30 fps has room for about 110 ms, so work removed from any thread counts, not only from the slowest one.
   The races' profile (stream 6) was compared with the drive's (stream 2) used by the final build: 0.17 % of its counts are in
   functions the drive never ran and 0.01 % in other new arcs; not worth merging.
+- 2026-12-24 11:30, **W10 final build on the console** (`.local/build_w10.sh`: LTO, the W10 profile, plain stack; 29 min, no errors or profile
+  mismatches, 21 self-loops in game code like W8; NRO 94.3 MB against 101.1). With shaders_w10b and the play toml (stacks, waits and GPU
+  profile off). First look, nine screenshots of a daylight race start, read from the overlay: 26.8 fps at 4,944 draws (GPU 35.6 ms,
+  recorder 29.9), 28.5 at 4,558 (35.0 / 28.5), 30.0 at 4,142 (32.8 / 26.5); picture correct. W8 averaged 41.1 ms (24.3 fps) at 4,500+.
+  Above about 4,200 draws the GPU is now over 33 ms by itself. The drive's log decides; W10 capture NRO is in `.local/old-builds/w10-capture`.
