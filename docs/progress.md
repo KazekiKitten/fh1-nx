@@ -3870,3 +3870,8 @@ changed: their profile is stale until a new capture.
   does the steps again in codegen_post.sh's order). Only prefetch lines differ in the 24 changed files; they compile with the
   Switch flags and REX_PLAIN_STACK. **Tool fixed on the way (d8df130):** its address count skipped jump tables and ran on past
   the end of a function; tools/silent_stores.py counts the same way (not used here).
+- 2026-12-24 09:50, **W10 capture build** (instrumented, no LTO, `FH1_PLAIN_STACK=ON`, 32 min, no errors, the same 22 self-loops in
+  game code as the W7b capture build): all of wave 9 + the prefetch rules. Staged in `.local/sd/switch/fh1-nx` with shaders_w10 +
+  dksh_w10; toml = W8's with the two changes above and, for this drive, `switch_profile_stacks`, `switch_log_waits`,
+  `fh1_dk_perfil_gpu_s = 20` (the play build uses `out/tmp/fh1nx-w10.toml`, those three off). ELF `.local/elf/fh1nx-w10-pgogen.elf.zst`.
+  W8 (NRO, toml, shaders) is kept in `.local/old-builds/w8`. Not on the console yet: it was offline.
