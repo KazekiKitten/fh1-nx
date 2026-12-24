@@ -3968,3 +3968,14 @@ changed: their profile is stale until a new capture.
   replaced functions are in the program. ELFs `.local/elf/fh1nx-single2{,-tu4}.elf.zst`. Not run yet.
   All 21 DLC packs on the card were compared with the installer's catalog: 19 complete, Rally 47 of 452 files, 1000 Club 58 of 501.
   18:35: the NRO and the 848 missing files of both packs are on the card (hashes checked); Rally and 1000 Club are complete now.
+- 2026-12-24 18:53-19:13, **NRO "single2" driven on the console over the network, TU4, stock clocks** (`.local/sessions/2026-12-24-single2-tu4-drive`,
+  logs 048 and 049; 049 with stack samples in `grid-profile/`). No crash in 20 minutes (free roam at the festival, the race "Brembo Midnight
+  Blast" three times). **Repeatable heavy spot: that race's start grid, car standing:** 4,260 draws, 24.5 fps (frame 40.9 ms, p99 58.8), GPU busy
+  36.2 ms, recorder 28.5, decoder 20.1 + 17.1 waiting for the game. About 20 s later the opponents are gone from the draw list: 3,180 draws,
+  30.0 fps, p99 33.5.
+  Threads at ~4,150 draws, ms a frame, base W10 (28.4 fps) / TU4 (24.4): recorder 26.2 / 28.4, decoder 18.0 / 20.0, guest render 19.1 / 23.4,
+  guest main 18.5 / 23.0, NativeDecode 2.3 / 7.0, FMOD 6.3 / 7.1, XMA 2.3 / 4.5; different races, so the last three may be other content.
+  The CPU is full in both programs, and on this night grid the GPU is over 33 ms too. Six branches started from this:
+  `opt/tu4guest`, `opt/tu4audio`, `opt/recorder3`, `opt/decoder3`, `opt/gpu3`, `opt/guest3` (brief: `~/Port/wt/reports/BRIEF.md`).
+  Not tested: Horizon Rally and the 1000 Club cards with the complete packs. `swkit close` fails on this console (it presses X before HOME is up):
+  HOME, 4 s, X, look, A.
