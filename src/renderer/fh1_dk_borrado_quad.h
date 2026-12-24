@@ -24,14 +24,21 @@ inline bool CeroOUno(float f) {
   return b == 0u || b == 0x3F800000u;
 }
 
+// Direct3D clears a colour target that has no depth to clear by writing depth and stencil at the target's own EDRAM base:
+// the 32 bits a D24S8 pixel leaves there are the colour. It gives z = (colour >> 8) - 1/16 over 2^24 - 1, below 0 for 0.
+inline uint32_t ValorDeAlias(float z, uint8_t estencil) {
+  const double d = z > 0.0f ? std::fmin(double(z), 1.0) : 0.0;
+  return uint32_t(std::lround(d * 16777215.0 + 0.0625)) << 8 | estencil;
+}
+
 // `v`: the three vertices as the shader reads them. The host pixel of a vertex is (v * escala + desplazamiento) * pase.
-// `con_color`: the colour is written, so it has to be exact too.
+// `con_color`: the colour is written, so it has to be exact too. `z_exacta`: false takes any depth (ValorDeAlias).
 inline bool LeerRectanguloBorrado(const float v[3][7], const float escala[2], const float desplazamiento[2], float pase,
-                                  bool con_color, RectanguloBorrado& s) {
+                                  bool con_color, RectanguloBorrado& s, bool z_exacta = true) {
   for (int k = 2; k < 7; ++k) {
     const uint32_t b = std::bit_cast<uint32_t>(v[0][k]);
     if (b != std::bit_cast<uint32_t>(v[1][k]) || b != std::bit_cast<uint32_t>(v[2][k]) ||
-        ((k == 2 || con_color) && !CeroOUno(v[0][k]))) {
+        ((k == 2 ? z_exacta : con_color) && !CeroOUno(v[0][k]))) {
       return false;
     }
   }

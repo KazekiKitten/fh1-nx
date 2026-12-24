@@ -380,6 +380,15 @@ int main(int argc, char** argv) {
           con_ez.push_back({909, 1});
         }
         anadir(false, fh1::deko::Variante(glsl, decl_ps, con_ez));
+        // Its alpha is one constant: where that passes the test the renderer asks for "no test" (903 = 8), early Z too.
+        if (fh1::deko::ConstanteDeAlfa(glsl) >= 0) {
+          for (auto& v : con_ez) {
+            if (v.id == 903 && v.valor) {
+              v.valor = 8;
+            }
+          }
+          anadir(false, fh1::deko::Variante(glsl, decl_ps, con_ez));
+        }
       }
     }
     std::printf("list %s: %zu variants, %zu new, %zu of shaders not in the package\n", ruta_lista.c_str(),

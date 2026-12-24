@@ -323,6 +323,22 @@ inline int32_t DesplazamientoMosaico2D(int32_t x, int32_t y, uint32_t pitch, uin
          (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 0x3F);
 }
 
+// Where in a tiled texture of `alto` rows a resolve lands whose destination starts `distancia` bytes after the texture's
+// base and says it has `alto_pieza` rows: Direct3D gives the rows left from the first one the piece fills.
+inline bool PiezaDeTextura(uint32_t distancia, uint32_t pitch, uint32_t alto, uint32_t alto_pieza, uint32_t log2_bytes,
+                           uint32_t& x, uint32_t& y) {
+  if (alto_pieza > alto || (alto - alto_pieza) % 32) {
+    return false;
+  }
+  y = alto - alto_pieza;
+  for (x = 0; x < pitch; x += 32) {
+    if (uint32_t(DesplazamientoMosaico2D(int32_t(x), int32_t(y), pitch, log2_bytes)) == distancia) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Fast untiling. During race stutters the ring spent ~30 ms preparing 5 MB of new textures (about 6 ms
 // per MB): LeerNivel called DesplazamientoMosaico2D and a variable-size memcpy per block. Here, with the
 // block size fixed at compile time:

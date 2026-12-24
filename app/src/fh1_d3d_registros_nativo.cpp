@@ -6,6 +6,7 @@
 // tools/direct_calls.py --redo.
 
 #include "fh1_d3d_registros_nativo.h"
+#include "fh1_publico_nativo.h"
 
 #include <atomic>
 #include <cstdint>
@@ -63,6 +64,7 @@ extern "C" REX_FUNC(sub_82450160) {
   fh1::d3d_registros::ProcesarListaComandos(ctx, base);
 }
 
+#if !FH1_IS_TITLE_UPDATE_V4  // TU4: fh1_crt_nativo.cpp replaces it
 extern "C" REX_FUNC(sub_82435E78) {
   if (!D3dRegistrosActivo()) [[unlikely]] {
     __imp__sub_82435E78(ctx, base);
@@ -70,6 +72,7 @@ extern "C" REX_FUNC(sub_82435E78) {
   }
   fh1::d3d_registros::CopiarConstantesShader(ctx, base);
 }
+#endif
 
 extern "C" REX_FUNC(sub_8243EB10) {
   if (!D3dRegistrosActivo()) [[unlikely]] {
@@ -130,6 +133,10 @@ extern "C" REX_FUNC(sub_8243FA20) {
 extern "C" REX_FUNC(sub_82441048) {
   if (!D3dRegistrosActivo()) [[unlikely]] {
     __imp__sub_82441048(ctx, base);
+    return;
+  }
+  if (uint32_t(ctx.lr) == FH1_ADDR(0x82E08BB0u)) [[unlikely]] {  // sub_82E08A00's test of a crowd block, before its loop
+    fh1::publico::ClasificarBloque(ctx, base);
     return;
   }
   fh1::d3d_registros::ClasificarFrustumAabb6(ctx, base);

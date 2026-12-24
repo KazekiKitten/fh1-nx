@@ -42,6 +42,7 @@
 #include <rex/system/xmemory.h>
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_82E47EA0);
 extern "C" REX_FUNC(__imp__sub_82E4CF90);
@@ -135,10 +136,10 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
     E32(base, next + 4, prev);
     push_frame();
     ctx.r3.u64 = static_cast<uint64_t>(dead) + 8u;
-    ctx.lr = 0x82E47F20;
+    ctx.lr = FH1_ADDR(0x82E47F20);
     __imp__sub_824A5C78(ctx, base);
     ctx.r3.u64 = dead;
-    ctx.lr = 0x82E47F28;
+    ctx.lr = FH1_ADDR(0x82E47F28);
     __imp__sub_823FD208(ctx, base);
     E32Raw(cnt_p, L32Raw(cnt_p) - 1u);
     return next;
@@ -263,7 +264,7 @@ inline uint32_t BuscarMapaDependencias(PPCContext& ctx, uint8_t* base, uint32_t 
   }
   ctx.r3.u64 = map_addr;
   ctx.r4.u64 = key_ptr;
-  ctx.lr = 0x82E4CEFCu;
+  ctx.lr = FH1_ADDR(0x82E4CEFCu);
   __imp__sub_82E4CB78(ctx, base);
   return ctx.r3.u32;
 }
@@ -328,7 +329,7 @@ inline void ProcesarEstadoStreamerRapido(PPCContext& ctx, uint8_t* base) {
 
   const uint32_t cs = req + 4u;
   ctx.r3.u64 = cs;
-  ctx.lr = 0x82E49C30u;
+  ctx.lr = FH1_ADDR(0x82E49C30u);
   __imp__RtlEnterCriticalSection(ctx, base);
 
   const uint8_t b40 = *Hp(base, req + 40u);
@@ -336,12 +337,12 @@ inline void ProcesarEstadoStreamerRapido(PPCContext& ctx, uint8_t* base) {
   const bool accionable = (b41 == 4u) && (b40 == 0u || b40 == 2u);
 
   ctx.r3.u64 = cs;
-  ctx.lr = 0x82E49ED8u;
+  ctx.lr = FH1_ADDR(0x82E49ED8u);
   __imp__RtlLeaveCriticalSection(ctx, base);
 
   if (!accionable) [[likely]] {
     ctx.r3.u64 = req;
-    ctx.lr = 0x82E49EE0u;
+    ctx.lr = FH1_ADDR(0x82E49EE0u);
     __imp__sub_82E48580(ctx, base);
     ctx.r1.u32 = r1_orig;
     ctx.lr = saved_lr;
@@ -378,7 +379,7 @@ inline void ProcesarEstadoStreamerRapido(PPCContext& ctx, uint8_t* base) {
 #if defined(FH1_STREAMER_TEST_MOCK_CEE0)
   ctx.r3.u64 = self;
   ctx.r4.u64 = obj_slot;
-  ctx.lr = 0x82E4CFE8;
+  ctx.lr = FH1_ADDR(0x82E4CFE8);
   __imp__sub_82E4CEE0(ctx, base);
   const uint32_t ok = ctx.r3.u32 & 0xFFu;
 #else
@@ -389,7 +390,7 @@ inline void ProcesarEstadoStreamerRapido(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = sp + 88u;
     ctx.r4.u64 = L32(base, sp + 88u);
     ctx.r5.u64 = obj_slot;
-    ctx.lr = 0x82E4D000;
+    ctx.lr = FH1_ADDR(0x82E4D000);
     __imp__sub_82544510(ctx, base);
   }
 }
@@ -405,13 +406,13 @@ inline void ProcesarEscaneo(PPCContext& ctx, uint8_t* base) {
 
   ctx.r3.u64 = sp + 88u;
   ctx.r4.u64 = sp + 80u;
-  ctx.lr = 0x82E4CFAC;
+  ctx.lr = FH1_ADDR(0x82E4CFAC);
   __imp__sub_8247F018(ctx, base);
 
   const uint32_t cs = self + 124u;
   const uint32_t list_ptr = self + 112u;
   ctx.r3.u64 = cs;
-  ctx.lr = 0x82E4CFB8;
+  ctx.lr = FH1_ADDR(0x82E4CFB8);
   __imp__RtlEnterCriticalSection(ctx, base);
 
   uint32_t head = L32(base, list_ptr);
@@ -491,7 +492,7 @@ inline void ProcesarEscaneo(PPCContext& ctx, uint8_t* base) {
   }
 
   ctx.r3.u64 = cs;
-  ctx.lr = 0x82E4D018;
+  ctx.lr = FH1_ADDR(0x82E4D018);
   __imp__RtlLeaveCriticalSection(ctx, base);
 
   const uint32_t local_head = L32(base, sp + 88u);
@@ -499,45 +500,45 @@ inline void ProcesarEscaneo(PPCContext& ctx, uint8_t* base) {
   while (lnode != local_head) {
     ctx.r3.u64 = sp + 84u;
     ctx.r4.u64 = lnode + 8u;
-    ctx.lr = 0x82E4D038;
+    ctx.lr = FH1_ADDR(0x82E4D038);
     __imp__sub_824AFB20(ctx, base);
 
     const uint32_t obj4 = L32(base, sp + 84u);
     if (*Hp(base, obj4 + 41u) != 4u) {
-      ctx.r3.u64 = L32(base, 0x834B36A8u);
+      ctx.r3.u64 = L32(base, FH1_ADDR(0x834B36A8u));
       ctx.r4.u64 = obj4;
       ctx.r5.u64 = L32(base, self + 108u);
-      ctx.lr = 0x82E4D054;
+      ctx.lr = FH1_ADDR(0x82E4D054);
       __imp__sub_82E4A4E0(ctx, base);
     }
 
     ctx.r3.u64 = sp + 84u;
-    ctx.lr = 0x82E4D05C;
+    ctx.lr = FH1_ADDR(0x82E4D05C);
     __imp__sub_82DE7330(ctx, base);
 
     lnode = L32(base, lnode + 0u);
   }
 
   ctx.r3.u64 = cs;
-  ctx.lr = 0x82E4D070;
+  ctx.lr = FH1_ADDR(0x82E4D070);
   __imp__RtlEnterCriticalSection(ctx, base);
 
   *Hp(base, sp + 80u) = 0u;
   ctx.r3.u64 = list_ptr;
   ctx.r4.u64 = 0u;
-  ctx.lr = 0x82E4D088;
+  ctx.lr = FH1_ADDR(0x82E4D088);
   sub_82E47EA0(ctx, base);
 
   ctx.r3.u64 = cs;
-  ctx.lr = 0x82E4D090;
+  ctx.lr = FH1_ADDR(0x82E4D090);
   __imp__RtlLeaveCriticalSection(ctx, base);
 
   ctx.r3.u64 = sp + 88u;
-  ctx.lr = 0x82E4D098;
+  ctx.lr = FH1_ADDR(0x82E4D098);
   __imp__sub_82D8E600(ctx, base);
 
   ctx.r3.u64 = L32(base, sp + 88u);
-  ctx.lr = 0x82E4D0A0;
+  ctx.lr = FH1_ADDR(0x82E4D0A0);
   __imp__sub_823FD208(ctx, base);
 
   ctx.r3.s64 = 1;

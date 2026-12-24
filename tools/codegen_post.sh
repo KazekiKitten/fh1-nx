@@ -12,22 +12,33 @@
 # switch in app/CMakeLists.txt (FH1_GEN_*). The image dumps come from the generator run with
 # REXGLUE_DUMP_IMAGE=out/images/default_image.bin (docs/building.md).
 #
-#   tools/codegen_post.sh [--gen <generated folder>] [--images <folder>]
+#   tools/codegen_post.sh [--tu4] [--gen <generated folder>] [--images <folder>]
+#
+# --tu4: Title Update 4's trees (generated-v4, out/images-v4). Its import records are at other addresses, so the passes
+# get its own program headers (tools/switch/tu4_header.cpp, written by setup_tu4_codegen.py), and the lists that name
+# guest addresses are the _v4 ones (tools/switch/tu4_map.py translates them).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-G="$ROOT/generated"
-IMG="$ROOT/out/images"
+TU4=""
+for a in "$@"; do if [ "$a" = --tu4 ]; then TU4=_v4; fi; done
+G="$ROOT/generated${TU4:+-v4}"
+IMG="$ROOT/out/images${TU4:+-v4}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --gen) G="$2"; shift 2 ;;
     --images) IMG="$2"; shift 2 ;;
-    *) echo "usage: $0 [--gen DIR] [--images DIR]" >&2; exit 2 ;;
+    --tu4) shift ;;
+    *) echo "usage: $0 [--tu4] [--gen DIR] [--images DIR]" >&2; exit 2 ;;
   esac
 done
 T="$ROOT/tools"
 # PYTHON, FH1_GAME_ROOT and REXSDK_DIR override the defaults (tools/switch2/build.py sets them).
 PY="${PYTHON:-python3}"
 XEX="${FH1_GAME_ROOT:-$ROOT/../game_root}"
+if [ -n "$TU4" ]; then XEX="$ROOT/.local/game/v4-codegen/patched"; fi
+R1_CHOICE="$ROOT/config/rexglue/r1_local_choice$TU4.json"
+PREFETCH="$ROOT/app/src/cpu/hot/prefetch_ahead$TU4.txt"
+export FH1_LOCALS_OPTOUT="$ROOT/config/rexglue/locals_optout$TU4.txt"
 SDK="${REXSDK_DIR:-$ROOT/../sdk-fh1nx}"
 SOURCES=("$ROOT/app" "$ROOT/src" "$SDK/src" "$SDK/include")
 declare -A IMAGE=([default]="$IMG/default_image.bin" [speech]="$IMG/default_image.SpeechFacade_default.bin"
@@ -35,7 +46,11 @@ declare -A IMAGE=([default]="$IMG/default_image.bin" [speech]="$IMG/default_imag
 declare -A MODULE=([default]="default.xex" [speech]="SpeechFacade_default.xex" [xmedia]="XMediaFacade_default.xex")
 for d in default speech xmedia; do
   [ -f "${IMAGE[$d]}" ] || { echo "codegen_post: ${IMAGE[$d]} missing (run the generator with REXGLUE_DUMP_IMAGE)" >&2; exit 1; }
+  [ -z "$TU4" ] || [ -f "$XEX/${MODULE[$d]}" ] || { echo "codegen_post: $XEX/${MODULE[$d]} missing (run tools/switch/setup_tu4_codegen.py)" >&2; exit 1; }
 done
+
+# build_title_v4.sh asks for this mark: a run that stopped half way leaves none.
+rm -f "$G/codegen_post.done"
 
 # The last rewrite comes out first: every other step reads and writes the form before it.
 for d in default speech xmedia; do "$PY" "$T/dform.py" --gen "$G/$d" --restore; done
@@ -99,28 +114,28 @@ for d in default speech xmedia; do
 done
 # Indirect call tagging (+ optional promotion list from Switch PGO census).
 PROMOTE_ARGS=()
-if [ -f "$ROOT/app/indirect_promotions.txt" ]; then
+if [ -z "$TU4" ] && [ -f "$ROOT/app/indirect_promotions.txt" ]; then
   PROMOTE_ARGS=(--promote "$ROOT/app/indirect_promotions.txt")
 fi
 # Restore inline leaves before direct_calls / r1_local / prefetch_ahead so their analyses see __imp__sub_* names.
 "$PY" "$T/inline_leaves.py" --gen "$G/default" --restore
 "$PY" "$T/indirect_calls.py" --gen "$G/default" "${PROMOTE_ARGS[@]}"
 # Route direct calls after tail_calls_plain and indirect_calls so strong native hooks are always called and unhooked tail/promoted calls inline.
-"$PY" "$T/direct_calls.py" --redo --gen "$G/default"
+"$PY" "$T/direct_calls.py" --redo --gen "$G/default" ${TU4:+--toml "$ROOT/config/rexglue/analysis-v4/fh1-nx-codegen.toml"}
 # Selective r1 local mirror on AArch64-verified winning hot functions (zero extra stores, zero PGO mismatch).
-if [ -f "$ROOT/config/rexglue/r1_local_choice.json" ]; then
+if [ -f "$R1_CHOICE" ]; then
   "$PY" "$T/r1_local.py" --gen "$G/default" --restore
-  "$PY" "$T/r1_preserve.py" --gen "$G/default" --out "$ROOT/out/r1_proofs/strict"
-  "$PY" "$T/r1_preserve.py" --gen "$G/default" --out "$ROOT/out/r1_proofs/assumed" --indirect-preserve
+  "$PY" "$T/r1_preserve.py" --gen "$G/default" --out "$ROOT/out/r1_proofs$TU4/strict"
+  "$PY" "$T/r1_preserve.py" --gen "$G/default" --out "$ROOT/out/r1_proofs$TU4/assumed" --indirect-preserve
   "$PY" "$T/r1_local.py" --gen "$G/default" \
-      --proof-strict "$ROOT/out/r1_proofs/strict/r1_preserve.json" \
-      --proof-assumed "$ROOT/out/r1_proofs/assumed/r1_preserve.json" \
-      --only-file "$ROOT/config/rexglue/r1_local_choice.json"
+      --proof-strict "$ROOT/out/r1_proofs$TU4/strict/r1_preserve.json" \
+      --proof-assumed "$ROOT/out/r1_proofs$TU4/assumed/r1_preserve.json" \
+      --only-file "$R1_CHOICE"
 fi
-# Memory predictor (renut-ultimate Port 756): inject REX_PF_* look-aheads from app/src/cpu/hot/prefetch_ahead.txt.
-if [ -f "$ROOT/app/src/cpu/hot/prefetch_ahead.txt" ]; then
-  "$PY" "$T/prefetch_ahead.py" --gen "$G/default" --restore
-  "$PY" "$T/prefetch_ahead.py" --gen "$G/default"
+# Memory predictor (renut-ultimate Port 756): inject REX_PF_* look-aheads from app/src/cpu/hot/prefetch_ahead*.txt.
+if [ -f "$PREFETCH" ]; then
+  "$PY" "$T/prefetch_ahead.py" --gen "$G/default" --rules "$PREFETCH" --restore
+  "$PY" "$T/prefetch_ahead.py" --gen "$G/default" --rules "$PREFETCH"
 fi
 "$PY" "$T/miss_census.py" --gen "$G/default"
 # Inline tiny cross-file leaf functions after direct_calls / r1_local / prefetch_ahead, before final Wave 7-2 late passes + loop_barriers.
@@ -138,3 +153,4 @@ done
 for d in default speech xmedia; do "$PY" "$T/dform.py" --gen "$G/$d"; done
 # A call whose argument was dropped as dead must not reach a build.
 "$PY" "$T/check_inlined_args.py" "$G/default"
+touch "$G/codegen_post.done"

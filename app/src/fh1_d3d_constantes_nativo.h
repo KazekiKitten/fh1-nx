@@ -38,6 +38,7 @@
 #include <rex/system/xmemory.h>
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_824168B0);
 extern "C" REX_FUNC(__imp__sub_824679E8);
@@ -113,7 +114,7 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
       ctx.r6.u64 = shadow_m4;
       ctx.r7.u64 = reg_count;
       ctx.r8.u64 = 16u;
-      ctx.lr = 0x82416934;
+      ctx.lr = FH1_ADDR(0x82416934);
       __imp__sub_824679E8(ctx, base);
       write = ctx.r3.u32;
       shadow_m4 += (reg_count << 2);

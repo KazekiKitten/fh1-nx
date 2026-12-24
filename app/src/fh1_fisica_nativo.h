@@ -23,6 +23,9 @@
 
 #include "pinyon_shift_pch.h"
 
+#include "fh1_fisica_nativo_campos.h"
+#include "fh1_tu4_natives.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -169,7 +172,7 @@ inline bool Solapan(uint32_t a, uint32_t na, uint32_t b, uint32_t nb) {
 }
 
 inline bool Resolver21DB0(uint8_t* base, uint32_t o, uint32_t a, uint32_t b, uint32_t sp, Regiones21DB0& r) {
-  constexpr uint32_t kO = 10512 + 4, kPilaBajo = 544, kPilaAlto = 40;
+  constexpr uint32_t kO = Coche(10512) + 4, kPilaBajo = 544, kPilaAlto = 40;
   const uint32_t ab = a & ~0xFu, bb = b & ~0xFu;
   if ((o & 0xF) || (sp & 0xF) || !UnaRegion(o, kO) || !UnaRegion(ab, 16) || !UnaRegion(bb, 16) ||
       !UnaRegion(sp - kPilaBajo, kPilaBajo + kPilaAlto) || ab == bb || Solapan(ab, 16, o, kO) ||
@@ -181,7 +184,7 @@ inline bool Resolver21DB0(uint8_t* base, uint32_t o, uint32_t a, uint32_t b, uin
   r.a = Hp(base, ab);
   r.b = Hp(base, bb);
   r.sp = Hp(base, sp);
-  r.tabla = Hp(base, 0x834AA384u);
+  r.tabla = Hp(base, FH1_ADDR(0x834AA384u));
   r.k0d28 = Hp(base, 0x82000D28u);
   return true;
 }
@@ -467,8 +470,8 @@ inline Neumatico FuerzasNeumatico(const Regiones21DB0& m, double* depurar = null
     f0 = f11;
   } else {
     f0 = f30;
-    for (uint32_t k = 1; k <= 4; ++k) {
-      f9 = LoadF(o + 6412 + 1024 * k);
+    for (uint32_t k = 0; k < 4; ++k) {
+      f9 = LoadF(o + kRuedas + 732 + kPasoRueda * k);
       f0 = Fs(f0 + f9);
     }
     f9 = LoadF(o + 352);
@@ -639,9 +642,9 @@ inline void Escribir21DB0(const Regiones21DB0& m, uint32_t o, uint32_t a, uint32
   Store32(m.sp + 20, o);
   Store32(m.sp + 28, a);
   Store32(m.sp + 36, b);
-  Store32(m.o + 10476, r.o10476);
-  Store32(m.o + 9452, r.o9452);
-  Store32(m.o + 8428, r.o8428);
+  Store32(m.o + Coche(10476), r.o10476);
+  Store32(m.o + Coche(9452), r.o9452);
+  Store32(m.o + Coche(8428), r.o8428);
   Store32(m.o + 7404, r.o7404);
   StoreV(m.a, r.fuerza);
   StoreV(m.b, r.par);
@@ -667,7 +670,7 @@ struct Regiones2B168 {
 };
 
 inline bool Resolver2B168(uint8_t* base, uint32_t o, uint32_t p4, Regiones2B168& r) {
-  constexpr uint32_t kO = 10496, kP = 288;
+  constexpr uint32_t kO = Coche(10496), kP = 288;
   const uint32_t pb = p4 & ~0xFu;
   if (!UnaRegion(o, kO) || !UnaRegion(pb, kP) || Solapan(o, kO, pb, kP)) return false;
   r.o = Hp(base, o);
@@ -703,7 +706,7 @@ inline void MediasRuedas(const Regiones2B168& m, uint32_t p4) {
   Media(o, 5624, {5768, 5764, 5760, 5756}, 5752, desp);
   uint32_t r10 = p4 + 40;
   for (uint32_t k = 0; k < 4; ++k) {
-    const uint32_t r = 7164 + 1024 * k;
+    const uint32_t r = 7164 + kPasoRueda * k;
     static constexpr int32_t kDestinos[11] = {-24, -20, -16, 8, 32, 56, 144, 216, 244, 248, 252};
     for (uint32_t i = 0; i < 11; ++i) StoreF(o + r + kDestinos[i], LoadF(P(r10 + 16 + 4 * i)));
     r10 += 56;
@@ -741,7 +744,7 @@ struct Regiones2F070 {
 };
 
 inline bool Resolver2F070(uint8_t* base, uint32_t o, uint32_t rec, Regiones2F070& r) {
-  constexpr uint32_t kO = 5808, kC = 800;
+  constexpr uint32_t kO = 5808, kC = Rueda(796) + 4;
   // The record is inside the car (sub_82D36DA8 passes O+5424 and O+5440): the native only reads both.
   if (!UnaRegion(o, kO) || !UnaRegion(rec, 16)) return false;
   r.rec = Hp(base, rec);
@@ -799,8 +802,8 @@ inline void ImpulsoCuerpos(const Regiones2F070& m) {
   double f11 = LoadF(c1 + 0);
   double f0 = LoadF(m.k0e40);
   f13 = Fs(f13 - f11);
-  if (c0[796] != 0) f0 = SeparacionCuerpo(m, c0, m.c0g);
-  if (c1[796] != 0) {
+  if (c0[Rueda(796)] != 0) f0 = SeparacionCuerpo(m, c0, m.c0g);
+  if (c1[Rueda(796)] != 0) {
     f11 = SeparacionCuerpo(m, c1, m.c1g);
     f0 = Fs(f0 - f11);
   }
@@ -840,8 +843,8 @@ struct Regiones1D4E8 {
 };
 
 inline bool Resolver1D4E8(uint8_t* base, uint32_t r3, uint32_t r4, Regiones1D4E8& r) {
-  const uint32_t f = r3 - 2752, pr = r3 + (r4 << 10) + 3936;
-  if (!UnaRegion(f, 208) || !UnaRegion(pr, 1008)) return false;
+  const uint32_t f = r3 - 2752, pr = r3 + r4 * kPasoRueda + 3936;
+  if (!UnaRegion(f, 208) || !UnaRegion(pr, Rueda(1008))) return false;
   r.f = Hp(base, f);
   r.p = Hp(base, pr);
   r.fg = f;
@@ -854,7 +857,7 @@ inline double SeparacionMarco(const Regiones1D4E8& m) {
   auto Pa = [&](uint32_t off) { return m.p + (((m.pg + off) & ~0xFu) - m.pg); };  // lvx at P+3936+off
   // The vector at P+4928 with its word 1 replaced by the single at P+3936 (stvx, stfs at +4, lvx).
   alignas(16) uint8_t pila[16];
-  StoreV(pila, LoadV(Pa(4928 - 3936)));
+  StoreV(pila, LoadV(Pa(Rueda(992))));
   StoreF(pila + 4, LoadF(m.p));
   V v63 = LoadV(pila);
   V v62 = FH1_SHUF(v63, 0x55);
@@ -881,7 +884,6 @@ inline double SeparacionMarco(const Regiones1D4E8& m) {
   const double f13 = Lane3(v63);
   return Fs(f0 - f13);
 }
-
 
 // ---- sub_82D123D0: which side of a four-plane box a point projects to (Planos)
 //
@@ -967,7 +969,7 @@ inline bool Resolver145B8(uint8_t* base, uint32_t o, uint32_t sp, Regiones145B8&
   const uint32_t pa = (Load32(r.o + 160) + 16) & ~0xFu;
   if (!UnaRegion(pa, 16)) return false;
   r.p = Hp(base, pa);
-  r.k2 = Hp(base, 0x834A9930u);
+  r.k2 = Hp(base, FH1_ADDR(0x834A9930u));
   return true;
 }
 
@@ -1077,8 +1079,8 @@ inline Choque145B8 ChoqueCaja(const Regiones145B8& m) {
 }
 
 // The generated code's dispatch table (pinyon_shift_pch.h's REX_LOOKUP_FUNC; FH1's default.xex layout).
-constexpr uint64_t kImagenBase = 0x82000000ull, kImagenTam = 0x1620000ull, kCodigoBase = 0x823E0000ull;
-constexpr uint64_t kCodigoTam = 0xE0F59Cull, kReservaThunks = 0x10000ull;
+constexpr uint64_t kImagenBase = 0x82000000ull, kImagenTam = FH1_ADDR(0x1620000ull), kCodigoBase = FH1_ADDR(0x823E0000ull);
+constexpr uint64_t kCodigoTam = FH1_ADDR(0xE0F59Cull), kReservaThunks = 0x10000ull;
 
 inline void LlamarIndirecta(PPCContext& ctx, uint8_t* base, uint32_t destino) {
   PPCFunc* f = nullptr;
@@ -1107,7 +1109,7 @@ inline bool DespacharContacto145B8(PPCContext& ctx, uint8_t* base, const Choque1
   ctx.r1.u64 = sp_nuevo;
   ctx.r3.u64 = col;
   simde_mm_store_ps(ctx.v1.f32, c.normal);
-  ctx.lr = 0x82D147F4u;
+  ctx.lr = FH1_ADDR(0x82D147F4u);
   LlamarIndirecta(ctx, base, fn4);
   // Reload vtable after call 1 matching the recompiled code (lwz r11,0(r30); lwz r11,8(r11)).
   const uint32_t vt2 = Load32(Hp(base, col));
@@ -1115,7 +1117,7 @@ inline bool DespacharContacto145B8(PPCContext& ctx, uint8_t* base, const Choque1
   ctx.r3.u64 = col;
   simde_mm_store_ps(ctx.v1.f32, c.punto_c);
   simde_mm_store_ps(ctx.v2.f32, c.dist_c);
-  ctx.lr = 0x82D1481Cu;
+  ctx.lr = FH1_ADDR(0x82D1481Cu);
   LlamarIndirecta(ctx, base, fn8);
   ctx.r1.u64 = sp;
   ctx.lr = lr_orig;
@@ -1148,7 +1150,7 @@ struct Regiones2EC70 {
 };
 
 inline bool Resolver2EC70(uint8_t* base, const PPCContext& ctx, Regiones2EC70& r) {
-  constexpr uint32_t kO = 5808, kW = 1008, kMarco = 288 + 120;
+  constexpr uint32_t kO = 5808, kW = Rueda(1008), kMarco = 288 + 120;
   const uint32_t o = ctx.r3.u32, a = ctx.r4.u32, b = ctx.r5.u32, w = ctx.r7.u32, sp = ctx.r1.u32;
   const uint32_t ab = a & ~0xFu, bb = b & ~0xFu, marco = sp - 288;
   if ((sp & 0xF) || !UnaRegion(o, kO) || !UnaRegion(w, kW) || !UnaRegion(ab, 16) || !UnaRegion(bb, 16) ||
@@ -1193,8 +1195,8 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
   StoreF(hb + 8, f31a);
   StoreF(hb + 4, f31a);
   StoreF(hb + 0, f31a);
-  const V w816 = SplatW(w + 816);  // lvlx, splat of word 0
-  const uint32_t ranura = Load32(w + 800);
+  const V w816 = SplatW(w + Rueda(816));  // lvlx, splat of word 0
+  const uint32_t ranura = Load32(w + Rueda(800));
   StoreF(w + 732, f31a);
   StoreF(w + 676, f31a);
   const uint32_t objeto = Load32(o + 2768);
@@ -1220,7 +1222,7 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
   Store32(marco + 0, sp);  // stwu's back chain
 
   // The call, with the context as the copy leaves it.
-  ctx.lr = 0x82D2ED58;
+  ctx.lr = FH1_ADDR(0x82D2ED58u);
   ctx.f31.f64 = f31a;
   ctx.r1.u64 = r1;
   ctx.r10.u64 = destino;
@@ -1252,11 +1254,11 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
   // 59-249: everything read again from memory (the callee may have changed it).
   double f13 = LoadF(w + 0);
   uint8_t b = o[5803];
-  double f0 = LoadF(w + 860);
+  double f0 = LoadF(w + Rueda(860));
   f0 = Fs(f13 - f0);
-  double f12 = LoadF(w + 828);
-  double f8 = LoadF(w + 832);
-  double f7 = LoadF(w + 840);
+  double f12 = LoadF(w + Rueda(828));
+  double f8 = LoadF(w + Rueda(832));
+  double f7 = LoadF(w + Rueda(840));
   double f11 = Fs(f8 * f1);
   double f10 = Fs(f7 * f1);
   double f9 = LoadF(w + 716);
@@ -1267,10 +1269,10 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
     f11 = LoadF(w + 428);
     f0 = Fs(f11 * f0);
   }
-  f11 = LoadF(w + 844);
-  const uint8_t b2 = w[796];
+  f11 = LoadF(w + Rueda(844));
+  const uint8_t b2 = w[Rueda(796)];
   f11 = -f11;
-  f10 = LoadF(w + 836);
+  f10 = LoadF(w + Rueda(836));
   double f5 = Fs(f11 - f10);
   double f4 = Fsel(f5, f11, f10);
   f5 = Fsel(f5, f10, f11);
@@ -1288,7 +1290,7 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
     f9 = Fs(f9 + f12);
     // The vector at W+992 with its word 1 replaced by the single f13 (stvx to r1+96, stfs to r1+100, lvx).
     alignas(16) uint8_t t96[16];
-    StoreV(t96, LoadV(Wa(992)));
+    StoreV(t96, LoadV(Wa(Rueda(992))));
     StoreF(t96 + 4, f13);
     v62 = LoadV(t96);
     v61 = LoadV(Oa(192));
@@ -1327,9 +1329,9 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
     std::memcpy(&f7, &umbral, 8);
     if (f8 > f7) {
       f7 = -f0;
-      f5 = LoadF(w + 852);
+      f5 = LoadF(w + Rueda(852));
       f8 = Fs(f5 * f8);
-      f5 = LoadF(w + 856);
+      f5 = LoadF(w + Rueda(856));
       f0 = Fsel(f7, f31, f0);
       f12 = Fs(f8 + f12);
       StoreF(w + 732, f12);
@@ -1337,7 +1339,7 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
       f13 = FmaS(f0, f5, f13);
     }
     f12 = Fs(f11 - f10);
-    f8 = LoadF(w + 880);
+    f8 = LoadF(w + Rueda(880));
     f7 = LoadF(w + 120);
     v62 = FH1_SHUF(v127, 0x9C);
     v13 = FH1_SHUF(v127, 0x78);
@@ -1360,7 +1362,7 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
     f13 = Fsel(f12, f12, f31);
     f13 = Fs(f13 * f7);
     StoreF(w + 676, f13);
-    f13 = LoadF(Hp(base, 0x834AA248u + 732));
+    f13 = LoadF(Hp(base, FH1_ADDR(0x834AA248u) + 732));
     f0 = FmaS(f5, f13, f0);
     f0 = Fs(f0 * f12);
     v61 = Mul(v63, SplatF(f0));
@@ -1371,9 +1373,9 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
     v11b = Nms(v13, v12, v11b);
     StoreV(m.b, v11b);
     if (w[432] == 0) {
-      f12 = LoadF(w + 952);
-      f11 = LoadF(w + 948);
-      f10 = LoadF(w + 944);
+      f12 = LoadF(w + Rueda(952));
+      f11 = LoadF(w + Rueda(948));
+      f10 = LoadF(w + Rueda(944));
       f9 = LoadF(w + 24);
       f8 = LoadF(w + 120);
       const V v13s = SplatF(f1);  // r1+84 holds the single f1
@@ -1396,21 +1398,21 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
     }
   }
   f13 = Fs(f31 - f6);
-  f12 = LoadF(w + 880);
-  uint32_t r11b = Load32(w + 800);
+  f12 = LoadF(w + Rueda(880));
+  uint32_t r11b = Load32(w + Rueda(800));
   f11 = LoadF(Hp(base, r1 + 116));  // the vector the callee got at r6, word 1
   r11b = r11b * 56;
   uint64_t g98 = 0x40239D0140000000ull;  // 9.80665, folded from 0x8223689C
   std::memcpy(&f0, &g98, 8);
   f13 = Fs(f13 / f12);
   r11b += c;
-  f0 = Fnms(f11, f0, f13);
+  f0 = double(-std::fma(float(f11), float(f0), -float(f13)));  // as the copy: GCC fuses it, so an exact zero is +0
   StoreF(Hp(base, r11b + 48), f0);
   if (depurar) {
     const double fin[] = {f0, f6, f11, f12, f13, f31};
     std::memcpy(depurar, fin, sizeof(fin));
   }
-  r11b = Load32(w + 800) * 56 + c;
+  r11b = Load32(w + Rueda(800)) * 56 + c;
   StoreF(Hp(base, r11b + 44), f1);
 
   // The copy's epilogue: r1 back, its saved registers restored.

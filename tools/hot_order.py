@@ -14,6 +14,12 @@ appeared in to its function, over every thread and interval.
 
   python tools/hot_order.py --profile <rex_profile.log> <elf> [--profile <log2> <elf2> ...] [--count 1500]
 
+The samples miss most of what runs: some 13,000 functions run in a race, 17 MB of the 77 MB of code, and the ones not
+listed lie one by one over all of it, each on its own TLB page. The second mode adds them after the sampled ones, by
+their PGO counts, so that the whole running set is one range (fh1_code_blocks.cpp moves that range to 2 MB blocks):
+
+  python tools/hot_order.py --add-pgo pgo <elf> [--min-arcs 300]
+
 THE TRAP (nfsmw-nx): the linker places what this file lists BEFORE everything in its own script, including libnx's
 start-up code. The first line inside .text must be KEEP (*(.crt0)), and every build is checked for _start at 0
 (tools/check_switch_build.py).
@@ -21,9 +27,12 @@ start-up code. The first line inside .text must be KEEP (*(.crt0)), and every bu
 import argparse
 import bisect
 import collections
+import glob
 import os
 import re
 import subprocess
+
+import pgo_activity
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEVKITA64 = next((d + '/devkitA64/bin/' for d in (os.environ.get('DEVKITPRO', ''), 'C:/devkitPro', '/opt/devkitpro')
@@ -109,12 +118,56 @@ def section_patterns(sym):
     )
 
 
+# Where the ran-by-PGO part of the file starts, and the marker that ends the range (fh1_code_blocks.cpp).
+PGO_PART = '  /* The rest of what runs, by its PGO counts (--add-pgo) */'
+END_MARKER = '  *(.text.fh1_hot_text_end)'
+GUEST = re.compile(r'(?:__imp__)?(sub_[0-9A-F]{8})$')
+
+
+def add_pgo(path, pgo_dir, elf, min_arcs):
+    """Rewrites the part of `path` after the sampled functions; the sampled ones stay as they are."""
+    arcs = collections.Counter()
+    for gcda in glob.glob(os.path.join(pgo_dir, '*.gcda')):
+        for ident, counts in pgo_activity.read_gcda(gcda):
+            arcs[ident] += sum(counts)
+    count = collections.Counter()
+    # Only public names have a profile_id that is a function of the name: a static host function is not found.
+    for name in sorted({base_symbol(n) for n in symbols(elf)[1]} - COLD_BOILERPLATE):
+        ran = arcs[pgo_activity.profile_id(name)]
+        guest = GUEST.match(name)
+        count[guest.group(1) if guest else name] += ran
+    lines = []
+    for line in open(path, encoding='utf-8').read().splitlines():
+        if line in (PGO_PART, END_MARKER, '}'):
+            break
+        lines.append(line)
+    listed = set(re.findall(r'\*\(\.text\.hot\.(?:__imp__)?(\S+) ', '\n'.join(lines)))
+    new = [n for n, c in sorted(count.items(), key=lambda kv: (-kv[1], kv[0])) if c >= min_arcs and n not in listed]
+    lines.append(PGO_PART)
+    for n in new:
+        if GUEST.match(n):  # eight digits: the wildcard only adds the clones
+            lines.append(f'  *(.text.hot.__imp__{n}* .text.__imp__{n}* .text.hot.{n}* .text.{n}*)')
+        else:
+            lines.append(f'  *({section_patterns(n)})')
+    lines += [END_MARKER, '}']
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write('\n'.join(lines) + '\n')
+    print(f'{path}: {len(listed)} sampled functions, {len(new)} more by their counts '
+          f'({sum(1 for n in new if GUEST.match(n))} recompiled game functions)')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--profile', nargs=2, action='append', metavar=('LOG', 'ELF'), required=True)
+    ap.add_argument('--profile', nargs=2, action='append', metavar=('LOG', 'ELF'))
+    ap.add_argument('--add-pgo', nargs=2, metavar=('PGO_DIR', 'ELF'))
+    ap.add_argument('--min-arcs', type=int, default=300, help='counts of the whole PGO session (~10,000 frames)')
     ap.add_argument('--count', type=int, default=1500)
     ap.add_argument('--out', default=os.path.join(ROOT, 'app', 'hot_functions.ld'))
     a = ap.parse_args()
+    if a.add_pgo:
+        return add_pgo(a.out, *a.add_pgo, a.min_arcs)
+    if not a.profile:
+        ap.error('--profile or --add-pgo')
     raw_weight = collections.Counter()
     for log, elf in a.profile:
         weigh(log, elf, raw_weight)
@@ -147,7 +200,7 @@ def main():
         if n.startswith('sub_8'):
             lines.append(f'  *({section_patterns("__imp__" + n)})')
         lines.append(f'  *({section_patterns(n)})')
-    lines.append('}')
+    lines += [END_MARKER, '}']
     with open(a.out, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
     guest = sum(1 for n in hot if 'sub_8' in n)

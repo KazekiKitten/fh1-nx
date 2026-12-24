@@ -232,9 +232,58 @@ void TestMutacionFueraDeLaMuestra() {
   EXPECT(t.contenido == h_entera1);
 }
 
+// The memory of an old resolve changed: the game's own target (shadow mask, shadow map) stays, a loaded picture wins.
+void TestDestinoPropio() {
+  using fh1::nativo::EsDestinoPropio;
+  EXPECT(EsDestinoPropio(true, 6, 6, 1000));   // the shadow mask, unresolved in the workshop
+  EXPECT(EsDestinoPropio(true, 22, 22, 1));    // a shadow map
+  EXPECT(!EsDestinoPropio(true, 6, 6, 1));     // the Autoshow's 768x288 pictures over a render of that shape
+  EXPECT(!EsDestinoPropio(false, 6, 6, 1000)); // another size
+  EXPECT(!EsDestinoPropio(true, 6, 50, 1000)); // the loading screen's 1280x720 art
+}
+
+void TestPinturas() {
+  using fh1::nativo::EsFormaDePintura;
+  EXPECT(EsFormaDePintura(1024, 1024, false) && EsFormaDePintura(2048, 2048, false) && EsFormaDePintura(256, 128, false));
+  EXPECT(EsFormaDePintura(64, 64, true) && EsFormaDePintura(32, 32, true));
+  EXPECT(!EsFormaDePintura(64, 64, false));  // the exposure's, every frame
+  EXPECT(!EsFormaDePintura(1280, 720, true) && !EsFormaDePintura(320, 192, true));
+
+  fh1::nativo::RachaPintura r;
+  EXPECT(r.SeLee(0) && r.SeLee(0));  // strips of one frame
+  uint32_t leidos = 0;
+  for (uint64_t f = 1; f < 100; ++f) {
+    leidos += r.SeLee(f);
+  }
+  EXPECT(leidos == 7);       // the editor: the first 8 frames only
+  EXPECT(r.SeLee(110));      // the next pass, after a pause
+}
+
+// The paint job of the 2026-12-25 session (fh1nx_052.log): the resolves' addresses and sizes as the game gave them.
+void TestPiezas() {
+  using fh1::nativo::PiezaDeTextura;
+  uint32_t x = 0, y = 0;
+  const auto en = [&](uint32_t base, uint32_t ancho, uint32_t alto, uint32_t pieza, uint32_t alto_pieza, uint32_t px, uint32_t py) {
+    return PiezaDeTextura(pieza - base, ancho, alto, alto_pieza, 2, x, y) && x == px && y == py;
+  };
+  EXPECT(en(0x1ABB0000, 2048, 2048, 0x1AFB0000, 1536, 0, 512));  // the layout, in bands of 512 rows
+  EXPECT(en(0x1ABB0000, 2048, 2048, 0x1B7B0000, 512, 0, 1536));
+  EXPECT(en(0x1ABB0000, 2048, 2048, 0x1AD19000, 1888, 1312, 160));  // the car's sides put into it
+  EXPECT(en(0x1ABB0000, 2048, 2048, 0x1B276000, 1184, 192, 864));
+  EXPECT(en(0x1B7B0000, 1024, 1024, 0x1BA94000, 288, 128, 736));
+  EXPECT(en(0x1B7B0000, 1024, 1024, 0x1B7B9000, 1024, 288, 0));
+  EXPECT(en(0x0EB1B000, 1792, 638, 0x0EE63000, 158, 0, 480));  // one side, in bands of 160 rows
+  EXPECT(!en(0x1ABB0000, 2048, 2048, 0x1AFB0000, 1504, 0, 512));  // the height of another row
+  EXPECT(!PiezaDeTextura(0x1000, 1792, 638, 522, 2, x, y));       // not a whole tile down
+  EXPECT(!PiezaDeTextura(0x1000, 1024, 1024, 2048, 2, x, y));     // taller than the texture
+}
+
 }  // namespace
 
 int main() {
+  TestPiezas();
+  TestDestinoPropio();
+  TestPinturas();
   TestOrdenesDeReuso();
   TestMutacionFueraDeLaMuestra();
   if (g_failures) {

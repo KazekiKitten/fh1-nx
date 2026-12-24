@@ -20,6 +20,8 @@
 #   tree has no direct calls at all (a codegen that lost the step). Exit 1 also if no recomp files are found.
 #   --undo: turn every __imp__sub_X call back into sub_X.
 #   --redo: undo + convert in one pass, writing only files whose text really changes (post_codegen.py uses it).
+#   --toml: the generator settings whose host_overridden_functions count as hooked (default: the base game's; Title
+#   Update 4 has its own: its replacements are PINYON_GUEST_NATIVE's second address, which the source scan misses).
 #   --hooked-list: a file with the sub_X names to treat as hooked, instead of scanning the sources.
 #   Environment: REXSDK_DIR = SDK folder to scan for hooks (default <repo>/sdk).
 import os
@@ -54,7 +56,7 @@ _HOOK_DEF_PATS = (
 )
 
 
-def hooked(gen=None):
+def hooked(gen=None, main_toml=None):
     names = set()
     # Respect rexglue's reference-copy list and host_overridden_functions so --redo never strips them.
     if gen:
@@ -63,7 +65,7 @@ def hooked(gen=None):
             for m in re.findall(r'REX_REFERENCE_FUNCTION\([^,]+,\s*(sub_[0-9A-Fa-f]{8})\)',
                                 open(ref_h, encoding='utf-8', errors='ignore').read()):
                 names.add('sub_' + m[4:].upper())
-    main_toml = os.path.join(ROOT, 'config', 'rexglue', 'analysis', 'main-xex.toml')
+    main_toml = main_toml or os.path.join(ROOT, 'config', 'rexglue', 'analysis', 'main-xex.toml')
     if os.path.isfile(main_toml):
         mt = re.sub(r'(?m)(^|[ \t])#[^\n]*', ' ', open(main_toml, encoding='utf-8', errors='ignore').read())
         for block in re.findall(r'host_overridden_functions\s*=\s*\[(.*?)\]', mt, flags=re.S):
@@ -99,7 +101,7 @@ def main():
     if '--hooked-list' in sys.argv:
         with_hook = set(open(sys.argv[sys.argv.index('--hooked-list') + 1], encoding='utf-8').read().split())
     else:
-        with_hook = hooked(gen)
+        with_hook = hooked(gen, sys.argv[sys.argv.index('--toml') + 1] if '--toml' in sys.argv else None)
     call = re.compile(r'(?<![\w])sub_([0-9A-F]{8})\(ctx, base\);')
     direct = re.compile(r'__imp__sub_([0-9A-F]{8})\(ctx, base\);')
     changed = 0

@@ -61,10 +61,20 @@ if(FH1_TITLE_UPDATE_V4)
                             82D37380 824A1E40 82419270 826164D0 824AB6C8
                             82423000 82423490 82F1D3F0 82D83820 82D83958
                             82D5D538 825B7FA0 82E9C3B8 825FCC28
+                            82DDF430 82DE3D10 82DED298 82DEF860 82DF0DA0 82DF11A0 82DF1478 82DF8E78 82DFC608
                             82525C98 825D2528 825CBBD8 826EFFC8 829128B8 82913530
                             82EB99E0 8246FE78 8246FAA8 824701B8 824710D0 82470E00 82DCD8D0
                             82EEF5B8 8308FBA8 83005CD0 82F21568
                             82416F58 8246EF60 82A98600
+                            824193F8 82420E30 82465CC8 82465E28 82468E50 8248D438 82B2A848 82B3AC68
+                            83047550 83088AB0 831696F8 8316A6A8 831703C0 83171230 83171848 831719A0
+                            83171B88 83171D10 831764C8 831776E8 831B4090
+                            82423128 82423E40 82425038 824431F0 82445D00 82445E58 82446860 8246EC18 8246FB28
+                            82470078 82471150 824716F8 824717D0 82472748 8247F818 8248B6C8 82499E20 82552028
+                            82590840 82590CD0 8298A7D0 82B38474 82DBEFF8 82DBF8B0 82DC6750 82DD4248 82DD63E8
+                            82DD6C08 82E27AA8 82F099B8 82F0B690 82F0E990 82F0EA40 82FE4038 82FE4190 82FE5938
+                            82FEF130 82FF0EE8 8300A788 83051B00 8306C970 8306F2E8 83078858 8308E678 830C1400
+                            830C14D8 830CE6C0 830DDDA0 830EB368 831F44C8 831F4688
                     RESULT_VARIABLE _fh1_route_result)
     if(_fh1_route_result)
         message(FATAL_ERROR "route_host_overrides.py failed for Title Update 4")
@@ -101,13 +111,13 @@ else()
     if(_fh1_route_result)
         message(FATAL_ERROR "route_host_overrides.py failed")
     endif()
-    # The movies' decoder in the XMedia facade (fh1_video_nativo.cpp).
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
-                            "${FH1_GENERATED_ROOT}/xmedia" 88185458 88155498 881F93B0 88182300 8815BD48
-                    RESULT_VARIABLE _fh1_route_xmedia)
-    if(_fh1_route_xmedia)
-        message(FATAL_ERROR "route_host_overrides.py failed for the XMedia facade")
-    endif()
+endif()
+# The movies' decoder in the XMedia facade (fh1_video_nativo.cpp).
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../tools/switch/route_host_overrides.py"
+                        "${FH1_GENERATED_ROOT}/xmedia" 88185458 88155498 881F93B0 88182300 8815BD48
+                RESULT_VARIABLE _fh1_route_xmedia)
+if(_fh1_route_xmedia)
+    message(FATAL_ERROR "route_host_overrides.py failed for the XMedia facade")
 endif()
 
 foreach(_tree IN LISTS _fh1_trees)
@@ -126,7 +136,9 @@ set_source_files_properties("${FH1_GENERATED_ROOT}/speech/pinyon_shift_register.
                             PROPERTIES COMPILE_OPTIONS -O0 SKIP_PRECOMPILE_HEADERS ON)
 
 # The options every generated unit gets (Pinyon Shift's: no strict aliasing; GCC never contracts FP here either).
-set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -g0)
+# Functions start on a cache line: some 13,000 of them run in a frame, far more than the 48 KB instruction cache holds, so
+# each call fetches its lines again. Started at a random multiple of 16 bytes, six hot files took 2 % to 7 % more lines.
+set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -falign-functions=64 -g0)
 # 2026-10-27: all three back to the generated behaviour by default. Without volatile (A and B builds) and with the loop
 # barriers even with volatile (C), FH1 drew broken vertices, textures and text on the console; with volatile and no
 # barriers (D) it is right. Not understood yet (docs/progress.md).
@@ -411,24 +423,8 @@ set(FH1_LIVE_SOURCES
     src/live/switch_keyboard.cpp
     src/live/world_challenge.cpp)
 
-set(FH1_BASE_ONLY_SOURCES
-    src/fh1_guest_fixes.cpp
-    src/fh1_reverb_nativo.cpp
-    src/fh1_mezcla_nativo.cpp
-    src/fh1_dsp_grafo_nativo.cpp
-    src/fh1_fmod_nativo.cpp
-    src/fh1_streamer_nativo.cpp
-    src/fh1_d3d_constantes_nativo.cpp
-    src/fh1_d3d_registros_nativo.cpp
-    src/fh1_copia_nativa.cpp
-    src/fh1_marco_nativo.cpp
-    src/fh1_frecuencia_mezcla.cpp
-    src/fh1_fisica_nativo.cpp
-    src/fh1_fisica_nativo2.cpp
-    src/fh1_video_wmv3.cpp
-    src/fh1_video_nativo.cpp)
 if(NOT REXGLUE_PLATFORM_SWITCH2)
-    list(APPEND FH1_BASE_ONLY_SOURCES src/fh1_tu4_launcher.cpp)  # starts the Title Update 4 program (docs/single-nro-tu4.md)
+    set(FH1_BASE_ONLY_SOURCES src/fh1_tu4_launcher.cpp)  # starts the Title Update 4 program (docs/single-nro-tu4.md)
 endif()
 if(FH1_TITLE_UPDATE_V4)
     set(FH1_BASE_ONLY_SOURCES "")
@@ -450,9 +446,25 @@ add_executable(${FH1_TARGET}
     src/fh1_fps_overlay.cpp
     src/fh1_perfil.cpp
     src/fh1_dk_apoyo.cpp
+    src/fh1_guest_fixes.cpp
+    src/fh1_reverb_nativo.cpp
+    src/fh1_mezcla_nativo.cpp
+    src/fh1_dsp_grafo_nativo.cpp
+    src/fh1_fmod_nativo.cpp
+    src/fh1_streamer_nativo.cpp
+    src/fh1_d3d_constantes_nativo.cpp
+    src/fh1_d3d_registros_nativo.cpp
+    src/fh1_copia_nativa.cpp
+    src/fh1_marco_nativo.cpp
+    src/fh1_frecuencia_mezcla.cpp
+    src/fh1_fisica_nativo.cpp
+    src/fh1_fisica_nativo2.cpp
+    src/fh1_video_wmv3.cpp
+    src/fh1_video_nativo.cpp
     ${FH1_BASE_ONLY_SOURCES}
     ${FH1_ORPHAN_SOURCE}
     src/fh1_pgo.cpp
+    src/fh1_code_blocks.cpp
     src/fh1_small_alloc.cpp
     ${FH1_LIVE_SOURCES}
     ${FH1_RENDERER_SOURCES}
@@ -469,29 +481,27 @@ set_source_files_properties(
     "${FH1_RENDERER_DIR}/fh1_dk_smaa.cpp"
     PROPERTIES COMPILE_OPTIONS "-fno-threadsafe-statics")
 set_source_files_properties(src/fh1_cull_nativo.cpp src/fh1_crt_nativo.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-if(NOT FH1_TITLE_UPDATE_V4)
-    # The hand-written natives match the generated code's rounding instruction by instruction: no fused a*b+c beyond the
-    # ones they write (the generated code is built the same way).
-    set(_fh1_reverb_opts "-ffp-contract=off;-fno-threadsafe-statics")
-    if(NOT FH1_GEN_FMA_SINGLE)
-        list(APPEND _fh1_reverb_opts -DREX_FMADDS_DOUBLE_ROUNDING)
-    endif()
-    set_source_files_properties(src/fh1_reverb_nativo.cpp PROPERTIES COMPILE_OPTIONS "${_fh1_reverb_opts}")
-    set_source_files_properties(src/fh1_dsp_grafo_nativo.cpp
-                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-threadsafe-statics")
-    set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp src/fh1_marco_nativo.cpp
-                                PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-    set(_fh1_fisica_opts "-ffp-contract=off")
-    if(FH1_GEN_VMX_FAST_ESTIMATES)
-        list(APPEND _fh1_fisica_opts -DREX_VMX_FAST_ESTIMATES)
-    endif()
-    if(NOT FH1_GEN_FMA_SINGLE)
-        list(APPEND _fh1_fisica_opts -DREX_FMADDS_DOUBLE_ROUNDING)
-    endif()
-    set_source_files_properties(src/fh1_fisica_nativo.cpp src/fh1_fisica_nativo2.cpp
-                                src/fh1_d3d_registros_nativo.cpp
-                                PROPERTIES COMPILE_OPTIONS "${_fh1_fisica_opts}")
+# The hand-written natives match the generated code's rounding instruction by instruction: no fused a*b+c beyond the
+# ones they write (the generated code is built the same way).
+set(_fh1_reverb_opts "-ffp-contract=off;-fno-threadsafe-statics")
+if(NOT FH1_GEN_FMA_SINGLE)
+    list(APPEND _fh1_reverb_opts -DREX_FMADDS_DOUBLE_ROUNDING)
 endif()
+set_source_files_properties(src/fh1_reverb_nativo.cpp PROPERTIES COMPILE_OPTIONS "${_fh1_reverb_opts}")
+set_source_files_properties(src/fh1_dsp_grafo_nativo.cpp
+                            PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;-fno-threadsafe-statics")
+set_source_files_properties(src/fh1_mezcla_nativo.cpp src/fh1_fmod_nativo.cpp src/fh1_marco_nativo.cpp
+                            PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+set(_fh1_fisica_opts "-ffp-contract=off")
+if(FH1_GEN_VMX_FAST_ESTIMATES)
+    list(APPEND _fh1_fisica_opts -DREX_VMX_FAST_ESTIMATES)
+endif()
+if(NOT FH1_GEN_FMA_SINGLE)
+    list(APPEND _fh1_fisica_opts -DREX_FMADDS_DOUBLE_ROUNDING)
+endif()
+set_source_files_properties(src/fh1_fisica_nativo.cpp src/fh1_fisica_nativo2.cpp
+                            src/fh1_d3d_registros_nativo.cpp
+                            PROPERTIES COMPILE_OPTIONS "${_fh1_fisica_opts}")
 target_include_directories(${FH1_TARGET} PRIVATE src "${PINYON_SHIFT_DIR}/src" "${PINYON_SHIFT_DIR}/include" "${REXSDK_DIR}"
                            "${FH1_GENERATED_ROOT}/default" "${REXSDK_DIR}/thirdparty/imgui")
 target_compile_definitions(${FH1_TARGET} PRIVATE PINYON_SHIFT_CPU_BASELINE="$<IF:$<BOOL:${REXGLUE_PLATFORM_SWITCH2}>,cortex-a78c,armv8-a>" PINYON_SHIFT_VERSION="fh1-nx")
@@ -506,9 +516,7 @@ if(REXGLUE_PLATFORM_SWITCH2)
 endif()
 target_link_libraries(${FH1_TARGET} PRIVATE lsfg_deko3d ${FH1_GPU_LIBRARIES})
 target_link_libraries(${FH1_TARGET} PRIVATE fh1nx_recomp rex::runtime)
-if(NOT FH1_TITLE_UPDATE_V4)
-    target_link_libraries(${FH1_TARGET} PRIVATE libavcodec)  # the movies: fh1_video_wmv3.cpp
-endif()
+target_link_libraries(${FH1_TARGET} PRIVATE libavcodec)  # the movies: fh1_video_wmv3.cpp
 rexglue_configure_target(${FH1_TARGET} GPU_PLUGINS fh1)
 
 # Each facade goes into the NRO as one object: its archive partially linked (ld -r), every symbol it did not export
@@ -520,9 +528,9 @@ foreach(_facade IN ITEMS SpeechFacade:fh1nx_speech XMediaFacade:fh1nx_xmedia)
     list(GET _parts 0 _name)
     list(GET _parts 1 _lib)
     set(_object "${CMAKE_CURRENT_BINARY_DIR}/${_lib}_linked.o")
-    # The movies' decoder stays visible on Base disc: fh1_video_nativo.cpp overrides these sub_ (weak here) and calls their __imp__.
+    # The movies' decoder stays visible: fh1_video_nativo.cpp overrides these sub_ (weak here) and calls their __imp__.
     set(_visibles "")
-    if(_name STREQUAL "XMediaFacade" AND NOT FH1_TITLE_UPDATE_V4)
+    if(_name STREQUAL "XMediaFacade")
         foreach(_f IN ITEMS 88185458 88155498 881F93B0 88182300 8815BD48)
             list(APPEND _visibles sub_${_f} __imp__sub_${_f})
         endforeach()
@@ -581,11 +589,16 @@ target_compile_options(${FH1_TARGET} PRIVATE -g1)
 target_link_options(${FH1_TARGET} PRIVATE -g1)
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): the functions that ran most on the console grouped at the
 # start of .text (app/hot_functions.ld, tools/hot_order.py over console stack samples), for the A57's 48 KB
-# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file).
+# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file). After the sampled functions come
+# the others that run, by the PGO counts, and the end marker of what fh1_code_blocks.cpp moves to 2 MB blocks.
 option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" ON)
-if(FH1_HOT_ORDER AND NOT FH1_TITLE_UPDATE_V4 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
-    target_link_options(${FH1_TARGET} PRIVATE "-Wl,--section-ordering-file,${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
-    set_property(TARGET ${FH1_TARGET} APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+set(_fh1_hot_order "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
+if(FH1_TITLE_UPDATE_V4)
+    set(_fh1_hot_order "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions_v4.ld")  # tools/switch/tu4_map.py lists
+endif()
+if(FH1_HOT_ORDER AND EXISTS "${_fh1_hot_order}")
+    target_link_options(${FH1_TARGET} PRIVATE "-Wl,--section-ordering-file,${_fh1_hot_order}")
+    set_property(TARGET ${FH1_TARGET} APPEND PROPERTY LINK_DEPENDS "${_fh1_hot_order}")
 endif()
 
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): LTO over the game code and ours (not the SDK libraries),
@@ -674,5 +687,5 @@ endif()
 rexglue_switch_add_nro(${FH1_TARGET}
     NAME "${_fh1_nro_name}"
     AUTHOR "KazekiKitten"
-    VERSION "0.2.0"
+    VERSION "1.0.0"
     ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg")

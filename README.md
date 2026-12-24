@@ -9,15 +9,15 @@ the GPU work is drawn straight through deko3d (no Vulkan or OpenGL in between).
 
 ## Status
 
-Work in progress. The game boots, you can drive in free roam and race, with sound. Forza Live online — Horizon
-World, Co-op Festival, friends/chat/car clubs, leaderboards and Rivals, storefront and photo mode — is implemented
-natively on the Switch, ported from ForzaHorizon1-ReImagined (see [docs/online-switch.md](docs/online-switch.md));
-it is off unless `live_server` is set in `fh1nx.toml`, so offline play has no network cost. Known problems:
+Free roam, races, the workshop and the paint shop work, with sound, the DLC packs and Title Update 4. Forza Live online (Horizon World, Co-op Festival, friends, chat and car clubs, leaderboards
+and Rivals, storefront and photo mode) is implemented natively on the Switch, ported from ForzaHorizon1-ReImagined (see
+[docs/online-switch.md](docs/online-switch.md)). It connects to the public server by default; for pure offline play set
+`live_server = ""` in `fh1nx.toml`, or choose OFFLINE in SETTINGS > ONLINE > SERVERS. Known problems:
 
-- it doesn't reach a locked 30 FPS at stock clocks yet: about 24-26 FPS in typical play (p50 ≈ 37-40 ms), dropping
-  to about 18-23 FPS in heavy races (3,500+ draws a frame). Both the CPU pipeline (decoder/recorder) and the GPU
-  scene pass share the limit, so overclocking helps — see [Performance](#performance) for the measured numbers and
-  the recommended overclock.
+- **Not a locked 30 FPS everywhere at stock clocks.** Free roam and ordinary races run at 30 with short dips; the heaviest
+  race starts (3,500+ draws a frame) run at about 27-29. See [Performance](#performance).
+- **Rarely, the minimap or the scene can be missing after leaving the paint shop.** It was seen once before v1.0.0, has not
+  come back since and its cause is not known. Restarting the game brings the picture back. Please report it with a log.
 
 See
 [docs/performance-history.md](docs/performance-history.md) for where the time goes and what's been done about it.
@@ -38,7 +38,7 @@ See
 
 ## Installing
 
-1. **The program:** download `fh1-nx-<version>.zip` from the [Releases](https://github.com/KazekiKitten/fh1-nx/releases)
+1. **The program:** download `fh1-nx-v1.zip` from the [Releases](https://github.com/KazekiKitten/fh1-nx/releases)
    page and extract it into `sdmc:/switch/`.
 2. **Your game files**, one of two ways:
    - **The installer page:** open **https://kazekikitten.github.io/fh1-nx-installer/** on a computer (Chrome or Edge
@@ -57,19 +57,19 @@ sdmc:/switch/fh1-nx/
   fh1_shaders.nfsspv      how the renderer recognises them
   shadercache_dksh.bin    the same shaders, already compiled for the Switch's GPU
   fh1nx.toml              the settings
+  cache/                  a few more compiled shaders
   game_root/              your game files
 ```
 
 ### Updating
 
-Replace `fh1nx.nro` and the three shader files with the new release's (each is also attached to the release on its
-own). They go together: an NRO only works right with the shader files of its own release. `game_root` stays as it
+Replace `fh1nx.nro`, the three shader files and `cache/` with the new release's. They go together: an NRO only works right with the shader files of its own release. `game_root` stays as it
 is. Extracting the whole release zip also replaces your `fh1nx.toml`; to keep yours, leave that file out.
 
 ### Title Update 4
 
-From the first release after v0.3.0, the same `fh1nx.nro` can also play the game with Title Update 4, which Rally and the
-1000 Club Expansion Pack need. **It is new and has not been played through on a console.** Without the update's files nothing changes: you play the base game.
+Since v1.0.0 the same `fh1nx.nro` can also play the game with Title Update 4, which Horizon Rally and the 1000 Club
+Expansion Pack need. Without the update's files nothing changes: you play the base game.
 
 1. Put the update's four files (`default.xexp`, `media.zip`, `SpeechFacade_default.xexp`, `XMediaFacade_default.xexp`) in
    `sdmc:/switch/fh1-nx/title-update-v4/`. The installer page makes that folder. The update's original Xbox 360 package works
@@ -86,7 +86,7 @@ the base game's progress, delete `fh1nx-tu4/`.
 
 **If Title Update 4 does not start:** after two starts in a row that never got to a running game, `"auto"` stays with the
 base game by itself. Set `"off"` to go back at once; `"off"` and then `"auto"`, or `"on"`, tries it again. The log's
-`[tu4] program:` line says which one runs and why. If anything is missing or damaged, or the SD card is full, the base
+`[tu4] program:` line says which one runs and why (with `log_level = "info"`). If anything is missing or damaged, or the SD card is full, the base
 game starts. To remove it all, delete `title-update-v4/` and `tu4/`.
 
 If you played with a separate `fh1nx_v4.nro` before: that one saved into the base game's folder, and the base game can stay
@@ -103,19 +103,19 @@ ones you're most likely to want:
 | `fh1_limite_fps` | the FPS cap: `"30"` (default), `"60"` or `"unlimited"`; on the Switch 2 `"60"` is the default and there is a `"120"` too |
 | `fh1_switch_gpu_mhz` | (Switch 1) the GPU in handheld mode: 460 (default, the console's official profile, not an overclock) or 0 for 307 MHz |
 | `fh1_antialiasing` | `"fxaa"` smooths jagged edges for a little GPU time |
-| `fh1_posproceso` | colour filters (film, sepia, noir, warm, cold, vivid, CRT, custom) |
+| `fh1_posproceso` | colour filters (film, sepia, noir, warm, cold, vivid, CRT, or custom: the values the menu's LIGHTING page sets) |
 | `fh1_vsync` | (Switch 1) `true` keeps every image on the screen for at least one refresh (60 FPS at most); `false` (default) always shows the newest one |
 | `input_xbox_layout` | `true` maps the buttons by position like an Xbox pad instead of by letter |
 | `input_right_stick_triggers` | `true` makes the right stick analog triggers: up is the throttle, down the brake |
 
 The settings menu (**L + R + Minus**, or SETTINGS in the pause menu) changes these while you play: VSYNC is on its
-PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS. **L + R + right stick click** also turns the right
-stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
+PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS, and LIGHTING has saturation, contrast, brightness,
+gamma and colour temperature. **L + R + right stick click** also turns the right stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
 
 ## Reporting a problem
 
-Turn on `log_to_file = true` in `fh1nx.toml` (it's on by default), reproduce the problem, and attach
-`sdmc:/switch/fh1-nx/logs/fh1nx_NNN.log` (the newest one) to the issue. For a picture problem, a screenshot helps. Say
+The release only logs warnings and errors, to save time and SD writes. Set `log_level = "info"` in `fh1nx.toml`,
+reproduce the problem, close the game, and attach `sdmc:/switch/fh1-nx/logs/fh1nx_NNN.log` (the newest one) to the issue. For a picture problem, a screenshot helps. Say
 where in the game it happened and whether you changed any setting. [docs/console-testing.md](docs/console-testing.md)
 has more.
 
@@ -143,22 +143,21 @@ without overclocking. What's been done so far, in short (the details and numbers
 
 ### Current performance (measured)
 
-Latest complete stock-clock run (`veinte46`, 117 gameplay windows, native 720p): **24.4 FPS overall median**
-(p50 39.4 ms, p95 50.7 ms), GPU work 29.1 ms median. By scene size:
+v1.0.0 on a console at stock clocks (CPU 1020, GPU 460.8, memory 1331.2 MHz), handheld, native 720p, SMAA, frame generation
+off, with the release's settings plus the log at `info` and the FPS overlay on. Medians of 10-second reports from two sessions, a race with free roam in Title Update 4 and the
+festival at night in the base game:
 
-| Draws a frame | FPS (median) | p50 |
+| Draws a frame | FPS (Title Update 4 / base game) | p99 frame time |
 |---|---|---|
-| 800-1,499 | 25.4 | 35.9 ms |
-| 1,500-1,999 | 26.0 | 37.2 ms |
-| 2,000-2,499 | 23.8 | 41.0 ms |
-| 2,500-3,499 | 22.7 | 44.2 ms |
-| 3,500+ | 18.4 | >52 ms |
+| 800-1,499 | 30.0 / 30.0 | 33.5 / 33.4 ms |
+| 1,500-1,999 | 30.0 / 30.0 | 33.6 / 33.6 ms |
+| 2,000-2,499 | 30.0 / 30.0 | 35.2 / 33.6 ms |
+| 2,500-3,499 | 29.9 / 29.7 | 45.1 / 46.9 ms |
+| 3,500 and up | 28.2 / 28.0 | 48.6 / 46.3 ms |
 
-A later heavy-route capture at the same stock clocks measured ≈40 ms mean frame time (~25 FPS, p99 above 50 ms,
-85 % of frames over 35 ms). So the game is close, but **a locked 30 FPS (p99 ≤ 33.5 ms over a continuous 600 s
-drive) at pure stock clocks is not yet demonstrated** — that run is still the acceptance target. Right now both
-sides share the limit: the GPU scene pass is the largest GPU cost, while the CPU decoder and recorder each take
-roughly 19 ms a frame in typical play (more in heavy races). The next steps are in the history's last section.
+A build of 24 November did 18.4 FPS at 3,500+ draws. **A locked 30 FPS (p99 of 33.5 ms or less over a continuous 10-minute
+drive) at stock clocks is still the goal, and it isn't reached yet:** in heavy races the GPU is busy 30-34 ms a frame and the
+four CPU cores are nearly full.
 
 ### Recommended overclock
 
@@ -173,9 +172,8 @@ roughly 19 ms a frame in typical play (more in heavy races). The next steps are 
 
 At 1785/768/1600 an earlier build held 28-31 FPS at 1,500-2,000 draws a frame, and the CPU demand measured at
 stock clocks (142 CPU-ms a frame in the heaviest races against ~115 usable at 1020 MHz) is why the 1785 MHz CPU
-boost is the single biggest lever; the current, faster build is expected to hold a locked 30 FPS at these clocks,
-pending the 600 s p99 acceptance run. Overclocking costs battery and heat, and running homebrew/overclocks
-violates Nintendo's terms — your call. To check what actually took effect, the log's `relojes:` line reports the
+boost is the single biggest lever. v1.0.0 needs less of both, but has not been measured at these clocks.
+Overclocking costs battery and heat, and running homebrew/overclocks violates Nintendo's terms — your call. To check what actually took effect, the log's `relojes:` line reports the
 real CPU/GPU/memory frequencies.
 
 ## Building from source
@@ -217,6 +215,9 @@ differs from the Switch 1 build and what has been checked.
   async present, and shader-optimiser passes measured against FH1's own shaders (see
   [docs/performance-round-2026-11-16.md](docs/performance-round-2026-11-16.md) and
   [docs/opt-veinte62.md](docs/opt-veinte62.md)).
+- [santiagax99](https://github.com/santiagax99) for the workshop's car paint, the image memory on long drives, the Chinese,
+  Japanese and Korean text, the map's flash, the memory loss of the frame generation, and finding the HUD flash's cause
+- [HDErick](https://github.com/HDErick) for the native Switch 2 build, and the route to the festival after a resumed opening
 - arcanite24 for Pinyon Shift and the ShiftGlue SDK (https://github.com/arcanite24/pinyon-shift)
 - Tom Clay for the ReXGlue SDK (https://github.com/rexglue/rexglue-sdk), built on Xenia (https://xenia.jp)
 - depende3000 for the nfsmw-nx deko3d renderer this one is based on

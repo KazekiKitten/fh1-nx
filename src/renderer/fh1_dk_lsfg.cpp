@@ -7,6 +7,7 @@
 
 #include "fh1_ajustes_graficos.h"
 #include "fh1_dk_lsfg_olas.h"
+#include "fh1_dk_lsfg_reintento.h"
 #include "fh1_dk_memoria_control.h"
 #include "fh1_dk_nucleo.h"
 #include "live/switch_keyboard.h"
@@ -21,6 +22,7 @@
 #include <lsfg/common/dksh.hpp>
 #include <lsfg/common/error.hpp>
 #include <lsfg/common/image_graph.hpp>
+#include <malloc.h>
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
@@ -31,6 +33,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <memory>
@@ -65,18 +68,38 @@ std::atomic<bool> g_active{false};
 std::atomic<int> g_hold_fps{0};
 std::atomic<bool> g_quality_active{false};
 std::atomic<float> g_shown_fps{0.0f};
-std::atomic<uint32_t> g_failed_mode_tag{0};  // (quality ? 2 : 1) when shader cache / init failed
+Reintento g_reintento;  // only under the presenter's paint lock, as all of State but the jobs
 
 uint64_t NowNs() { return armTicksToNs(armGetSystemTick()); }
 
-[[noreturn]] void Fail(const std::string& why) { throw std::runtime_error(why); }
+// What trying again cannot mend; any other exception is a shortage that may pass.
+struct Permanent : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+[[noreturn]] void Fail(const std::string& why) { throw Permanent(why); }
+[[noreturn]] void FailForNow(const std::string& why) { throw std::runtime_error(why); }
 std::string ErrName(::lsfg::ErrorCode code) { return std::string(::lsfg::error_name(code)); }
 
+uint32_t Ajustes() {
+  return (fh1::ajustes::LsfgCalidad() ? 2u : 1u) | uint32_t(REXCVAR_GET(fh1_lsfg_flow)) << 2 |
+         uint32_t(REXCVAR_GET(fh1_lsfg_max_height)) << 8;
+}
+
+// The top of the heap hardly ever grows back (67 MiB after half an hour's play, 2026-11-23), so by itself it refused for
+// good what the freed pieces below it have room for. Whether each block fits in one of them, Block finds out.
 void CheckHeap() {
-  const uint64_t headroom = fh1::deko::Nucleo::SitioEnElHeapBytes();
-  if (headroom < kMinHeapHeadroomBytes) {
-    Fail("low heap headroom (" + std::to_string(headroom >> 20) + " MiB < " +
-         std::to_string(kMinHeapHeadroomBytes >> 20) + " MiB)");
+  const uint64_t top = fh1::deko::Nucleo::SitioEnElHeapBytes();
+  if (top >= kMinHeapHeadroomBytes) {
+    return;
+  }
+#if defined(__SWITCH2__)
+  const uint64_t pieces = 0;  // mimalloc: SitioEnElHeapBytes counts them
+#else
+  const uint64_t pieces = uint64_t(mallinfo().fordblks);  // a few ms under malloc's lock
+#endif
+  if (top + pieces < kMinHeapHeadroomBytes) {
+    FailForNow("low heap headroom (" + std::to_string(top >> 20) + " MiB at the top + " + std::to_string(pieces >> 20) +
+               " MiB in pieces < " + std::to_string(kMinHeapHeadroomBytes >> 20) + " MiB)");
   }
 }
 
@@ -101,14 +124,20 @@ std::vector<std::string> CacheDirectories(bool performance) {
 
 struct Block {
   Dispositivo& device;
+  void* memory = nullptr;  // taken here: deko3d ends the process when its own memalign finds no room
   DkMemBlock block = nullptr;
-  Block(Dispositivo& dev, uint32_t size, uint32_t flags)
-      : device(dev), block(dev.CrearBloque(std::max<uint32_t>(size, 1), flags, "lsfg")) {
-    if (!block) {
-      Fail("out of memory");
+  Block(Dispositivo& dev, uint32_t size, uint32_t flags) : device(dev) {
+    size = (std::max<uint32_t>(size, 1) + DK_MEMBLOCK_ALIGNMENT - 1) & ~uint32_t(DK_MEMBLOCK_ALIGNMENT - 1);
+    memory = memalign(DK_MEMBLOCK_ALIGNMENT, size);
+    if (!memory) {
+      FailForNow("no " + std::to_string(size >> 10) + " KiB piece in the heap");
     }
+    block = dev.CrearBloque(size, flags, "lsfg", memory);
   }
-  ~Block() { device.DestruirBloque(block); }
+  ~Block() {
+    device.DestruirBloque(block);
+    std::free(memory);
+  }
   Block(const Block&) = delete;
   Block& operator=(const Block&) = delete;
   void* cpu() const { return dkMemBlockGetCpuAddr(block); }
@@ -623,13 +652,30 @@ void PresentWorkerEntry(void*) {
   }
 }
 
-bool EnsureQueuesAndThread(Dispositivo& disp) {
+// Throws where it cannot go on; the next call goes on from there.
+void EnsureQueuesAndThread(Dispositivo& disp) {
   State& st = g_state;
+  if (st.thread_started) {
+    return;  // the last step
+  }
   const DkDevice dev = disp.dispositivo();
-  if (st.lsfg_queue && st.present_queue && st.thread_started) {
-    return true;
+  if (!st.commands) {
+    st.commands = std::make_unique<Block>(disp, kSlices * kSliceSize,
+                                          DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+  }
+  if (!st.present_commands) {
+    st.present_commands = std::make_unique<Block>(disp, 2 * 64 * 1024,
+                                                  DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
   }
   if (!st.lsfg_queue) {
+    // The queue's memory is deko3d's own (about 17 MiB, mostly the scratch below), and the process ends if it finds none.
+    void* const prueba = memalign(DK_MEMBLOCK_ALIGNMENT, 24u << 20);
+    const bool cabe = prueba != nullptr;
+    asm volatile("" : : "r"(prueba) : "memory");  // GCC removes an allocation that is only freed
+    std::free(prueba);
+    if (!cabe) {
+      FailForNow("no 24 MiB piece in the heap for the compute queue");
+    }
     // Port 750: dedicated compute+graphics queue with maxConcurrentComputeJobs=512 (default 128 overflows and hangs
     // Switch) and 64 KiB per-warp scratch for LSFG compute kernels.
     DkQueueMaker qm;
@@ -641,11 +687,8 @@ bool EnsureQueuesAndThread(Dispositivo& disp) {
     qm.perWarpScratchMemorySize = 64u << 10;
     st.lsfg_queue = dkQueueCreate(&qm);
     if (!st.lsfg_queue) {
-      REXLOG_WARN("[lsfg] failed to create compute queue");
-      return false;
+      FailForNow("no compute queue");
     }
-    st.commands = std::make_unique<Block>(disp, kSlices * kSliceSize,
-                                          DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
   }
   if (!st.present_queue) {
     DkQueueMaker qm;
@@ -655,32 +698,37 @@ bool EnsureQueuesAndThread(Dispositivo& disp) {
     qm.flushThreshold = DK_QUEUE_MIN_CMDMEM_SIZE / 8;
     st.present_queue = dkQueueCreate(&qm);
     if (!st.present_queue) {
-      REXLOG_WARN("[lsfg] failed to create present queue");
-      return false;
+      FailForNow("no present queue");
     }
+  }
+  if (!st.present_cmd) {
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev);
     st.present_cmd = dkCmdBufCreate(&cm);
-    st.present_commands = std::make_unique<Block>(disp, 2 * 64 * 1024,
-                                                  DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+    if (!st.present_cmd) {
+      FailForNow("no command buffer");
+    }
   }
-  if (!st.thread_started) {
-    // Never std::thread::detach() on Switch (crashes with 2345-0104): use libnx Thread directly.
-    st.stop = false;
-    const Result rc = threadCreate(&st.present_thread, PresentWorkerEntry, nullptr, nullptr, 64 * 1024, 0x2C, -2);
+  // Never std::thread::detach() on Switch (crashes with 2345-0104): use libnx Thread directly.
+  st.stop = false;
+  Result rc = threadCreate(&st.present_thread, PresentWorkerEntry, nullptr, nullptr, 64 * 1024, 0x2C, -2);
+  if (R_SUCCEEDED(rc)) {
+    rc = threadStart(&st.present_thread);
     if (R_FAILED(rc)) {
-      REXLOG_WARN("[lsfg] threadCreate failed: 0x{:X}", rc);
-      return false;
-    }
-    const Result rc_start = threadStart(&st.present_thread);
-    if (R_FAILED(rc_start)) {
       threadClose(&st.present_thread);
-      REXLOG_WARN("[lsfg] threadStart failed: 0x{:X}", rc_start);
-      return false;
     }
-    st.thread_started = true;
   }
-  return true;
+  if (R_FAILED(rc)) {
+    FailForNow("no present thread, result " + std::to_string(rc));
+  }
+  st.thread_started = true;
+}
+
+void NoteFailure(const std::exception& e, bool permanent) {
+  const uint32_t wait = g_reintento.Fallo(Ajustes(), permanent, NowNs());
+  REXLOG_WARN("[lsfg] unavailable: {} (falling back to real frames; {})", e.what(),
+              permanent ? std::string("not tried again until a setting changes")
+                        : "next try in " + std::to_string(wait) + " s");
 }
 
 int HoldFpsForMode(fh1::ajustes::ModoLsfg modo) {
@@ -706,8 +754,8 @@ bool Planned(bool ui_open) {
 #endif
   const auto modo = fh1::ajustes::LsfgModo();
   if (modo == fh1::ajustes::ModoLsfg::kOff) {
-    // User explicitly turned LSFG off: clear any prior soft-fail tag so re-enabling retries cleanly.
-    g_failed_mode_tag.store(0, std::memory_order_relaxed);
+    // User explicitly turned LSFG off: forget any failure so re-enabling retries cleanly.
+    g_reintento.Olvidar();
     g_hold_fps.store(0, std::memory_order_relaxed);
     g_active.store(false, std::memory_order_relaxed);
     g_shown_fps.store(0.0f, std::memory_order_relaxed);
@@ -719,8 +767,7 @@ bool Planned(bool ui_open) {
     g_shown_fps.store(0.0f, std::memory_order_relaxed);
     return false;
   }
-  const uint32_t tag = fh1::ajustes::LsfgCalidad() ? 2u : 1u;
-  if (g_failed_mode_tag.load(std::memory_order_relaxed) == tag) {
+  if (g_reintento.Espera(Ajustes(), NowNs())) {
     g_hold_fps.store(0, std::memory_order_relaxed);
     g_active.store(false, std::memory_order_relaxed);
     g_shown_fps.store(0.0f, std::memory_order_relaxed);
@@ -777,21 +824,24 @@ DkImage* BeginFrame(Dispositivo& disp, const Presentacion& cadena) {
   State& st = g_state;
   const uint32_t ow = cadena.ancho(), oh = cadena.alto();
   try {
-    if (!EnsureQueuesAndThread(disp)) {
-      Fail("no queue or present thread");
-    }
-    if (!st.fuente[1] || st.fuente[0]->w != ow || st.fuente[0]->h != oh) {
+    if (st.fuente[0] && (st.fuente[0]->w != ow || st.fuente[0]->h != oh)) {
       Drain();
       st.gen.reset();
       st.fuente = {};
+    }
+    if (!st.gen) {
       CheckHeap();
-      for (auto& f : st.fuente) {
+    }
+    EnsureQueuesAndThread(disp);
+    if (!st.fuente[0]) {
+      std::array<std::unique_ptr<OwnImage>, 2> nuevas;
+      for (auto& f : nuevas) {
         f = std::make_unique<OwnImage>(disp, ow, oh);
       }
+      st.fuente = std::move(nuevas);  // both or none
     }
   } catch (const std::exception& e) {
-    g_failed_mode_tag.store(fh1::ajustes::LsfgCalidad() ? 2u : 1u, std::memory_order_relaxed);
-    REXLOG_WARN("[lsfg] unavailable: {} (falling back to real frames)", e.what());
+    NoteFailure(e, false);
     return nullptr;
   }
   const uint32_t k = st.next_k;
@@ -843,9 +893,11 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
       st.gen = std::make_unique<FrameGen>(
           disp, gw, gh, flow, perf,
           std::array<const OwnImage*, 2>{st.fuente[k].get(), st.fuente[k ^ 1].get()});
+      g_reintento.Olvidar();
+    } catch (const Permanent& e) {
+      NoteFailure(e, true);
     } catch (const std::exception& e) {
-      g_failed_mode_tag.store(quality ? 2u : 1u, std::memory_order_relaxed);
-      REXLOG_WARN("[lsfg] unavailable: {} (falling back to real frames)", e.what());
+      NoteFailure(e, false);
     }
   }
   {
@@ -990,7 +1042,7 @@ void Shutdown() {
   st.slice = 0;
   st.cadena = nullptr;
   st.interval_now = -1;
-  g_failed_mode_tag.store(0, std::memory_order_relaxed);
+  g_reintento.Olvidar();
   g_active.store(false, std::memory_order_relaxed);
   g_hold_fps.store(0, std::memory_order_relaxed);
   g_shown_fps.store(0.0f, std::memory_order_relaxed);

@@ -27,6 +27,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_tu4_natives.h"
+
 REXCVAR_DEFINE_INT32(fh1_audio_mezcla_hz, 32000, "FH1",
                      "The rate FMOD mixes the game's sound at: 48000 (the game's own native rate), 32000 (default) "
                      "(about two thirds of FMOD's mixing work, sound above 16 kHz lost), or 24000 (about half, above "

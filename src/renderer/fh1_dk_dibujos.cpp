@@ -31,7 +31,11 @@
 #include "fh1_dk_render.h"
 #include "fh1_dk_ritmo.h"
 #include "fh1_dk_salidas.h"
+#include "fh1_dk_tijera.h"
 #include "fh1_nativo_shaders.h"
+#ifndef FH1_REPLAY
+#include "live/readback_wait.h"
+#endif
 #include "fh1_nativo_xenos.h"
 #include "fh1_shader_library.h"
 // The glow's bright pass variants (fh1_resplandor_cielo), made from the game's shader by tools/switch/dk_resplandor.py
@@ -66,8 +70,8 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_inv_tamano_tex, true, "FH1",
                     "constantes en vez de preguntarselo a la textura en cada muestreo con desplazamiento")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_alias_mascara, true, "FH1",
-                    "FH1's depth clear at its light mask's EDRAM address also clears the mask to white, as on the Xenos. "
-                    "false: the mask keeps its old contents (the night's blown-out lighting)");
+                    "FH1's depth clears at a color target's EDRAM address also clear that target, as on the Xenos: its light "
+                    "mask, the paint shop's vinyls. false: they keep their old contents (blown-out nights, piled-up designs)");
 REXCVAR_DEFINE_BOOL(fh1_dk_enlace_parcial, true, "FH1",
                     "Bind only the shader stages and texture handles that changed (false: all of them, as before)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
@@ -223,7 +227,8 @@ constexpr uint64_t kHuellaCielo = 0x28AA3CDAC6C19705ull;
 constexpr uint32_t kIndicesDomoCielo = 480;
 // fh1_dk_recorte_faros: the cars' headlight pools on the road (PS n54). The game draws each light as a full-screen
 // triangle; the shader writes exp2(-cookie * colour * ramp(|L| / range) * att) with blend src * dst, which is 1 (no
-// change) outside the light's frustum. The scissor is cut to that frustum's screen rectangle.
+// change) outside the light's frustum. The scissor is cut to that frustum's screen rectangle, and the depth bounds test
+// to its depth range where the pass can have the scene's depth.
 constexpr uint64_t kHuellaFaroProyectado = 0x032DEA5937773AFFull;
 // W4-2: cubemap mip downsample shader (n1479): samples tex0 (VistaDeSliceCubo s) and writes slice s+1.
 constexpr uint64_t kHuellaCuboMip = 0x600CF8C0A970DD2Dull;
@@ -233,9 +238,10 @@ constexpr uint64_t kHuellaCuboMip = 0x600CF8C0A970DD2Dull;
 // L = M view + t with rows c3 (x), c2 (y), c4 (z); lit only where L.z > c5.w, |L.x c5.y| <= L.z, |L.y c5.x| <= L.z
 // (the cookie clamps to a black border) and |L| < 1 / c6.y (the ramp's last texel is 0). False: no safe rectangle
 // (the frustum reaches behind the camera, or a constant is not as expected), the draw keeps its scissor.
+// limites_z: the stored depths (reversed: near is 1) the frustum spans, from the same z.
 // Why RectanguloFaro refused: the report breaks down the full-screen headlight passes by cause.
 enum class MotivoRecorteFaro : uint8_t { kOk, kConstantes, kDet, kVte, kDetrasCamara, kVacia };
-bool RectanguloFaro(const uint32_t* r, float rect[4], MotivoRecorteFaro& motivo) {
+bool RectanguloFaro(const uint32_t* r, float rect[4], float limites_z[2], MotivoRecorteFaro& motivo) {
   auto c = [r](uint32_t n, uint32_t k) { return Flotante(r[kRegConstantesPs + n * 4 + k]); };
   const float c0x = c(0, 0), c0y = c(0, 1), c0z = c(0, 2), c0w = c(0, 3);
   const float rango = c(6, 1) > 0.0f ? 1.0f / c(6, 1) : 0.0f;
@@ -289,8 +295,9 @@ bool RectanguloFaro(const uint32_t* r, float rect[4], MotivoRecorteFaro& motivo)
     }
   }
   constexpr float kZMin = 1e-3f;
-  float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+  float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0, z0 = x0, z1 = 0.0f;
   auto proyecto = [&](const float p[3]) {
+    z0 = std::min(z0, p[2]), z1 = std::max(z1, p[2]);
     const float nx = p[0] / (p[2] * c0x) + c(1, 0), ny = p[1] / (p[2] * c0y) + c(1, 1);
     const float wx = nx * sx + ox, wy = ny * sy + oy;
     x0 = std::min(x0, wx), x1 = std::max(x1, wx), y0 = std::min(y0, wy), y1 = std::max(y1, wy);
@@ -327,6 +334,9 @@ bool RectanguloFaro(const uint32_t* r, float rect[4], MotivoRecorteFaro& motivo)
   }
   // Two pixels around it: the half-pixel centre and rounding.
   rect[0] = x0 - 2.0f, rect[1] = y0 - 2.0f, rect[2] = x1 + 2.0f, rect[3] = y1 + 2.0f;
+  // 1 % and 5 cm around it: float error of both sides (the light fades to 0 at its ends, so nothing visible is near).
+  limites_z[0] = std::clamp(c0w / (z1 * 1.01f + 0.05f) + 1.0f - c0z, 0.0f, 1.0f);
+  limites_z[1] = z0 > 0.1f ? std::clamp(c0w / (z0 * 0.99f - 0.05f) + 1.0f - c0z, 0.0f, 1.0f) : 1.0f;
   motivo = MotivoRecorteFaro::kOk;
   return true;
 }
@@ -1291,6 +1301,15 @@ uint32_t RenderDk::CalcularEncuadre(const PeticionDibujo& p, uint32_t vte, uint3
   }
   if (p.primer_mosaico) {
     y1 = std::max(y1, int32_t(p.alto_destilado));
+    // A target wider than the screen is a car's paint (its sides, up to 1882x724, and the 2048x2048 layout): its tiles go
+    // on below the screen's 720 rows.
+    if (ancho_guest > 1280.0f) {
+      y1 = std::max(y1, int32_t(alto_guest));
+    }
+    if ((vte & 0x0F) == 0x0F &&
+        fh1::nativo::TijeraBajoElPrimerMosaico(tl, br, centro_x, escala_x, centro_y, escala_y, x0, y0, x1, y1)) {
+      Avisar(69, "a viewport below the first tile: drawn with the viewport's rectangle, not that tile's empty scissor");
+    }
   }
   // A screen-space draw's clip space spans the whole target: what a partly enabled transform would clip is cut by the
   // scissor instead.
@@ -1693,6 +1712,7 @@ RenderDk::InfoShader& RenderDk::InfoDe(const EntradaShader& entrada) {
         }
         info.descarta_glsl = descartes > esperados;
         info.escribe_z_glsl = sv.find("gl_FragDepth") != std::string_view::npos;
+        info.constante_alfa = fh1::deko::ConstanteDeAlfa(sv);
         // Detect unnormalized pixel-coordinate texture fetches dividing by textureSize/g_UboTexSize
         // (e.g. pause-menu 1280x720 Gaussian blurs). Under dynamic resolution, physical textureSize()
         // is smaller than guest size, squeezing the image into [0..escala] and edge-clamping the rest;
@@ -1955,7 +1975,14 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
   // that does not compile stays queued in en_fondo_ and is never drawn, as one that fails on the spot.
   // Not so for the shaders that draw a car's lighting cubes (CorregirIndiceCuboEnBucle's, or localarr2's split text): the
   // game draws those faces once, on a loading screen, and a skipped one leaves the car wrongly lit until the next visit.
-  if (hot_.compilar_en_fondo && (entrada.vertices || (texto.find(") & 1u]") == std::string::npos &&
+  // Nor while the game makes a picture it keeps (a paint job, a car's or a design's thumbnail, a photo): drawn once too.
+#ifdef FH1_REPLAY
+  constexpr bool imagen_unica = false;
+#else
+  // (A specialised variant can wait: its generic shader draws.)
+  const bool imagen_unica = !especulativa && (forza::readback_wait::HasColorRequest() || fotograma_ < pintura_hasta_);
+#endif
+  if (hot_.compilar_en_fondo && !imagen_unica && (entrada.vertices || (texto.find(") & 1u]") == std::string::npos &&
                                                     texto.find(") & 1u) == 0u)") == std::string::npos))) {
     esperando_compilacion_.emplace(clave, clave_cache.huella);
     if (en_fondo_.emplace(clave_cache.huella, true).second) {
@@ -2153,6 +2180,41 @@ void RenderDk::RefrescarCalientes() {
   rf.validado_entero = cache.validado_entero;
 }
 
+// The entry's resolved textures looked up again (their images swap several times a frame and hold for one frame at
+// most); its memory textures and samplers stay as they are. False: one of them is no resolved texture any more.
+[[gnu::noinline, gnu::hot]] bool RenderDk::RefrescarResueltasPs(EntradaTexturasPs& e, const uint32_t* r,
+                                                               const InfoShader& info) {
+  const uint64_t generacion = generacion_resueltas_;  // a lookup may move it: then this draw's answer is not kept
+  for (uint32_t m = e.resuelta_mask; m; m &= m - 1) {
+    const uint32_t k = uint32_t(__builtin_ctz(m));
+    const InfoShader::TexturaPre t = info.texturas_pre[k];
+    CacheRanuraFetch& rf = cache_ranura_fetch_[t.registro];
+    const uint64_t sgen = fetch_slot_gen_[t.registro];
+    if (!(rf.slot_gen == sgen && rf.generacion == generacion_texturas_ &&
+          (!rf.es_resuelta || rf.generacion_resueltas == generacion_resueltas_) && fotograma_ <= rf.valido_hasta &&
+          rf.tipo == t.tipo && FrescuraSuficiente(rf.validado_entero, fotograma_, exigir_frescas_))) {
+      ResolverRanuraFetchLento(r + kRegFetch + t.registro * 6, t.tipo, sgen, rf, exigir_frescas_);
+    }
+    if (!rf.es_resuelta || !rf.ancho) [[unlikely]] {
+      return false;
+    }
+    const uint32_t sampler = t.registro_sampler == t.registro ? rf.sampler : e.texturas[k] >> 20;
+    const DkResHandle handle = dkMakeTextureHandle(rf.ranura, sampler);
+    if (handle != e.texturas[k]) {
+      e.texturas[k] = handle;
+      e.version = ++texturas_ps_version_;
+      e.peligro_ok_escritura = e.peligro_ok_ranuras = e.peligro_reg_barrera = e.peligro_reg_ranuras = 0;
+    }
+    e.tex_slot_ids[k] = rf.tex_slot_id;
+    if (k == 0) {
+      e.tex0 = {rf.ancho, rf.alto, rf.formato, sampler};
+    }
+  }
+  e.generacion_resueltas = generacion;
+  e.fotograma_resueltas = fotograma_;
+  return true;
+}
+
 [[gnu::noinline, gnu::hot]] void RenderDk::EnlazarTexturas(const uint32_t* r, const InfoShader& info,
                                                  std::array<DkResHandle, 32>& handles, uint32_t& n,
                                                  uint64_t* valido_hasta_out, uint32_t* mascara_out,
@@ -2236,7 +2298,7 @@ void RenderDk::RefrescarCalientes() {
     if (tex_slot_ids_out) {
       tex_slot_ids_out[k] = tex_slot_id;
     }
-    if (valido_tex < valido_min) {
+    if (valido_tex < valido_min && !((resuelta_mask >> k) & 1u)) {
       valido_min = valido_tex;
     }
     if (registro_sampler != registro) {
@@ -2643,8 +2705,10 @@ void RenderDk::RefrescarCalientes() {
     // rectangle that writes depth and stencil, which on the Xenos overwrites the colour bytes with FF. Colour and depth are
     // separate images here, so the mask kept last frame's and the headlights' multiply (blend DstColor) took its green,
     // blue and alpha to 0 wherever a light had ever been: the night's blown-out, cyan picture (docs/progress.md).
-    // shortcut: base 0 aliases too (the scene's clears) and is left alone, its colour is cleared by its resolves; widen
-    // only if a stage shows it.
+    // Base 0 is where the paint shop draws a car's vinyls, strip after strip, each cleared that way (D24S8, the colour in
+    // depth and stencil): never done, the strips and the designs piled up on the car.
+    // shortcut: the scene's base 0 (1280 wide) is left alone, its colour is cleared by its resolves; widen only if a
+    // stage shows it.
     if (hot_.alias_mascara && modo_edram == 5 && tipo == 8 && (control_profundidad & 0x4) &&
         ((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2) {
       const uint32_t info_color = r[gr::XE_GPU_REG_RB_COLOR_INFO];
@@ -2659,6 +2723,8 @@ void RenderDk::RefrescarCalientes() {
           gemelo->second.borrado_pendiente = true;  // done when it is next bound
           ++borrados_;
         }
+      } else if (!base_color && !(r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0x10FFF) && pitch != 640 && pitch != 1280) {
+        BorrarColorPorAlias(p, ps ? ps->shader->huella : 0, cuenta, pitch);
       }
     }
     if (control_profundidad & 0x3) {  // stencil or z
@@ -2938,42 +3004,50 @@ void RenderDk::RefrescarCalientes() {
     ConjuntoTexturasPs* conjunto = nullptr;
     EntradaTexturasPs* tp = nullptr;
     if (cacheable_ps) {
+      // The entry's fetch words are this draw's: are its textures too? Its memory textures hold across frames, its
+      // resolved ones are looked up again alone when one of them may have moved.
+      const auto usar = [&](EntradaTexturasPs& e) -> bool {
+        if (e.generacion != generacion_texturas_ || fotograma_ > e.valido_hasta ||
+            !FrescuraSuficiente(e.validado_entero, fotograma_, exigir_frescas_)) {
+          return false;
+        }
+        if (e.trabajo != trabajo_) {
+          e.trabajo = trabajo_;
+          e.peligro_ok_escritura = e.peligro_ok_ranuras = e.peligro_reg_barrera = e.peligro_reg_ranuras = 0;
+        }
+        if (e.tiene_resuelta && (e.generacion_resueltas != generacion_resueltas_ || e.fotograma_resueltas != fotograma_) &&
+            !RefrescarResueltasPs(e, r, *info_ps)) {
+          return false;
+        }
+        e.epoca_guardada = fetch_epoca_;
+        texturas_ptr = e.texturas.data();
+        tex_slot_ids_ptr = e.tex_slot_ids.data();
+        draw_resuelta_mask = e.resuelta_mask;
+        n_texturas = e.n_texturas;
+        tex0_ancho = e.tex0[0];
+        tex0_alto = e.tex0[1];
+        tex0_formato = e.tex0[2];
+        tex0_sampler = e.tex0[3];
+        tp_ps = &e;
+        draw_tiene_resuelta = e.tiene_resuelta;
+        draw_tex_valido_hasta = e.tiene_resuelta ? fotograma_ : e.valido_hasta;
+        ++texturas_reusadas_;
+        return true;
+      };
       // 2-entry MRU fast path (ultimo_tp_ps_ + previo_tp_ps_): consecutive draws or A/B material
       // alternation with unchanged active fetch slots skip ClaveFetchPs, the 4-way probe and FetchPsIgual.
       const auto probar_mru = [&](EntradaTexturasPs* const mru) -> bool {
-        if (mru && mru->ps == ps && mru->mascara_ranuras == mascara_ps_info && mru->trabajo == trabajo_ &&
-            mru->generacion == generacion_texturas_ &&
-            (!mru->tiene_resuelta || mru->generacion_resueltas == generacion_resueltas_) &&
-            fotograma_ <= mru->valido_hasta &&
-            FrescuraSuficiente(mru->validado_entero, fotograma_, exigir_frescas_)) {
-          bool fetch_fresco = true;
-          if (fetch_epoca_ != mru->epoca_guardada) {
-            for (uint32_t m = mascara_ps_info; m; m &= m - 1) {
-              const uint32_t s = uint32_t(__builtin_ctz(m));
-              if (fetch_slot_gen_[s] > mru->epoca_guardada) {
-                fetch_fresco = false;
-                break;
-              }
+        if (!mru || mru->ps != ps || mru->mascara_ranuras != mascara_ps_info) {
+          return false;
+        }
+        if (fetch_epoca_ != mru->epoca_guardada) {
+          for (uint32_t m = mascara_ps_info; m; m &= m - 1) {
+            if (fetch_slot_gen_[uint32_t(__builtin_ctz(m))] > mru->epoca_guardada) {
+              return false;
             }
           }
-          if (fetch_fresco) {
-            mru->epoca_guardada = fetch_epoca_;
-            texturas_ptr = mru->texturas.data();
-            tex_slot_ids_ptr = mru->tex_slot_ids.data();
-            draw_resuelta_mask = mru->resuelta_mask;
-            n_texturas = mru->n_texturas;
-            tex0_ancho = mru->tex0[0];
-            tex0_alto = mru->tex0[1];
-            tex0_formato = mru->tex0[2];
-            tex0_sampler = mru->tex0[3];
-            tp_ps = mru;
-            draw_tex_valido_hasta = mru->valido_hasta;
-            draw_tiene_resuelta = mru->tiene_resuelta;
-            ++texturas_reusadas_;
-            return true;
-          }
         }
-        return false;
+        return usar(*mru);
       };
       if (!probar_mru(ultimo_tp_ps_) && previo_tp_ps_ != ultimo_tp_ps_) {
         probar_mru(previo_tp_ps_);
@@ -2982,34 +3056,17 @@ void RenderDk::RefrescarCalientes() {
         clave_fetch = ClaveFetchPs(r, mascara_ps_info);
         const uint64_t mezcla = uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull ^
                                 clave_fetch * 0xBF58476D1CE4E5B9ull;
-        conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 58)];
+        conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 56)];
         for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
           EntradaTexturasPs& cand = conjunto->vias[via];
           if (conjunto->claves[via] != clave_fetch || cand.ps != ps ||
               !FetchPsIgual(cand.mascara_ranuras, cand.fetch, r, mascara_ps_info)) {
             continue;
           }
+          // FetchPsIgual already verified all active 24-byte fetch words match bit-for-bit, so A/B material
+          // alternation across ways reuses without being rejected by fetch_slot_gen_.
           tp = &cand;
-          if (cand.trabajo == trabajo_ && cand.generacion == generacion_texturas_ &&
-              (!cand.tiene_resuelta || cand.generacion_resueltas == generacion_resueltas_) &&
-              fotograma_ <= cand.valido_hasta &&
-              FrescuraSuficiente(cand.validado_entero, fotograma_, exigir_frescas_)) {
-            // FetchPsIgual already verified all active 24-byte fetch words match bit-for-bit, so A/B material
-            // alternation across ways reuses without being rejected by fetch_slot_gen_.
-            cand.epoca_guardada = fetch_epoca_;
-            texturas_ptr = cand.texturas.data();
-            tex_slot_ids_ptr = cand.tex_slot_ids.data();
-            draw_resuelta_mask = cand.resuelta_mask;
-            n_texturas = cand.n_texturas;
-            tex0_ancho = cand.tex0[0];
-            tex0_alto = cand.tex0[1];
-            tex0_formato = cand.tex0[2];
-            tex0_sampler = cand.tex0[3];
-            tp_ps = &cand;
-            draw_tex_valido_hasta = cand.valido_hasta;
-            draw_tiene_resuelta = cand.tiene_resuelta;
-            ++texturas_reusadas_;
-          }
+          usar(cand);
           break;
         }
       }
@@ -3024,38 +3081,28 @@ void RenderDk::RefrescarCalientes() {
       EnlazarTexturas(r, *info_ps, texturas_local, n_texturas, &valido_hasta_ps, &mascara_ps, &tiene_resuelta_ps,
                       usar_txq_guest ? txq_dims_local : nullptr, tex0_ancho, tex0_alto, tex0_formato, tex0_sampler,
                       exigir_frescas_, &frescas_ps, &draw_resuelta_mask, tex_slot_ids_local.data());
-      draw_tex_valido_hasta = valido_hasta_ps;
+      draw_tex_valido_hasta = tiene_resuelta_ps ? fotograma_ : valido_hasta_ps;
       draw_tiene_resuelta = tiene_resuelta_ps;
       if (cacheable_ps && uint32_t(__builtin_popcount(mascara_ps)) <= kMaxFetchPsCache &&
           generacion_texturas_ == gen_antes &&
           (!tiene_resuelta_ps || generacion_resueltas_ == gen_res_antes)) {
         if (!tp) {
-          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->trabajos[via] == UINT64_MAX) {  // never used
-              tp = &conjunto->vias[via];
-              break;
-            }
+          // The way longest without use (a free one's trabajo + 1 is 0); all used in this work: in turns.
+          tp = std::min_element(conjunto->vias.data(), conjunto->vias.data() + kViasTexturasPs,
+                                [](const EntradaTexturasPs& a, const EntradaTexturasPs& b) {
+                                  return a.trabajo + 1 < b.trabajo + 1;
+                                });
+          if (tp->trabajo == trabajo_) {
+            tp = &conjunto->vias[conjunto->victima];
+            conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
           }
-        }
-        if (!tp) {
-          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->trabajos[via] != trabajo_) {
-              tp = &conjunto->vias[via];
-              break;
-            }
-          }
-        }
-        if (!tp) {
-          tp = &conjunto->vias[conjunto->victima];
-          conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
         }
         tp->ps = ps;
-        const size_t via_tp = size_t(tp - conjunto->vias.data());
-        conjunto->claves[via_tp] = clave_fetch;
-        conjunto->trabajos[via_tp] = trabajo_;
+        conjunto->claves[size_t(tp - conjunto->vias.data())] = clave_fetch;
         tp->trabajo = trabajo_;
         tp->generacion = generacion_texturas_;
         tp->generacion_resueltas = generacion_resueltas_;
+        tp->fotograma_resueltas = fotograma_;
         tp->tiene_resuelta = tiene_resuelta_ps;
         tp->valido_hasta = valido_hasta_ps;
         tp->validado_entero = PruebaDeFrescura(frescas_ps, fotograma_);
@@ -3077,7 +3124,7 @@ void RenderDk::RefrescarCalientes() {
         tp_ps = tp;
       } else if (tp) {
         tp->ps = nullptr;
-        conjunto->trabajos[size_t(tp - conjunto->vias.data())] = UINT64_MAX;
+        tp->trabajo = UINT64_MAX;
       }
     }
     if (tp_ps != ultimo_tp_ps_) {
@@ -3145,6 +3192,24 @@ void RenderDk::RefrescarCalientes() {
   const uint32_t rebanada = nucleo_.config().mb_subida << 20;
   if (necesarios > rebanada) {
     return Rechazar(13, "draw larger than the upload ring");
+  }
+  // fh1_dk_recorte_faros: the pool samples a copy of the depth target the game leaves bound (its own tests are off). While
+  // that target still holds the copied depth, the pass takes it, for the depth bounds test below.
+  if (hot_.recorte_faros && ps && ps->shader->huella == kHuellaFaroProyectado && claves[0] && !claves[4] && n_texturas &&
+      muestras_pase == 1 && !en_oclusion) {
+    const uint32_t info = r[gr::XE_GPU_REG_RB_DEPTH_INFO];
+    const uint64_t base = info & 0xFFF, formato = (info >> 16) & 0x1;
+    const auto z = profundidades_.find((base << 20) | (formato << 16) | pitch);
+    const auto copia = resueltas_.find(r[kRegFetch + 1] & 0x1FFFF000);
+    if (z != profundidades_.end() && copia != resueltas_.end() && !z->second.contenido_invalido &&
+        !z->second.borrado_pendiente && z->second.escala == escala_muestras) {
+      const ImagenDk& t = copia->second.imagen;
+      if (t.EsZ() && t.serie == SerieDeRanura(texturas_ptr[0] & 0xFFFFFu) && t.escala == z->second.escala &&
+          t.ultima_copia.SigueComo(t.serie, t.escritura, z->second.serie, z->second.escritura_z, z->second.ancho,
+                                   z->second.alto)) {
+        claves[4] = (uint64_t(1) << 62) | (base << 24) | (formato << 16) | pitch;
+      }
+    }
   }
   const bool cambio_pase = !g_.pase_valido ||
                            ((g_.pase[0] ^ claves[0]) | (g_.pase[1] ^ claves[1]) | (g_.pase[2] ^ claves[2]) |
@@ -3303,6 +3368,8 @@ void RenderDk::RefrescarCalientes() {
   const float* viewport = encuadre_viewport_;
   const EncuadreRenut& renut = encuadre_renut_;
   DkScissor tijera = encuadre_tijera_;
+  float limites_z[2] = {};
+  bool con_limites_z = false;
   // fh1_dk_recorte_faros: a headlight pool's pass only over its light's frustum (the cached framing keeps the game's
   // scissor; only this draw's is cut). Guarded by what makes it exact: the cookie clamps to a black border, the ramp's
   // last texel is 0, blend src * dst, no window offset. The rectangle is in guest pixels; the pass may be scaled (dynamic
@@ -3331,7 +3398,7 @@ void RenderDk::RefrescarCalientes() {
       ++faros_galleta_;
     } else if (!rampa_a_cero) {
       ++faros_rampa_;
-    } else if (RectanguloFaro(r, rect, motivo)) {
+    } else if (RectanguloFaro(r, rect, limites_z, motivo)) {
       const float e = pase_escala_;
       const int32_t margen = e == 1.0f ? 0 : 1;
       const int32_t x0 = std::max(int32_t(tijera.x), int32_t(std::floor(rect[0] * e)) - margen);
@@ -3345,6 +3412,8 @@ void RenderDk::RefrescarCalientes() {
       }
       faros_pixeles_ahorrados_ += uint64_t(tijera.width) * tijera.height - uint64_t(x1 - x0) * (y1 - y0);
       tijera = DkScissor{uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0)};
+      con_limites_z = claves[4] != 0;
+      faros_con_z_ += con_limites_z;
     } else {
       ++faros_sin_recorte_;
       switch (motivo) {
@@ -3819,6 +3888,7 @@ void RenderDk::RefrescarCalientes() {
 
   // Depth-only fast path (!ps, ~39% of heavy-race draws): skip all PS specialization logic.
   const DkShader* fs = nullptr;
+  bool alfa_por_constante = false;
   if (!ps) {
     fs = fs_vacio_valido_ ? &fs_vacio_ : nullptr;
   } else {
@@ -3827,15 +3897,23 @@ void RenderDk::RefrescarCalientes() {
     const bool recorte_salidas = hot_.recorte_salidas != 0;
     const bool mezcla_salto = hot_.mezcla_salto != 0;
     bool temprana = false;
+    // The cars test GEQUAL on an alpha that is one constant (their fade): when it passes, no pixel is discarded, and the
+    // draw is an opaque one for early Z and the 903 variant.
+    if (compartidas[kPalabraFuncionAlfa] != 7u && info_ps->constante_alfa >= 0) {
+      alfa_por_constante = fh1::deko::PasaPruebaAlfa(compartidas[kPalabraFuncionAlfa],
+                                                     Flotante(r[kRegConstantesPs + uint32_t(info_ps->constante_alfa)]),
+                                                     Flotante(compartidas[kPalabraUmbralAlfa]));
+    }
+    const uint32_t funcion_alfa = alfa_por_constante ? 7u : compartidas[kPalabraFuncionAlfa];
     if (z_temprana && claves[4] && !(ps->salidas & 0x10)) {
       const bool sin_stencil = !(control_profundidad & 0x1) || stencil_inerte;
-      if (prueba_z_dibujo && !escribe_z_dibujo && sin_stencil && !en_oclusion) {
+      if ((prueba_z_dibujo && !escribe_z_dibujo && sin_stencil && !en_oclusion) || con_limites_z) {
         temprana = true;
       } else if (hot_.z_temprana_opacos && (prueba_z_dibujo || !sin_stencil) && !info_ps->descarta_glsl &&
-                 !info_ps->escribe_z_glsl && compartidas[kPalabraFuncionAlfa] == 7u &&
+                 !info_ps->escribe_z_glsl && funcion_alfa == 7u &&
                  (escribe_z_dibujo || (control_profundidad & 0x1))) {
         // Real opaque/stencil Early-Z (veinte64): when the PS has zero intrinsic discards, zero gl_FragDepth writes,
-        // zero alpha-test/alpha-to-coverage (compartidas[kPalabraFuncionAlfa] == 7u), and SaltoDeMezcla (900) is
+        // zero alpha-test/alpha-to-coverage (funcion_alfa == 7u), and SaltoDeMezcla (900) is
         // guaranteed 0 (escribe_prof is true because escribe_z_dibujo or control_profundidad & 0x1 is set), every
         // rasterized fragment survives PS with identical depth and coverage. Running depth + stencil tests/updates
         // early (layout(early_fragment_tests) in;) is 100% bit-exact even with active stencil!
@@ -3843,7 +3921,7 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     dibujos_z_temprana_ += temprana;
-    const uint32_t alfa_fn = alfa_constante ? compartidas[kPalabraFuncionAlfa] + 1 : 0u;
+    const uint32_t alfa_fn = alfa_constante ? funcion_alfa + 1 : 0u;
     const uint32_t ceros_ps = con_salidas ? (info_vs.uso.escribe_cero & info_ps->uso.lee) : 0u;
     const uint8_t temprana_u8 = temprana ? 1u : 0u;
     const uint8_t txq_guest_u8 = usar_txq_guest ? 1u : 0u;
@@ -4998,6 +5076,9 @@ void RenderDk::RefrescarCalientes() {
   }
 
   // --- The draw
+  if (con_limites_z) [[unlikely]] {
+    dkCmdBufSetDepthBounds(cmd, true, limites_z[0], limites_z[1]);
+  }
   if (es_cielo) {
     // Deferred: its state is what g_ holds now; its buffers stay in this slot's ring until the work is submitted, and
     // the work is not closed with it pending (CerrarTrabajo emits it).
@@ -5156,6 +5237,9 @@ void RenderDk::RefrescarCalientes() {
     }
     ++dibujos_en_pase_;
   }
+  if (con_limites_z) [[unlikely]] {
+    dkCmdBufSetDepthBounds(cmd, false, 0.0f, 1.0f);
+  }
   ++dibujados_;
   if (es_cubo_mip_directo) {
     // Already synchronized against cubo_mip_img->serie before binding the slice RT.
@@ -5212,7 +5296,7 @@ void RenderDk::RefrescarCalientes() {
                       peligros_pase_escrito_serie_ != g_.pase_serie);
     for (ImagenDk* destino : imagenes_pase_) {
       if (destino) {
-        Escribio(*destino);
+        Escribio(*destino, destino != imagenes_pase_[4] || escribe_z_dibujo);
         if (registrar_escrituras) {
           peligros_.RegistrarEscrituraNoCopia(destino->serie);
         }
@@ -5235,9 +5319,10 @@ void RenderDk::RefrescarCalientes() {
         envios_parciales_ != captura_chunk_.envios_inicial) {
       captura_chunk_.abortado = true;
       captura_chunk_.motivo = 4;  // pass/work/partial-submit changed mid-chunk
-    } else if (es_cielo || faro || tipo == 1 || geometria != nullptr || usar_txq_guest || ventana) {
+    } else if (es_cielo || faro || tipo == 1 || geometria != nullptr || usar_txq_guest || ventana ||
+               alfa_por_constante) {
       captura_chunk_.abortado = true;
-      captura_chunk_.motivo = 5;  // special draw (sky/headlight/point/gs/txq/window)
+      captura_chunk_.motivo = 5;  // special draw (sky/headlight/point/gs/txq/window/variant by a constant's value)
     } else if (n_texturas > kMaxChunkTexturas || n_texturas_vs > 0) {
       captura_chunk_.abortado = true;
       captura_chunk_.motivo = 7;  // texture count

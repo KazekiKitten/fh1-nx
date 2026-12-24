@@ -1,6 +1,7 @@
 // FH1-nx: LSFG 2x frame generation at presentation over lsfg-deko3d (Ports 731-733, 742, 750, 902, 903 of renut-ultimate).
 // Runs on dedicated deko3d compute + present queues with a libnx Thread PresentWorker (never std::thread::detach).
-// Soft-fails cleanly to normal real-frame presentation if shader cache is missing or Switch RAM headroom is low.
+// Falls back to normal real-frame presentation if the shader cache is missing (until a setting changes) or the heap has no
+// room for it (tried again by itself, fh1_dk_lsfg_reintento.h).
 #pragma once
 
 #include <deko3d.h>
@@ -14,8 +15,8 @@ class Presentacion;
 
 namespace lsfg {
 
-// True when LSFG is requested (fh1_lsfg != "off"), UI/keyboard are closed, and the current mode/quality has not
-// soft-failed (e.g. missing shader cache). Resets HoldFps() to 0 when returning false.
+// True when LSFG is requested (fh1_lsfg != "off"), UI/keyboard are closed, and no failure is being waited out.
+// Resets HoldFps() to 0 when returning false.
 bool Planned(bool ui_open);
 
 // Lock-free: true while LSFG is actively generating frames (for DR GPU budget adjustment and FPS/FG overlay).
@@ -35,7 +36,7 @@ double EstimatedGpuOverheadMs();
 void Drain();
 
 // One real frame, on the painting thread: BeginFrame gives the image to draw it into (the swapchain's size, RGBA8), or
-// null when LSFG cannot run (Planned is false from then on: present as usual). BeginDraw goes before the draws into it
+// null when LSFG cannot run (Planned is false until the next try: present as usual). BeginDraw goes before the draws into it
 // (the GPU waits for what still reads that image), EndDraw after them; SubmitFrame once `cmd` has been submitted.
 DkImage* BeginFrame(Dispositivo& disp, const Presentacion& cadena);
 void BeginDraw(DkCmdBuf cmd);

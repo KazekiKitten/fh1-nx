@@ -48,9 +48,22 @@ layout(binding = 2) uniform sampler2D tex2;  // pass 2: the search texture
 layout(binding = 3) uniform sampler2D tex3;  // optional 256x1 RGBA8 gamma ramp LUT (avoids Maxwell UBO LDC serialization)
 layout(std140, binding = 0) uniform Smaa {
   vec4 metrics;        // 1 / width_in, 1 / height_in, width_in, height_in
-  vec4 salida_params;  // 1 / width_out, 1 / height_out, nitidez, 0.0
+  vec4 salida_params;  // 1 / width_out, 1 / height_out, nitidez, saturacion
 } smaa;
 layout(location = 0) out vec4 salida;
+
+#if SMAA_RAMPA
+vec4 SmaaAplicarRampa(vec4 col) {
+  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
+  vec4 c = vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
+                texelFetch(tex3, ivec2(i.g, 0), 0).g,
+                texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
+#ifdef SMAA_SATURACION  // the LIGHTING page's saturation, after the table as in kFsRampa
+  c.rgb = mix(vec3(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722))), c.rgb, smaa.salida_params.w);
+#endif
+  return c;
+}
+#endif
 
 #define SMAA_RT_METRICS smaa.metrics
 #define SMAA_CUSTOM_SL 1
@@ -92,14 +105,6 @@ constexpr const char* kSmaaFuente =
 // Pass 1: SMAALumaEdgeDetectionPS's arithmetic without its discard (0 where it would discard), optional colour copy to
 // the second target (SMAA_COPIA) and the mask in the depth. Uses integer texel coordinates directly.
 constexpr const char* kSmaaBordes = R"(
-#if SMAA_RAMPA && SMAA_COPIA
-vec4 SmaaAplicarRampa(vec4 col) {
-  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
-  return vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
-              texelFetch(tex3, ivec2(i.g, 0), 0).g,
-              texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
-}
-#endif
 #if SMAA_MASCARA && SMAA_COPIA
 layout(location = 1) out vec4 copia;
 #endif
@@ -185,14 +190,6 @@ void main() {
 
 // Pass 3 (exact 1:1): neighbourhood blending (with optional inline gamma ramp for direct-to-output fusion).
 constexpr const char* kSmaaMezcla = R"(
-#if SMAA_RAMPA
-vec4 SmaaAplicarRampa(vec4 col) {
-  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
-  return vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
-              texelFetch(tex3, ivec2(i.g, 0), 0).g,
-              texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
-}
-#endif
 layout(early_fragment_tests) in;
 void main() {
   vec2 uv = gl_FragCoord.xy * SMAA_RT_METRICS.xy;
@@ -217,14 +214,6 @@ void main() {
 //     center (0,0) for a.wz), takes the exact same dot(a, 1) < 1e-5 early-out to sample the exact pixel center of
 //     tex0, and applies the identical RGBA8_Unorm LUT ramp once (round((k/255)*255) == k for every 8-bit output k).
 constexpr const char* kSmaaMezclaDr = R"(
-#if SMAA_RAMPA
-vec4 SmaaAplicarRampa(vec4 col) {
-  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);
-  return vec4(texelFetch(tex3, ivec2(i.r, 0), 0).r,
-              texelFetch(tex3, ivec2(i.g, 0), 0).g,
-              texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);
-}
-#endif
 void main() {
   vec2 uv = gl_FragCoord.xy * smaa.salida_params.xy;
   vec4 a;
@@ -299,11 +288,11 @@ bool RenderDk::CrearShadersSmaa() {
   return true;
 }
 
-bool RenderDk::CrearShadersSmaaRampa() {
-  if (smaa_rampa_valido_) {
+bool RenderDk::CrearShadersSmaaRampa(bool con_saturacion) {
+  if (smaa_rampa_valido_[con_saturacion]) {
     return true;
   }
-  if (smaa_rampa_fallo_) {
+  if (smaa_rampa_fallo_[con_saturacion]) {
     return false;
   }
   const uint64_t inicio = deko::AhoraNs();
@@ -312,22 +301,24 @@ bool RenderDk::CrearShadersSmaaRampa() {
     std::string glsl = std::string(kSmaaPrelude) + kSmaaFuente + kSmaaPases[i];
     glsl.insert(glsl.find('\n') + 1,
                 std::string(mascara ? "#define SMAA_MASCARA 1\n" : "#define SMAA_MASCARA 0\n") +
-                    "#define SMAA_COPIA 1\n#define SMAA_RAMPA 1\n");
+                    "#define SMAA_COPIA 1\n#define SMAA_RAMPA 1\n" +
+                    (con_saturacion ? "#define SMAA_SATURACION 1\n" : ""));
     const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
-    if (!r.ok || !nucleo_.CargarShader(fs_smaa_rampa_[i], r.dksh, kSmaaNombres[i])) {
+    if (!r.ok || !nucleo_.CargarShader(fs_smaa_rampa_[con_saturacion][i], r.dksh, kSmaaNombres[i])) {
       REXLOG_WARN("[deko3d] could not compile fused SMAA+ramp pass {}: falling back to separate ramp pass: {}", i,
                   r.log);
-      smaa_rampa_fallo_ = true;
+      smaa_rampa_fallo_[con_saturacion] = true;
       return false;
     }
   }
-  REXLOG_INFO("[deko3d] SMAA: fused ramp shaders compiled in {:.1f} ms", double(deko::AhoraNs() - inicio) / 1e6);
-  smaa_rampa_valido_ = true;
+  REXLOG_INFO("[deko3d] SMAA: fused ramp shaders (saturation {}) compiled in {:.1f} ms", con_saturacion,
+              double(deko::AhoraNs() - inicio) / 1e6);
+  smaa_rampa_valido_[con_saturacion] = true;
   return true;
 }
 
-bool RenderDk::CrearShadersSmaaDr(bool con_rampa, bool con_nitidez) {
-  const uint32_t idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u);
+bool RenderDk::CrearShadersSmaaDr(bool con_rampa, bool con_nitidez, bool con_saturacion) {
+  const uint32_t idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u) | (con_saturacion ? 4u : 0u);
   if (smaa_dr_bordes_fallo_ || smaa_dr_mezcla_fallo_[idx]) {
     return false;
   }
@@ -352,7 +343,8 @@ bool RenderDk::CrearShadersSmaaDr(bool con_rampa, bool con_nitidez) {
     std::string glsl = std::string(kSmaaPrelude) + kSmaaFuente + kSmaaMezclaDr;
     glsl.insert(glsl.find('\n') + 1,
                 std::string(con_rampa ? "#define SMAA_RAMPA 1\n" : "#define SMAA_RAMPA 0\n") +
-                    (con_nitidez ? "#define SMAA_NITIDEZ 1\n" : "#define SMAA_NITIDEZ 0\n"));
+                    (con_nitidez ? "#define SMAA_NITIDEZ 1\n" : "#define SMAA_NITIDEZ 0\n") +
+                    (con_saturacion ? "#define SMAA_SATURACION 1\n" : ""));
     const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
     if (!r.ok || !nucleo_.CargarShader(fs_smaa_dr_mezcla_[idx], r.dksh, "SMAA DR blend")) {
       REXLOG_WARN("[deko3d] could not compile DR SMAA blend pass (idx {}): falling back to separate output pass: {}",
@@ -364,8 +356,8 @@ bool RenderDk::CrearShadersSmaaDr(bool con_rampa, bool con_nitidez) {
     compilo = true;
   }
   if (compilo) {
-    REXLOG_INFO("[deko3d] SMAA: DR fused shaders (ramp {}, sharpen {}) compiled in {:.1f} ms", con_rampa, con_nitidez,
-                double(deko::AhoraNs() - inicio) / 1e6);
+    REXLOG_INFO("[deko3d] SMAA: DR fused shaders (ramp {}, sharpen {}, saturation {}) compiled in {:.1f} ms", con_rampa,
+                con_nitidez, con_saturacion, double(deko::AhoraNs() - inicio) / 1e6);
   }
   return true;
 }
@@ -395,10 +387,10 @@ bool RenderDk::CrearImagenesSmaa(uint32_t ancho, uint32_t alto) {
 
 // Smooths `origen` (ancho x alto) into smaa_salida_ (returning it in `resultado`), or directly into `destino_directo`
 // (ancho_salida x alto_salida, setting `resultado = nullptr`, applying DR upscale + optional sharpen + gamma ramp
-// inline) to fuse away the extra output pass at both 1.0x and dynamic resolution.
+// and `saturacion` inline) to fuse away the extra output pass at both 1.0x and dynamic resolution.
 bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
                            DkImage* destino_directo, uint32_t ancho_salida, uint32_t alto_salida, bool con_rampa,
-                           float nitidez) {
+                           float nitidez, float saturacion) {
   if (!CrearShadersSmaa()) {
     return false;
   }
@@ -410,20 +402,21 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
   con_rampa = con_rampa && rampa_tabla_.viva;
   const bool fusion_dr = destino_directo != nullptr && (ancho != ancho_salida || alto != alto_salida);
   const bool con_nitidez = fusion_dr && nitidez > 0.0f;
-  const uint32_t dr_idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u);
+  const bool con_saturacion = con_rampa && saturacion != 1.0f;
+  const uint32_t dr_idx = (con_rampa ? 1u : 0u) | (con_nitidez ? 2u : 0u) | (con_saturacion ? 4u : 0u);
   bool sin_copia_recta = false;
   if (fusion_dr) {
-    if (!CrearShadersSmaaDr(con_rampa, con_nitidez)) {
+    if (!CrearShadersSmaaDr(con_rampa, con_nitidez, con_saturacion)) {
       destino_directo = nullptr;
     }
   } else if (destino_directo && !REXCVAR_GET(fh1_smaa_copia_en_bordes)) {
     // 1:1 direct-to-output without the colour copy: the DR-fused edge and blend shaders avoid the extra RGBA8
     // target write and read; if they fail to compile, the legacy copy path below takes over.
-    sin_copia_recta = CrearShadersSmaaDr(con_rampa, false);
-    if (!sin_copia_recta && con_rampa && !CrearShadersSmaaRampa()) {
+    sin_copia_recta = CrearShadersSmaaDr(con_rampa, false, con_saturacion);
+    if (!sin_copia_recta && con_rampa && !CrearShadersSmaaRampa(con_saturacion)) {
       destino_directo = nullptr;
     }
-  } else if (destino_directo && con_rampa && !CrearShadersSmaaRampa()) {
+  } else if (destino_directo && con_rampa && !CrearShadersSmaaRampa(con_saturacion)) {
     destino_directo = nullptr;
   }
   const bool usar_fusion_dr = destino_directo != nullptr && fusion_dr;
@@ -475,7 +468,7 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
   }
   const float metricas[8] = {
       1.0f / float(ancho),        1.0f / float(alto),        float(ancho), float(alto),
-      1.0f / float(ancho_salida), 1.0f / float(alto_salida), nitidez,      0.0f,
+      1.0f / float(ancho_salida), 1.0f / float(alto_salida), nitidez,      saturacion,
   };
   std::memcpy(ubo.cpu, metricas, sizeof(metricas));
 
@@ -592,11 +585,11 @@ bool RenderDk::AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto
           mascara ? 1 : 0, 0.0f);
     pasar(smaa_pesos_.imagen, nullptr, 1, &fs_smaa_[1], false, ancho, alto, v_bordes, v_area, v_busqueda,
           mascara ? 2 : 0, 0.75f);
-    pasar(salida_final, nullptr, 2, &fs_smaa_dr_mezcla_[fusion_rampa ? 1u : 0u], fusion_rampa, ancho_salida,
+    pasar(salida_final, nullptr, 2, &fs_smaa_dr_mezcla_[dr_idx], fusion_rampa, ancho_salida,
           alto_salida, v_origen, v_pesos, v_pesos, 0, 0.0f);
   } else {
-    const DkShader* fs0 = fusion_rampa ? &fs_smaa_rampa_[0] : &fs_smaa_[0];
-    const DkShader* fs2 = fusion_rampa ? &fs_smaa_rampa_[2] : &fs_smaa_[2];
+    const DkShader* fs0 = fusion_rampa ? &fs_smaa_rampa_[con_saturacion][0] : &fs_smaa_[0];
+    const DkShader* fs2 = fusion_rampa ? &fs_smaa_rampa_[con_saturacion][2] : &fs_smaa_[2];
     pasar(smaa_bordes_.imagen, mascara ? &salida_final : nullptr, 0, fs0, fusion_rampa, ancho, alto, v_origen, v_origen,
           v_origen, mascara ? 1 : 0, 0.0f);
     pasar(smaa_pesos_.imagen, nullptr, 1, &fs_smaa_[1], false, ancho, alto, v_bordes, v_area, v_busqueda,

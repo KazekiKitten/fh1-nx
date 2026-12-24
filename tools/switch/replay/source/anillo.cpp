@@ -2,10 +2,14 @@
 
 #include "anillo.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <iterator>
 
 #include <rex/logging.h>
 
+#include "fh1_dk_estado_sucio.h"
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_shaders.h"
 
@@ -48,10 +52,6 @@ enum : uint32_t {
   kPm4XeSwap = 0x64,
 };
 
-// The registers the framing depends on (viewport, scissor, window, rasterization mode): a write to the block of
-// render state registers counts, which only costs a recomputation now and then.
-bool DeEncuadre(uint32_t indice) { return indice >= 0x2000 && indice < 0x2400; }
-
 uint32_t BaseDeConstantes(uint32_t tipo) {
   switch (tipo) {
     case 0:
@@ -79,14 +79,23 @@ void Anillo::Escribir(uint32_t indice, uint32_t valor) {
   if (indice >= registros_.size()) {
     return;
   }
+  // What a write marks is what Deko3dCommandProcessor::TocarUno marks.
   if (registros_[indice] != valor) {
     if (indice >= 0x4000 && indice < 0x4800) {
       ++(indice < 0x4400 ? generacion_constantes_vs_ : generacion_constantes_ps_);
       constantes_sucias_[(indice - 0x4000) >> 8] |= uint64_t(1) << (((indice - 0x4000) >> 2) & 63);
     } else if (indice >= kRegFetch && indice < 0x48C0) {
       ++generacion_fetch_;
-    } else if (DeEncuadre(indice)) {
-      ++generacion_encuadre_;
+      fetch_sucias_ |= 1u << ((indice - kRegFetch) / 6);
+    } else if (indice >= 0x4900 && indice < 0x4908) {
+      ++generacion_booleanos_;
+    } else if (indice >= 0x4908 && indice < 0x4928) {
+      ++generacion_bucles_;
+    } else if (const uint32_t m = fh1::nativo::MascaraEstadoRegistro(indice)) {
+      estado_sucio_ |= m;
+      if (m & fh1::nativo::kEstadoSucioEncuadre) {
+        ++generacion_encuadre_;
+      }
     }
   }
   registros_[indice] = valor;
@@ -102,6 +111,11 @@ CuentasAnillo Anillo::Reproducir() {
   constantes_sucias_.fill(~0ull);
   ++generacion_fetch_;
   ++generacion_encuadre_;
+  ++generacion_bucles_;
+  ++generacion_booleanos_;
+  fetch_sucias_ = ~0u;
+  estado_sucio_ = fh1::nativo::kEstadoSucioTodo;
+  vs_objeto_ = nullptr;
   bin_mask_ = bin_select_ = ~0ull;  // the dump's first packets set them
   vs_ = ps_ = nullptr;
   for (const Volcado::Shader& s : volcado_.shaders) {
@@ -171,17 +185,20 @@ bool Anillo::PredicadoFuera(uint32_t cabecera, uint32_t opcode) const {
 }
 
 void Anillo::CargarShader(uint32_t tipo, std::vector<uint32_t> microcodigo) {
-  const bool vertices = (tipo & 0x3) == 0;
-  const fh1::nativo::EntradaShader* e = shaders_.Identificar(vertices, microcodigo);
-  if (!e) {
-    ++cuentas_.cargas_sin_identificar;
+  if ((tipo & 0x3) != 0) {
+    ps_ = shaders_.Identificar(false, microcodigo);
+    cuentas_.cargas_sin_identificar += !ps_;
+    return;
   }
-  if (vertices) {
-    vs_ = e;
-    vs_microcodigo_ = std::move(microcodigo);
+  const auto [it, nuevo] = vertices_.try_emplace(std::move(microcodigo));
+  if (nuevo) {
+    it->second.entrada = shaders_.Identificar(true, it->first);
+  }
+  cuentas_.cargas_sin_identificar += !it->second.entrada;
+  if (vs_objeto_ != &*it) {  // the decoder drops a load of the shader already set
+    vs_objeto_ = &*it;
+    vs_ = it->second.entrada;
     ++generacion_vs_;
-  } else {
-    ps_ = e;
   }
 }
 
@@ -310,7 +327,67 @@ void Anillo::Tipo3(uint32_t cabecera, const uint32_t* c, uint32_t palabras) {
   }
 }
 
+void Anillo::Azar() {
+  static constexpr uint16_t kEstado[] = {0x2000, 0x2001, 0x2002, 0x2003, 0x2080, 0x2081, 0x2082, 0x2102, 0x2104, 0x2105,
+                                         0x210C, 0x210E, 0x210F, 0x2110, 0x2111, 0x2112, 0x2200, 0x2201, 0x2202, 0x2204,
+                                         0x2205, 0x2206, 0x2208, 0x2209, 0x2280, 0x2281, 0x2293, 0x2380, 0x2381};
+  const auto tirar = [](uint32_t n) {  // xorshift32
+    azar_ ^= azar_ << 13;
+    azar_ ^= azar_ >> 17;
+    azar_ ^= azar_ << 5;
+    return azar_ % n;
+  };
+  const auto cambiar = [&](uint32_t base, uint32_t n, bool bit) {
+    std::array<uint32_t, 6> ahora{};
+    std::copy_n(registros_.begin() + base, n, ahora.begin());
+    auto& lista = vistos_[base];
+    if (std::find(lista.begin(), lista.end(), ahora) == lista.end()) {
+      if (lista.size() < 32) {
+        lista.push_back(ahora);
+      } else {
+        lista[tirar(32)] = ahora;
+      }
+    }
+    std::array<uint32_t, 6> otro = lista[tirar(uint32_t(lista.size()))];
+    if (bit) {
+      otro[0] ^= 1u << tirar(32);
+    }
+    for (uint32_t k = 0; k < n; ++k) {
+      Escribir(base + k, otro[k]);
+    }
+  };
+  if (tirar(4)) {
+    return;
+  }
+  switch (tirar(5)) {
+    case 0:
+      cambiar(kRegFetch + tirar(16) * 6, 6, false);
+      break;
+    case 1:
+      cambiar(0x4900 + tirar(8), 1, true);
+      break;
+    case 2: {  // the byte order of a vertex stream (slots 80-95, the ones the game uses)
+      const uint32_t reg = kRegFetch + 161 + tirar(16) * 2;
+      Escribir(reg, registros_[reg] ^ (1 + tirar(3)));
+      break;
+    }
+    default: {
+      const uint32_t reg = kEstado[tirar(uint32_t(std::size(kEstado)))];
+      // A bit only where any value draws: blending, depth and stencil, alpha test, culling.
+      cambiar(reg, 1, reg >= 0x2200 && reg <= 0x2205 && !tirar(4));
+      break;
+    }
+  }
+  if (!tirar(16)) {
+    static constexpr uint8_t kTipos[] = {4, 6, 8, 13, 5, 1};
+    Escribir(kRegDrawInitiator, (registros_[kRegDrawInitiator] & ~0x3Fu) | kTipos[tirar(6)]);
+  }
+}
+
 void Anillo::Dibujar() {
+  if (semilla) {
+    Azar();
+  }
   if (alto_destilado_) {
     // A later tile's draw: the first tile drew its objects over the whole height.
     const int32_t ventana_y = int32_t(((registros_[kRegWindowOffset] >> 16) & 0x7FFF) << 17) >> 17;
@@ -324,31 +401,27 @@ void Anillo::Dibujar() {
     ++(vs_ ? cuentas_.sin_ps : cuentas_.sin_vs);
     return;
   }
-  // FH1-nx: the shaders' literals XenosRecomp reads from their constant registers, for this draw only.
-  std::vector<std::pair<uint32_t, uint32_t>> deshacer;
-  auto escribir = [this](uint32_t indice, uint32_t valor) { Escribir(indice, valor); };
-  fh1::nativo::PonerLiterales(vs_, registros_.data(), deshacer, escribir);
-  if (ps_) {
-    fh1::nativo::PonerLiterales(ps_, registros_.data(), deshacer, escribir);
-  }
   fh1::nativo::PeticionDibujo peticion;
   peticion.registros = registros_.data();
   peticion.vs = vs_;
   peticion.ps = ps_;
-  peticion.vs_microcodigo = vs_microcodigo_;
+  peticion.vs_microcodigo = vs_objeto_->first;
+  peticion.vs_entrada_cache = &vs_objeto_->second.cache;
+  peticion.vs_entrada_owner = &vs_objeto_->second.dueno;
   peticion.generacion_vs = generacion_vs_;
   peticion.generacion_constantes_vs = generacion_constantes_vs_;
   peticion.generacion_constantes_ps = generacion_constantes_ps_;
   peticion.constantes_sucias = constantes_sucias_.data();
   peticion.generacion_fetch = generacion_fetch_;
+  peticion.fetch_sucias_mask = &fetch_sucias_;
+  peticion.estado_sucio_mask = &estado_sucio_;
   peticion.generacion_encuadre = generacion_encuadre_;
+  peticion.generacion_bucles = generacion_bucles_;
+  peticion.generacion_booleanos = generacion_booleanos_;
   peticion.alto_destilado = alto_destilado_;
   peticion.primer_mosaico = alto_destilado_ && PaseDeMosaico() == 0;
   destinos_.Dibujar(peticion);
   ++cuentas_.dibujos;
-  for (auto it = deshacer.rbegin(); it != deshacer.rend(); ++it) {
-    Escribir(it->first, it->second);
-  }
 }
 
 void Anillo::Copiar() {

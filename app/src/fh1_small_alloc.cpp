@@ -11,6 +11,8 @@
 
 #include "fh1_small_alloc.h"
 
+#include "fh1_code_blocks.h"
+
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
@@ -222,7 +224,9 @@ void Enable() {
   const int mb = REXCVAR_GET(fh1_small_alloc_mb);
   if (mb <= 0 || g_begin.load(std::memory_order_acquire)) return;
   const size_t bytes = std::min(size_t(mb) << 20, kMaxArena);
-  void* arena = memalign(kPiece, bytes);
+  // The loader's copy of the code that fh1_code_blocks.cpp moved, if it is large enough: memory with no other use.
+  void* arena = fh1::code_blocks::TakeOldCopy(bytes);
+  if (!arena) arena = memalign(kPiece, bytes);
   if (!arena) {
     REXLOG_WARN("[alloc] fh1_small_alloc_mb: {} MB not available; keeping system allocator", mb);
     return;

@@ -374,6 +374,10 @@ using deko::ContextoSalidaDeko3d;
 #endif
 
 constexpr uint32_t kAltoMaximoDestino = 2048;
+// FH1-nx: the targets wider than the screen are the sides of a car's paint, up to 1882x724, but for the 1600 shadow map and
+// the 2048 layout. As high as wide, a car's five sides took over 100 MB and the image heap ran out (2026-12-25).
+constexpr uint32_t kAltoCostado = 768;
+constexpr bool EsPitchDeCostado(uint32_t pitch) { return pitch > 1280 && pitch < 2048 && pitch != 1600; }
 constexpr uint32_t kRanuras = 3;
 // Read-backs per work slot: a frame has two of 64x64 (32 KB); room for 16 of them.
 constexpr uint32_t kBytesLecturaRanura = 256u << 10;
@@ -471,8 +475,8 @@ constexpr const char* kFsRampa = R"(
 layout(binding = 0) uniform sampler2D origen;
 layout(binding = 1) uniform sampler2D tabla;
 layout(std140, binding = 0) uniform Rampa {
-  vec4 mezcla;       // saturacion, vibracion, 1 / gamma (GRADUACION)
-  vec4 efectos;      // vineta, lineas (GRADUACION)
+  vec4 mezcla;       // saturacion, vibracion (GRADUACION)
+  vec4 efectos;      // vineta, lineas, 1 with vibrance, vignette or scanlines (GRADUACION)
   ivec4 desplazamiento;
   vec4 inverso;      // 1 / ancho, 1 / alto, nitidez, plano
   vec4 paso_origen;  // 1 / fuente->ancho_h, 1 / fuente->alto_h, src_w / dst_w, src_h / dst_h
@@ -563,15 +567,16 @@ void main() {
 #if GRADUACION
   float luma = dot(max(c, 0.0), vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(luma), c, rampa.mezcla.x);
-  float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
-  c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
-  vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy;
-  float v = rampa.efectos.x;
-  c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
-       (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
-  if ((uint(pixel.y) % 3u) == 0u) {
-    c *= 1.0 - rampa.efectos.y * 0.7;
+  if (rampa.efectos.z != 0.0) {
+    float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+    vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy;
+    float v = rampa.efectos.x;
+    c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+         (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+    if ((uint(pixel.y) % 3u) == 0u) {
+      c *= 1.0 - rampa.efectos.y * 0.7;
+    }
   }
   c = clamp(c, 0.0, 1.0);
 #endif
@@ -636,14 +641,15 @@ vec3 AplicarFinal(vec3 texel, ivec2 pixel, vec2 uv) {
 #if GRADUACION
   float luma = dot(max(c, 0.0), vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(luma), c, rampa.mezcla.x);
-  float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
-  c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
-  float v = rampa.efectos.x;
-  c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
-       (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
-  if ((uint(pixel.y) % 3u) == 0u) {
-    c *= 1.0 - rampa.efectos.y * 0.7;
+  if (rampa.efectos.z != 0.0) {
+    float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+    float v = rampa.efectos.x;
+    c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+         (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+    if ((uint(pixel.y) % 3u) == 0u) {
+      c *= 1.0 - rampa.efectos.y * 0.7;
+    }
   }
   c = clamp(c, 0.0, 1.0);
 #endif
@@ -822,15 +828,16 @@ void main() {
 #if GRADUACION
   float luma = dot(max(c, 0.0), vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(luma), c, rampa.mezcla.x);
-  float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
-  c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
-  vec2 uv = gl_FragCoord.xy * rampa.inverso.xy;
-  float v = rampa.efectos.x;
-  c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
-       (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
-  if ((uint(sp.y) % 3u) == 0u) {
-    c *= 1.0 - rampa.efectos.y * 0.7;
+  if (rampa.efectos.z != 0.0) {
+    float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+    vec2 uv = gl_FragCoord.xy * rampa.inverso.xy;
+    float v = rampa.efectos.x;
+    c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+         (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+    if ((uint(sp.y) % 3u) == 0u) {
+      c *= 1.0 - rampa.efectos.y * 0.7;
+    }
   }
   c = clamp(c, 0.0, 1.0);
 #endif
@@ -2703,6 +2710,8 @@ DkImageFormat FormatoResuelta(uint32_t formato) {
       return DkImageFormat_RGB10A2_Unorm;
     case uint32_t(xenos::ColorFormat::k_32_FLOAT):
       return DkImageFormat_R32_Float;
+    case uint32_t(xenos::ColorFormat::k_8):  // FH1-nx: a mask of the paint shop, the target's red
+      return DkImageFormat_R8_Unorm;
     // FH1-nx: the 16-bit formats. A resolve into k_16_16 / k_16_16_16_16 is not a raw copy: the Xenos unpacks the
     // target's value (-32..32 for the fixed-point targets), applies the exponent bias and packs it as an unsigned
     // fraction, saturated (copy_dest_number 0; masseffect-nx's me_fixed16_spirv.h from xenia's resolve.xesli). A
@@ -2889,7 +2898,9 @@ ImagenDk* RenderDk::DestinoColor(uint32_t base, uint32_t formato, uint32_t pitch
   // at exact 1280x720 saves ~45% VRAM per target and allows zero-copy image swaps with 1280x720 resolved textures.
   const uint32_t alto = (muestras > 1 || pitch == 1280u)
                             ? 720u
-                            : std::min(kAltoMaximoDestino, std::max<uint32_t>(720, (pitch + 15) & ~15u));
+                            : EsPitchDeCostado(pitch)
+                                  ? kAltoCostado
+                                  : std::min(kAltoMaximoDestino, std::max<uint32_t>(720, (pitch + 15) & ~15u));
   ImagenDk imagen;
   uint32_t flags = DkImageFlags_UsageRender | (muestras > 1 ? 0u : DkImageFlags_Usage2DEngine);
   if (REXCVAR_GET(fh1_dk_compresion_color)) {
@@ -2944,6 +2955,7 @@ ImagenDk* RenderDk::DestinoProfundidad(uint32_t base, uint32_t formato, uint32_t
   const uint32_t alto = (muestras > 1 || pitch == 1280u)
                             ? 720u
                             : (pitch == 1040u) ? 1024u
+                            : EsPitchDeCostado(pitch) ? kAltoCostado
                                                : std::min(kAltoMaximoDestino, std::max<uint32_t>(720, (pitch + 15) & ~15u));
   ImagenDk imagen;
   // Both guest depth formats (24-bit fixed and float) as D24S8, as the Vulkan path does on the console. No
@@ -3011,12 +3023,28 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   ImagenDk imagen_previa{};
   bool destruir_previa = false;
   int32_t sesgo_previo = 0;
-  bool ya_era_resuelta_escrita = false;
-  bool sigue_z = false;  // depth before and now: never a cube face, so no memory texture changes
+  bool ya_era_resuelta_escrita = false;  // and not `pisada`: the fetches of that address already read a resolve
+  // Whether a texture cached as read from memory may be read from this resolve now: a 2D fetch of an address without one
+  // until now, or a cube of memory that this one could complete (a square color face at one of its six addresses).
+  // The square alone was the test: 1CA95000 and 1CAD1000 change size every frame and flushed every texture twice.
+  const auto cambia_memoria = [&] {
+    return !ya_era_resuelta_escrita || (ancho == alto && !profundidad && caras_cubo_memoria_.count(base));
+  };
+  auto anotar = [&](Resuelta& r) {  // for ResueltaPisada
+    if (r.pisada) {
+      r.pisada = false;
+      ++generacion_texturas_;  // that address is sampled from the resolved texture again
+    }
+    if (r.ultima_resolucion + 60 < fotograma_ || !r.ultima_resolucion) {
+      r.muestra_memoria = MuestraBajoResuelta(base, r);
+      r.fotogramas_racha = 0;
+    }
+    r.fotogramas_racha += r.ultima_resolucion != fotograma_;
+    r.ultima_resolucion = fotograma_;
+  };
   if (auto it = resueltas_.find(base); it != resueltas_.end()) {
     Resuelta& r = it->second;
-    ya_era_resuelta_escrita = r.escrita;
-    sigue_z = profundidad && r.imagen.EsZ();
+    ya_era_resuelta_escrita = r.escrita && !r.pisada;
     if (r.imagen.ancho == ancho && r.imagen.alto == alto && r.imagen.formato == formato_host &&
         r.imagen.escala == escala && r.imagen.z_en_color == z_en_color) {
       if (r.formato_guest != formato || r.imagen.intercambio_rb != intercambio_rb) {
@@ -3024,6 +3052,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
       }
       r.formato_guest = formato;
       r.imagen.intercambio_rb = intercambio_rb;
+      anotar(r);
       return &r;
     }
     // Another size or format at the same address. Its memory and descriptors are only reused after the fence of
@@ -3066,6 +3095,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
     SombraMinimoResueltaEscrita(base);
   }
   auto finalizar = [&](Resuelta& destino, bool creada_nueva) -> Resuelta* {
+    anotar(destino);
     bool arrastrada = false;
     if (origen_escala) {
       arrastrada = Copiar3D(*origen_escala, 0, 0, ancho, alto, destino.imagen, 0, 0, 1.0f);
@@ -3094,9 +3124,9 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
       r.formato_guest = formato;
       r.imagen.intercambio_rb = intercambio_rb;
       // If base was already a written non-square resolved texture (e.g. 1CA95000 / 1DAC5000 alternating two sizes
-      // every frame), every fetch to it is already tagged es_resuelta=true and no square cubemap face can match it;
+      // every frame), every fetch to it is already tagged es_resuelta=true and no cube read from memory has a face there;
       // bumping generacion_resueltas_ alone invalidates all resolved fetches without flushing 8,300 static textures.
-      if (!ya_era_resuelta_escrita || (ancho == alto && !sigue_z)) {
+      if (cambia_memoria()) {
         ++generacion_texturas_;
       }
       ++generacion_resueltas_;
@@ -3112,7 +3142,8 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
           ? DkImageFlags_UsageRender |
                         (REXCVAR_GET(fh1_dk_compresion_profundidad) ? DkImageFlags_HwCompression : 0u)
                   : DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine |
-                        (REXCVAR_GET(fh1_dk_compresion_color) ? DkImageFlags_HwCompression : 0u);
+                        (REXCVAR_GET(fh1_dk_compresion_color) && formato_host != DkImageFormat_R8_Unorm
+                             ? DkImageFlags_HwCompression : 0u);
   if (!CrearImagen(r.imagen, DkImageType_2D, formato_host, ancho, alto, 1, 1, flags, "resolved texture", 1, escala)) {
     if (destruir_previa) {
       DestruirImagen(imagen_previa);
@@ -3126,12 +3157,76 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   REXLOG_INFO("[deko3d] resolved texture at {:08X}, {}x{}, format {}{}{}", base, ancho, alto, formato,
               z_en_color ? " (depth, as R32F)" : profundidad ? " (depth)" : "",
               escala != 1.0f ? fmt::format(", at {:.4f} of it (dynamic resolution)", escala) : std::string());
-  if (!ya_era_resuelta_escrita || (ancho == alto && !sigue_z)) {
+  if (cambia_memoria()) {
     ++generacion_texturas_;  // that address is now sampled from the resolved texture
   }
   ++generacion_resueltas_;
   InvalidarResueltasRapida();
   return finalizar(resueltas_.emplace(base, std::move(r)).first->second, true);
+}
+
+// FH1-nx: 64 words spread over the guest memory a resolved texture covers.
+uint64_t RenderDk::MuestraBajoResuelta(uint32_t base, const Resuelta& r) const {
+  FormatoDk f;
+  const uint32_t bytes = FormatoDe(r.formato_guest, f) ? f.bytes : 4;
+  const uint64_t extension = uint64_t((r.imagen.ancho + 31) & ~31u) * ((r.imagen.alto + 31) & ~31u) * bytes;
+  if (base + extension > kMemoriaFisica) {
+    return 0;
+  }
+  const uint8_t* const memoria = memoria_->TranslatePhysical(base);
+  if (!memoria) {
+    return 0;
+  }
+  std::array<uint64_t, 64> palabras;
+  const uint64_t paso = (extension / palabras.size()) & ~uint64_t(7);
+  for (size_t i = 0; i < palabras.size(); ++i) {
+    std::memcpy(&palabras[i], memoria + i * paso, sizeof(uint64_t));
+  }
+  return HuellaCorta(palabras.data(), sizeof(palabras));
+}
+
+// A read-back wrote the resolve itself there: that is not another texture.
+void RenderDk::MemoriaEscrita(uint32_t base) {
+  if (const auto it = resueltas_.find(base & 0x1FFFFFFF); it != resueltas_.end() && !it->second.pisada) {
+    it->second.muestra_memoria = MuestraBajoResuelta(it->first, it->second);
+  }
+}
+
+// FH1-nx: true when the memory of an old resolve holds a texture the game loaded there since: the resolved texture outlives
+// the game's memory, and a tiled uncompressed fetch does not tell the two apart. The car pictures of the Autoshow
+// (768x288, format 6) showed blurred lights instead (2026-12-24). Only for one not resolved in the last 60 frames, when the
+// memory under it changed or the fetch asks for more than it has.
+bool RenderDk::ResueltaPisada(uint32_t base, const uint32_t* fetch) {
+  const auto it = resueltas_.find(base);
+  if (it == resueltas_.end()) {
+    return false;
+  }
+  Resuelta& r = it->second;
+  if (r.pisada) {
+    return true;
+  }
+  if (r.ultima_resolucion + 60 >= fotograma_) {
+    return false;
+  }
+  const uint32_t ancho = (fetch[2] & 0x1FFF) + 1, alto = ((fetch[2] >> 13) & 0x1FFF) + 1;
+  if (fh1::nativo::EsDestinoPropio(ancho == r.imagen.ancho && alto == r.imagen.alto, r.formato_guest, fetch[1] & 0x3F,
+                                   r.fotogramas_racha)) {
+    return false;
+  }
+  const bool no_cabe = ((fetch[5] >> 9) & 0x3) == uint32_t(xenos::DataDimension::k2DOrStacked) &&
+                       (ancho > r.imagen.ancho || alto > r.imagen.alto) &&
+                       !ResueltaCompuesta(base, ancho, alto, ((fetch[0] >> 22) & 0x1FF) << 5, (fetch[0] >> 31) & 0x1);
+  if (!no_cabe && MuestraBajoResuelta(base, r) == r.muestra_memoria) {
+    return false;
+  }
+  r.pisada = true;
+  ++generacion_resueltas_;
+  if (++pisadas_ <= 64) {
+    REXLOG_INFO("[deko3d] resolved texture at {:08X} {}x{}, {} frames old: the game loaded another there ({}x{} format {}{}), "
+                "read from memory",
+                base, r.imagen.ancho, r.imagen.alto, fotograma_ - r.ultima_resolucion, ancho, alto, fetch[1] & 0x3F, no_cabe ? ", larger" : "");
+  }
+  return true;
 }
 
 // FH1-nx: one texture made of resolved pieces stacked down its rows. FH1 resolves its shadow cascades (1024x1024
@@ -3586,6 +3681,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
     uint32_t base_resuelta = 0;
     uint32_t pitch_destino = 0, alto_destino = 0;
     bool espera_lectura = false;
+    float escala_entera = 0.0f;  // not 0: a piece of a texture of that scale
     if ((info_destino >> 3) & 0x1) {
       Rechazar(3, "copy to a 3D or array texture: not yet");
     } else if (FormatoResuelta(formato_destino) == DkImageFormat_None) {
@@ -3596,7 +3692,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // The base in multiples of 32 texels (GetResolveInfo), 4 or 8 bytes each.
       const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
       const auto Log2Texel = [](DkImageFormat f) -> uint32_t {
-        return f == DkImageFormat_RGBA16_Float || f == DkImageFormat_RGBA16_Unorm ? 3 : 2;
+        return f == DkImageFormat_RGBA16_Float || f == DkImageFormat_RGBA16_Unorm ? 3 : f == DkImageFormat_R8_Unorm ? 0 : 2;
       };
       const uint32_t log2_texel = Log2Texel(fmt_destino);
       const uint32_t base_x = uint32_t(x0) & ~uint32_t(31);
@@ -3616,6 +3712,44 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // 96x64). nfsmw-nx's narrower texture was for its internal resolution, which FH1-nx does not have.
       uint32_t ancho_textura = pitch_destino;
       uint32_t base_textura = base & 0x1FFFFFFF;
+      // FH1-nx: a piece of a texture whose height is given as the rows left below it (PiezaDeTextura). FH1 makes a car's
+      // paint that way: each panel in bands, then every panel into the 2048x2048 or 1024x1024 layout. Each piece became a
+      // texture of its own and the layout kept its first band only (2026-12-25). A texture of its own at that address
+      // wins while it is the newer one; the same height says little, so then the whole texture has to be fresh (two car
+      // pictures of the storefront, a second apart, overlap like that).
+      {
+        const uint32_t destino = reg.rb_copy_dest_base & 0x1FFFFFFF;
+        const auto propia = resueltas_.find(base_textura);
+        const uint64_t propia_en = propia == resueltas_.end() ? 0 : propia->second.ultima_resolucion;
+        const bool sigue = propia != resueltas_.end() && propia->second.imagen.ancho == ancho_textura &&
+                           propia->second.imagen.alto == alto_destino && propia_en + 1 >= fotograma_;
+        const Resuelta* entera = nullptr;
+        uint32_t direccion_entera = 0, pieza_x = 0, pieza_y = 0;
+        for (auto it = resueltas_.begin(); !sigue && it != resueltas_.end(); ++it) {
+          const Resuelta& r = it->second;
+          uint32_t x, y;
+          if (it->first >= destino || r.imagen.EsZ() || r.pisada || r.formato_guest != formato_destino ||
+              r.imagen.ancho != ancho_textura || r.imagen.alto < alto_destino || r.ultima_resolucion < propia_en ||
+              (r.imagen.alto == alto_destino && r.ultima_resolucion + 2 < fotograma_) ||
+              (entera && (r.ultima_resolucion < entera->ultima_resolucion ||
+                          (r.ultima_resolucion == entera->ultima_resolucion && r.imagen.alto <= entera->imagen.alto))) ||
+              !PiezaDeTextura(destino - it->first, pitch_destino, r.imagen.alto, alto_destino, log2_texel, x, y)) {
+            continue;
+          }
+          entera = &r;
+          direccion_entera = it->first;
+          pieza_x = x;
+          pieza_y = y;
+        }
+        if (entera) {
+          base_textura = base_resuelta = direccion_entera;
+          alto_destino = entera->imagen.alto;
+          escala_entera = entera->imagen.escala;
+          dx = pieza_x + uint32_t(x0);
+          dy = pieza_y + uint32_t(y0);
+          ++piezas_resueltas_;
+        }
+      }
       // FH1-nx: a piece of a texture already resolved whole. FH1 resolves its scene in three 256-row tiles into one
       // texture (1C4E1000, 1280x720): each later tile's RB_COPY_DEST_BASE is the texture's base plus the tiled offset
       // of its first row (1C621000 = + row 256, 1C761000 = + row 512), so each became a texture of its own and the
@@ -3666,6 +3800,13 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         espera_lectura = forza::readback_wait::MatchesColor(base_resuelta, bytes_resuelta) ||
                          (base_resuelta != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
                           forza::readback_wait::MatchesColor(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_resuelta));
+        // Whatever the timed window of live/photo_hooks.cpp says: it opens only for a driving car's final textures.
+        if (fmt_destino == DkImageFormat_RGBA8_Unorm &&
+            fh1::nativo::EsFormaDePintura(pitch_destino, alto_destino, fotograma_ < pintura_hasta_) &&
+            pinturas_[base_resuelta].SeLee(fotograma_)) {
+          espera_lectura = true;
+          pintura_hasta_ = fotograma_ + 2;
+        }
       } else if (fmt_destino == DkImageFormat_RGBA16_Float && pitch_destino == 256 && alto_destino == 128) {
         // The spherical map of a car's surroundings (sub_82DC8970): the game's CPU locks it, projects it to the car's
         // ambient light (sub_82DC8B30, VS c37-c39) and keeps the result. Never read back, that light was zero and the
@@ -3681,6 +3822,9 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         escala_destino = 1.0f;
       }
 #endif
+      if (escala_entera != 0.0f) {
+        escala_destino = escala_entera;  // or the whole texture would be made again for a narrow piece
+      }
       resuelta = ObtenerResuelta(base_textura, ancho_textura, alto_destino, formato_destino,
                                  (info_destino >> 24) & 0x1, false, SesgoDeCopia(info_destino), escala_destino);
       if (resuelta) {
@@ -3724,7 +3868,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
                       destino_render->ancho, destino_render->alto, pitch, fy1);
         }
       }
-      const bool encoger = !ms && cabe_ancho && cabe_alto &&
+      const bool encoger = !ms && cabe_ancho && cabe_alto && escala_entera == 0.0f &&
                            (pedido_ancho * 4 >= cabe_ancho * 5 || pedido_alto * 4 >= cabe_alto * 5);
       // fh1_nativo_frontal_perezoso: the whole scene to the front buffer of either of the last two Swaps, not read back.
       const int32_t maximo_lectura = REXCVAR_GET(fh1_nativo_leer_resueltas_texels);
@@ -4297,7 +4441,7 @@ void RenderDk::BorrarProfundidad(const RegistrosCopia& reg, uint32_t pitch) {
 
 bool RenderDk::LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5],
                                    uint32_t mascaras, uint32_t cuenta, const float escala[2],
-                                   const float desplazamiento[2], float pase, BorradoDibujado& b) {
+                                   const float desplazamiento[2], float pase, BorradoDibujado& b, bool z_exacta) {
   static const bool activo = REXCVAR_GET(fh1_dk_borrados_dibujados);
   constexpr uint32_t kPalabrasVertice = 7;
   if (!activo || p.vs->shader->huella != kHuellaVsBorrado || !cuenta || cuenta % 3 || cuenta > b.rects.size() * 3 ||
@@ -4345,7 +4489,7 @@ bool RenderDk::LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, 
       v[k / kPalabrasVertice][k % kPalabrasVertice] =
           Flotante(xenos::GpuSwap(palabra, static_cast<xenos::Endian>(d1 & 0x3)));
     }
-    if (!LeerRectanguloBorrado(v, escala, desplazamiento, pase, b.con_color, b.rects[i])) {
+    if (!LeerRectanguloBorrado(v, escala, desplazamiento, pase, b.con_color, b.rects[i], z_exacta)) {
       return false;
     }
   }
@@ -4372,6 +4516,50 @@ void RenderDk::PreverBorradoEntero(const PeticionDibujo& p, uint64_t huella_ps, 
   borrado_entero_alto_ = uint32_t(std::min(float(b.rects[0].y1), float((br >> 16) & 0x7FFF) * pase));
   borrado_entero_color_ = b.con_color;
   borrado_entero_z_ = b.con_z;
+}
+
+void RenderDk::BorrarColorPorAlias(const PeticionDibujo& p, uint64_t huella_ps, uint32_t cuenta, uint32_t pitch) {
+  const uint32_t* r = p.registros;
+  const float centro = (r[gr::XE_GPU_REG_PA_SU_VTX_CNTL] & 0x1) ? 0.0f : 0.5f;
+  const float uno[2] = {1.0f, 1.0f}, desplazamiento[2] = {centro, centro};
+  const uint64_t claves[5] = {0, 0, 0, 0, 1};  // depth and stencil only
+  BorradoDibujado b;
+  if ((r[gr::XE_GPU_REG_PA_CL_VTE_CNTL] & 0x3F) || (r[gr::XE_GPU_REG_PA_SC_WINDOW_OFFSET] & 0x7FFF7FFF) ||
+      !LeerBorradoDibujado(p, huella_ps, claves, 0, cuenta, uno, desplazamiento, 1.0f, b, false) || b.n != 1 ||
+      !b.con_z || !b.con_estencil) {
+    static bool avisado = false;
+    if (!avisado) {
+      avisado = true;
+      REXLOG_WARN("[deko3d] depth rectangle at colour base 000, pitch {}, not read as a colour clear", pitch);
+    }
+    return;
+  }
+  const uint32_t tl = r[gr::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL], br = r[gr::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
+  const RectanguloBorrado& q = b.rects[0];
+  const int32_t x0 = std::max(q.x0, int32_t(tl & 0x7FFF)), y0 = std::max(q.y0, int32_t((tl >> 16) & 0x7FFF));
+  const int32_t x1 = std::min(q.x1, int32_t(br & 0x7FFF)), y1 = std::min(q.y1, int32_t((br >> 16) & 0x7FFF));
+  if (x1 <= x0 || y1 <= y0) {
+    return;
+  }
+  const uint32_t formato = (r[gr::XE_GPU_REG_RB_COLOR_INFO] >> 16) & 0xF;
+  const uint32_t valor = ValorDeAlias(q.z, b.estencil);
+  const uint32_t muestras = MuestrasDeSuperficie(r[gr::XE_GPU_REG_RB_SURFACE_INFO]);
+  // The rectangle is 4x: a 1x target of twice the pitch has its samples as pixels, a 4x one of the same pitch its pixels.
+  const uint32_t pitches[2] = {2 * pitch, pitch | (muestras == 4 ? 0x8000u : muestras == 2 ? 0x4000u : 0u)};
+  for (uint32_t i = 0; i < 2; ++i) {
+    const auto it = destinos_.find((uint64_t(FormatoDestinoColor(formato)) << 16) | pitches[i]);
+    if (it == destinos_.end()) {
+      continue;
+    }
+    ImagenDk& destino = it->second;
+    const int32_t e = i == 0 ? 2 : 1;
+    ColorDeBorrado(formato, valor, destino.borrado_color);
+    ++borrados_;
+    if (!BorradoDeBanda(destino, y0 * e, y1 * e, x0 * e, x1 * e)) {
+      destino.contenido_invalido = false;  // cleared whole when it is next bound or resolved
+      destino.borrado_pendiente = true;
+    }
+  }
 }
 
 bool RenderDk::BorradoPorRectangulos(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5],
@@ -5586,6 +5774,7 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
     fh1::readback::WriteTiledRGBA8ToGuest(cpu, rect.width * 4u, fisica, 0x20000000u, base_resuelta, dx, dy, copy_w,
                                           copy_h, pitch_destino, alto_destino, reg.rb_copy_dest_info, tabla.data());
   }
+  MemoriaEscrita(base_resuelta);
   if (++lecturas_sincronas_ <= 16) {
     REXLOG_INFO("[deko3d] sync color read-back #{}: base {:08X} ({},{}) {}x{} pitch {} fmt {}",
                 lecturas_sincronas_, base_resuelta, dx, dy, copy_w, copy_h, pitch_destino, uint32_t(imagen.formato));
@@ -5625,6 +5814,7 @@ void RenderDk::LeerProfundidadSincrona(const RegistrosCopia& reg, const ImagenDk
   fh1::readback::WriteTiledDepth24S8ToGuest(cpu, rect.width, rect.height, rect.width * 4u, fisica, 0x20000000u,
                                             base_resuelta, dx, dy, ancho, alto, pitch_destino, alto_destino,
                                             reg.rb_copy_dest_info, profundidad_flotante, tabla.data());
+  MemoriaEscrita(base_resuelta);
   if (++lecturas_sincronas_ <= 16) {
     REXLOG_INFO("[deko3d] sync depth read-back #{}: base {:08X} ({},{}) {}x{} (gpu {}x{}) pitch {} float={}",
                 lecturas_sincronas_, base_resuelta, dx, dy, ancho, alto, rect.width, rect.height, pitch_destino,
@@ -5741,6 +5931,7 @@ void RenderDk::EscribirLecturas(uint32_t ranura) {
       });
     }
     ++lecturas_escritas_;
+    MemoriaEscrita(uint32_t(base));
   }
   l.pendientes.clear();
   l.usados = 0;
@@ -5774,8 +5965,8 @@ void RenderDk::RampaGamma(const std::array<std::array<uint16_t, 3>, 256>& rampa)
   RecalcularRampa();
 }
 
-// The output table: the game's ramp followed by the menu's post-processing, exactly as the Vulkan path computes it
-// (fh1_nativo_destinos.cpp, RecalcularRampa, where the order is explained).
+// The output table: the game's ramp followed by the menu's post-processing, all of it but what mixes channels
+// (Posproceso::Canal): the shaders do saturation and the extras after it.
 void RenderDk::RecalcularRampa() {
   // Byte-exact for 8-bit RGBA8_Unorm swapchain output: round(x * 255) stored as UNORM8 fetches back as k / 255.0f,
   // which hardware re-quantizes to the exact same byte k (round((k / 255.0f) * 255.0f) == k for all k in 0..255).
@@ -5784,23 +5975,12 @@ void RenderDk::RecalcularRampa() {
   };
   const fh1::ajustes::Posproceso p =
       version_posproceso_ == UINT64_MAX ? fh1::ajustes::Posproceso{} : fh1::ajustes::LeerPosproceso();
-  graduacion_ = p.activo && (p.saturacion != 1.0f || p.vibracion != 0.0f || p.vineta > 0.0f || p.lineas > 0.0f);
-  const float tinte[3] = {p.tinte_r, p.tinte_g, p.tinte_b};
-  const float inversa_gamma = p.gamma > 0.0f ? 1.0f / p.gamma : 1.0f;
+  graduacion_ = p.PorPixel();
   bool identidad = true;
   for (uint32_t i = 0; i < 256; ++i) {
     const float lineal = float(i) / 255.0f;
     for (uint32_t c = 0; c < 3; ++c) {
-      float x = float(rampa_juego_[i][c] & 0x3FF) / 1023.0f;
-      if (p.activo) {
-        x += c == 0 ? p.temperatura * 0.10f : c == 2 ? -p.temperatura * 0.10f : 0.0f;
-        x += p.brillo;
-        x = (x - 0.5f) * p.contraste + 0.5f;
-        x = x + (x * tinte[c] - x) * p.tinte;
-        if (!graduacion_) {
-          x = std::clamp(std::pow(std::max(x, 0.0001f), inversa_gamma), 0.0f, 1.0f);
-        }
-      }
+      const float x = p.Canal(int(c), float(rampa_juego_[i][c] & 0x3FF) / 1023.0f);
       if (std::abs(x - lineal) > (0.25f / 255.0f)) {
         identidad = false;
       }
@@ -5814,11 +5994,11 @@ void RenderDk::RecalcularRampa() {
   const size_t extra = 256 * 4;
   rampa_valores_[extra] = p.saturacion;
   rampa_valores_[extra + 1] = p.vibracion;
-  rampa_valores_[extra + 2] = inversa_gamma;
+  rampa_valores_[extra + 2] = 0.0f;
   rampa_valores_[extra + 3] = 0.0f;
   rampa_valores_[extra + 4] = p.vineta;
   rampa_valores_[extra + 5] = p.lineas;
-  rampa_valores_[extra + 6] = 0.0f;
+  rampa_valores_[extra + 6] = p.Extras() ? 1.0f : 0.0f;
   rampa_valores_[extra + 7] = 0.0f;
   rampa_subir_ = true;
 }
@@ -5839,6 +6019,56 @@ bool RenderDk::CompilarCopiasMs() {
                  color_ms.log, z_ms.log);
   }
   return fs_copia_ms_valido_;
+}
+
+// FH1-nx: resolved textures whose memory the game has used for something else since: a newer resolve over it, or bytes of
+// its own (as in ResueltaPisada; a target of the driving frame is left out). They stayed for good, and each visit to the
+// paint shop left its pictures at other addresses.
+void RenderDk::RecortarResueltas() {
+  if (fotograma_ < siguiente_recorte_resueltas_) {
+    return;
+  }
+  siguiente_recorte_resueltas_ = fotograma_ + 60;
+  constexpr uint64_t kFotogramasInactiva = 300;
+  const auto fin = [](uint32_t base, const Resuelta& r) {
+    FormatoDk f;
+    const uint32_t bytes = FormatoDe(r.formato_guest, f) ? f.bytes : 4;
+    return uint64_t(base) + uint64_t((r.imagen.ancho + 31) & ~31u) * ((r.imagen.alto + 31) & ~31u) * bytes;
+  };
+  uint32_t soltadas = 0;
+  uint64_t bytes = 0;
+  for (auto it = resueltas_.begin(); it != resueltas_.end();) {
+    const uint32_t base = it->first;
+    Resuelta& r = it->second;
+    if (r.ultima_resolucion + kFotogramasInactiva >= fotograma_ || r.en_cubo_directo ||
+        (frontal_.pendiente && frontal_.resuelta == &r) || base == ultimos_frontales_[0] || base == ultimos_frontales_[1]) {
+      ++it;
+      continue;
+    }
+    bool muerta = !r.imagen.EsZ() && (r.fotogramas_racha < kFotogramasDestinoPropio || r.imagen.ancho > 1280) &&
+                  MuestraBajoResuelta(base, r) != r.muestra_memoria;
+    for (auto otra = resueltas_.begin(); !muerta && otra != resueltas_.end(); ++otra) {
+      muerta = otra->second.ultima_resolucion > r.ultima_resolucion && otra->first < fin(base, r) &&
+               base < fin(otra->first, otra->second);
+    }
+    if (!muerta) {
+      ++it;
+      continue;
+    }
+    OlvidarBandasDe(&r.imagen);
+    bytes += r.imagen.memoria.bytes;
+    DestruirImagen(r.imagen);
+    it = resueltas_.erase(it);
+    SombraMinimoResueltaEscrita(base);
+    ++soltadas;
+  }
+  if (soltadas) {
+    InvalidarResueltasRapida();
+    ++generacion_resueltas_;
+    ++generacion_texturas_;  // those addresses are sampled from the game's memory again
+    REXLOG_INFO("[deko3d] resolved textures: {} freed whose memory the game has reused ({:.1f} MB)", soltadas,
+                double(bytes) / 1048576.0);
+  }
 }
 
 // At the end of a Swap (nothing bound): the single-sample twins of the multisampled targets are freed. A twin whose
@@ -5882,6 +6112,7 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
   };
   recortar(destinos_);
   recortar(profundidades_);
+  RecortarResueltas();
   if (soltados) {
     siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps, only after a trim that freed something
     std::fill(std::begin(claves_pase_previo_), std::end(claves_pase_previo_), uint64_t{0});
@@ -6745,14 +6976,17 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
                        ? 0.0f
                        : float(std::clamp(REXCVAR_GET(fh1_dk_dr_nitidez), 0.0, 2.0)))
           : 0.0f;
-  // SMAA: without grading/FXAA/FSR, pass 3 writes directly into `salida` with inline gamma ramp.
+  // SMAA: without FXAA/FSR or the grading's extras, pass 3 writes directly into `salida` with inline gamma ramp (and
+  // saturation, in the shaders that have the ramp).
   const ImagenDk* fuente = &origen;
   if (smaa) {
     const uint32_t ancho_in = origen.H(ancho), alto_in = origen.H(alto);
     const bool tamano_exacto_origen = ancho_in == origen.ancho_h && alto_in == origen.alto_h;
-    const bool fusionar = !graduacion_ && !fxaa && !usa_fsr && nitidez >= 0.0f && (exacta || tamano_exacto_origen);
+    const float* const graduacion = rampa_valores_.data() + 256 * 4;  // mezcla, efectos
+    const bool gradua_smaa = !graduacion_ || (usa_rampa && graduacion[6] == 0.0f);
+    const bool fusionar = gradua_smaa && !fxaa && !usa_fsr && nitidez >= 0.0f && (exacta || tamano_exacto_origen);
     AplicarSmaa(origen, ancho_in, alto_in, fuente, fusionar ? &salida : nullptr, ancho_salida, alto_salida, usa_rampa,
-                nitidez > 0.0f ? nitidez : 0.0f);
+                nitidez > 0.0f ? nitidez : 0.0f, graduacion_ ? graduacion[0] : 1.0f);
     if (!fuente) {
       rop_sin_barrera_ = true;
       return true;
@@ -7567,13 +7801,13 @@ void RenderDk::InformePeriodico() {
   if (faros_shader_ || faros_vistos_ || faros_sin_recorte_) {
     FH1_INFORME_ANILLO("[deko3d] headlight pools (fh1_dk_recorte_faros), in total: {} pools, {} cut to their light ({} "
                        "of them off screen, not drawn), {} left full screen; {:.1f} Mpx not drawn ({:.0f} % of the cut "
-                       "passes' pixels); full-screen reasons: {} gate (blend/window/tiled), {} cookie, {} ramp, {} "
+                       "passes' pixels), {} with depth bounds; full-screen reasons: {} gate (blend/window/tiled), {} cookie, {} ramp, {} "
                        "rect constants, {} det, {} VTE, {} behind camera, {} empty rect",
                        faros_shader_, faros_vistos_, faros_fuera_, faros_sin_recorte_,
                        double(faros_pixeles_ahorrados_) / 1e6,
                        faros_vistos_ ? 100.0 * double(faros_pixeles_ahorrados_) / (double(faros_vistos_) * 1280.0 * 720.0)
                                      : 0.0,
-                       faros_gate_, faros_galleta_, faros_rampa_, faros_rect_const_, faros_rect_det_, faros_rect_vte_,
+                       faros_con_z_, faros_gate_, faros_galleta_, faros_rampa_, faros_rect_const_, faros_rect_det_, faros_rect_vte_,
                        faros_rect_camara_, faros_rect_vacia_);
   }
   {

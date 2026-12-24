@@ -24,8 +24,8 @@ pase("smaa_b2", "kSmaaMezclaDr", "RAMPA 1", "NITIDEZ 0")
 a0 = (glsl / "smaa_a0.frag").read_text()
 i, j = a0.index("  ivec3 i = ivec3(clamp(col.rgb"), a0.index("b, 1.0);") + 8
 (glsl / "smaa_r2.frag").write_text(a0[:i].replace("layout(std140", "layout(binding = 4) uniform sampler2D tex4;\nlayout(std140", 1) +
-    "  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);\n  return vec4(texelFetch(tex4, i.rg, 0).rg, texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);" + a0[j:])
-(glsl / "smaa_r0.frag").write_text(a0[:i] + "  return vec4(col.rgb, 1.0);" + a0[j:])
+    "  ivec3 i = ivec3(clamp(col.rgb, 0.0, 1.0) * 255.0 + 0.5);\n  vec4 c = vec4(texelFetch(tex4, i.rg, 0).rg, texelFetch(tex3, ivec2(i.b, 0), 0).b, 1.0);" + a0[j:])
+(glsl / "smaa_r0.frag").write_text(a0[:i] + "  vec4 c = vec4(col.rgb, 1.0);" + a0[j:])
 curve = [round(255 * (i / 255) ** 0.9) for i in range(256)]
 (romfs / "ramp2.rg").write_bytes(bytes(c for g in curve for r in curve for c in (r, g)))
 for h, out in (("AreaTex.h", "area.rg"), ("SearchTex.h", "search.r")):

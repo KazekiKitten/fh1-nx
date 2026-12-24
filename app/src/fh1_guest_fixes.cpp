@@ -16,6 +16,7 @@
 
 #include "fh1_mem_invitado.h"
 #include "fh1_tu4_addresses.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_83133430);
 extern "C" REX_FUNC(__imp__sub_831335F0);
@@ -72,7 +73,6 @@ extern "C" REX_FUNC(sub_831335F0) {
   __imp__sub_831335F0(ctx, base);
 }
 
-#if !FH1_IS_TITLE_UPDATE_V4
 // The opening's drive to the festival without a route (2026-12-23). The cutscene before that drive sets the GPS to the
 // festival's gate and locks it there (sub_828CE228, called only by its script, CSetupDriveToFestivalPlayer). The game
 // never saves in the middle of the drive, but the port does (PinyonShiftPersistPostViperCheckpoint, stage 2), and a
@@ -84,8 +84,8 @@ extern "C" REX_FUNC(__imp__sub_828CE228);
 
 namespace {
 
-constexpr uint32_t kEtapaCarrera = 0x833067E0;  // the opening's stage
-constexpr uint32_t kRanuraGps = 0x832FF054;     // the GPS's slot in the game's component table
+constexpr uint32_t kEtapaCarrera = FH1_ADDR(0x833067E0);  // the opening's stage
+constexpr uint32_t kRanuraGps = FH1_ADDR(0x832FF054);     // the GPS's slot in the game's component table
 constexpr uint32_t kEtapaViajeFestival = 2;
 
 // The destinations the GPS holds (what sub_82999820 looks at), -1 without a GPS.
@@ -108,4 +108,3 @@ extern "C" REX_FUNC(sub_828D8AB0) {
   REXLOG_INFO("FH1-nx: drive to the festival resumed from a save: route to the festival set ({} destination(s))",
               DestinosGps(base, actividad));
 }
-#endif

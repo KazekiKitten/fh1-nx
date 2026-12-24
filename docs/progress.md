@@ -3935,3 +3935,142 @@ changed: their profile is stale until a new capture.
   `codegen_post.sh`'s passes; running them needs a mode without the base game's address lists. Checked on the PC only: host tests,
   all TU4 files and the changed base files with the release flags (TU4's symbols compared too: none missing), the packing with the two existing builds (the unpacked program is
   identical), a small NRO link of the launcher. No NRO of it has been built or run; TU4 has never run on a console.
+- 2026-12-24, **the Autoshow's car pictures showed blurred lights** (user, on the W10 build; three of four cards and the big one). The game's
+  files are whole (`Textures.zip`, `Thumbnails/Thumbnail_<car>.xds`: 768x288, format 6, tiled, no mips; the broken Lancia's and the good
+  Mercedes' have the same header). A tiled uncompressed fetch takes any texture once resolved at its address, however old, so a picture
+  loaded where the game had rendered showed the old render. Now a resolved texture not written for 60 frames gives way when the memory
+  under it changed since (64 words compared) or the fetch is larger than it (`RenderDk::ResueltaPisada`). That session's log
+  (`.local/sessions/2026-12-24-w10-thumbnails`) confirms the cause: `fetch 15B7A000 of 768x288 ... samples a resolved texture of 64x64`
+  for four pictures (64x64 faces of an earlier reflection cube), and once for a 128x32 texture. The fix itself has not run on a console yet.
+- 2026-12-24, **the first console drives of the single NRO** (base, TU4 and Switch Frame Tap; logs in `.local/sessions/2026-12-24-single1-*`).
+  Same clocks (1785 / 614 / 1600), windows of 1,500+ draws: base 29.9 fps, TU4 25.9. The solid black 1000 Club cards were a pack the web
+  installer had cut short (it read 64 entries of a package's file list; fixed there). **TU4 ran without a single thread priority**: the
+  player's `fh1nx.toml` holds the base game's thread addresses.
+- 2026-12-24 15:38, **a suspected regression of the base game that the log does not show** (`2026-12-24-single1-base-regression`): the
+  console went from overclocked to stock clocks 1:50 into the drive, and the route drew 2,900 scene and 18 reflection draws a frame
+  where the W10 races drew 2,050 and 732. With that mix W10's cost by kind of draw predicts 15.9 ms of decoder and 22.7 ms of recorder;
+  measured 16.6 and 22.2. **Compare builds by the draws' mix, not by their number.**
+- 2026-12-24, **TU4 gets the base game's whole speed chain** ([single-nro-tu4.md](single-nro-tu4.md), "TU4's generated code"): the
+  generator's options, every post-codegen pass, the base's lists, profile, hot order and natives at TU4's addresses, LTO, and its
+  thread settings. The address map and the natives' table were checked against both images; an independent review found one wrong
+  pass result before any build: hooks that take the whole context were not seen as hooks, so finishing a 1000 Club challenge would
+  have called `SubmitCarChallenge` with leftover registers (`tools/leaf_dead_stores.py`, `tools/tests/leaf_hooks_test.py`; the base's
+  output does not change). Checked on the PC only; no NRO of it has been built or run. TU4 now mixes at 32 kHz like the base.
+- 2026-12-24, **Horizon Rally crashes TU4 on loading: the Rally pack is cut short too** (`2026-12-24-single1-rally-crash`, logs 046 and
+  047, both `indirect.unregistered target=0 lr=82990BA4`). sub_82990B20 reads the map's cutscene list
+  (`Media\GameModes\%s\Cutscenes\...`) from a null XML reader. The pack on the card has 55 entries, and its loose files stop inside
+  `AnimatedObjects`; the start gantry TU4 names (`ANIM_RALLY_Start_Gantry.pgeo`) and any `GameModes\ColoradoDirt` are missing, and
+  are in no zip of the pack, the game or TU4. The old installer read 64 entries of the list and dropped folders it had no file for.
+  The installer's catalog settles it: the pack has 452 files, the card 47.
+  Remedy: import the original package again with the fixed installer. Not yet confirmed by a run with a complete pack.
+- 2026-12-24 18:24, **NRO "single2"** (sha256 18d767ac..., 128,148,885 bytes, 38 min): the base game with the thread address
+  translation, TU4 with the whole speed chain, LTO and profile for the first time. TU4's 20 self-branches are the base game's; all 138
+  replaced functions are in the program. ELFs `.local/elf/fh1nx-single2{,-tu4}.elf.zst`. Not run yet.
+  All 21 DLC packs on the card were compared with the installer's catalog: 19 complete, Rally 47 of 452 files, 1000 Club 58 of 501.
+  18:35: the NRO and the 848 missing files of both packs are on the card (hashes checked); Rally and 1000 Club are complete now.
+- 2026-12-24 18:53-19:13, **NRO "single2" driven on the console over the network, TU4, stock clocks** (`.local/sessions/2026-12-24-single2-tu4-drive`,
+  logs 048 and 049; 049 with stack samples in `grid-profile/`). No crash in 20 minutes (free roam at the festival, the race "Brembo Midnight
+  Blast" three times). **Repeatable heavy spot: that race's start grid, car standing:** 4,260 draws, 24.5 fps (frame 40.9 ms, p99 58.8), GPU busy
+  36.2 ms, recorder 28.5, decoder 20.1 + 17.1 waiting for the game. About 20 s later the opponents are gone from the draw list: 3,180 draws,
+  30.0 fps, p99 33.5.
+  Threads at ~4,150 draws, ms a frame, base W10 (28.4 fps) / TU4 (24.4): recorder 26.2 / 28.4, decoder 18.0 / 20.0, guest render 19.1 / 23.4,
+  guest main 18.5 / 23.0, NativeDecode 2.3 / 7.0, FMOD 6.3 / 7.1, XMA 2.3 / 4.5; different races, so the last three may be other content.
+  The CPU is full in both programs, and on this night grid the GPU is over 33 ms too. Six branches started from this:
+  `opt/tu4guest`, `opt/tu4audio`, `opt/recorder3`, `opt/decoder3`, `opt/gpu3`, `opt/guest3` (brief: `~/Port/wt/reports/BRIEF.md`).
+  Not tested: Horizon Rally and the 1000 Club cards with the complete packs. `swkit close` fails on this console (it presses X before HOME is up):
+  HOME, 4 s, X, look, A.
+- 2026-12-25, correction to the thread table above: it compared different scenes. At an equal draw mix the guest render thread costs the same in
+  both programs, and "NativeDecode 7.0" is the crowd job (82EE37A0, twin of the base's 82E217A0), not the stream decoder. At TU4's mix the
+  base game runs 24-25 fps too: both games have the same limit, not TU4 alone.
+- 2026-12-25, merged into `settings-menu` (nothing of it built or run on the console yet): `opt/gpu3`, `opt/tu4audio`, `opt/guest3`,
+  `opt/decoder3`, PR #16 and two bug fixes. **Issue 18, single frames with no HUD** (`fix/hud-flash`): our #512 wake woke a HUD worker that was
+  only slow, so it took the next step's list with a skipped pass's flag; now only a worker that is done and asleep is woken
+  (`app/src/hud_worker_wake.h`). The step gate's realignment stays on. **Issue 15, frame generation off for good** (`fix/lsfg-recover`):
+  the heap test looked only at the top of the heap, which hardly grows back in a session; it counts freed pieces now and a shortage is
+  tried again by itself (`src/renderer/fh1_dk_lsfg_reintento.h`). Why it drops out while just driving is not known: needs the player's log.
+- 2026-12-25, **paint shop: pink car, garbled designs** (user; before the single3 build). Two faults, found by reading the code, the guest's
+  livery steps (`sub_82C9B500`) and the logs; neither is proven on the console yet.
+  (1) Seen live on single2 in the workshop: tyres, exhaust and trim magenta. `ResueltaPisada` (2026-12-24) also gave up the game's own render
+  targets when the memory under them changed. In every log since, same shape and format means one of ours: the shadow mask `1CE2D000` (2 times;
+  not resolved in the workshop, still sampled) and the shadow map `1D6C5000` (4 times). Real loads differ in format or size. Now depth, and a
+  target resolved 30 frames in a run, keep their resolve (`EsDestinoPropio`). The log of that session (fh1nx_052) has to show the mask's line.
+  (2) Designs: the game's CPU reads its paint pictures (compresses the car's textures, saves the 1024x1024 layout the workshop loads). They were
+  only copied to its memory in a 2 s window that opens for a driving car's final textures (modes 6 and 8). No log so far has a single paint
+  resolve, so this path had never run in front of us. Now square 8888 resolves of 128 and up, their mips and the 256x128 vinyl picture are
+  copied in the first 8 frames of a run (`EsFormaDePintura`, `RachaPintura`), and a missing shader is waited for while such a picture is made.
+  Driving resolves none of those shapes, so no cost there. The user's five pictures are from 2026-12-18, before the texture eviction and
+  `ResueltaPisada` fixes: the lost minimap fits the latter (depth data shown as a picture); the black scene is not explained.
+- 2026-12-25, **paint shop, layer editor: the lower half is black** (cause found later the same day, see below; the fix is in single3). Seen live on single2: rows 360-719
+  over the full width are one flat (5,5,5), the interface is drawn right on top. What was ruled out: a panel of the game's own (scene
+  `506_C_LIV_LAYER_SELECT`: every quad was listed, none is an upright black one of that size) and our tile borders (360 is not a multiple of 16).
+  Whether the console's own picture has it is unknown: no footage found. Suspects, unproven: a partial clear or a resolve of 1280x360 that hits
+  the scene's target (`BorradoDeBanda` had such a bug before). Next: `fh1_capture_every = 900` on that screen; the trace lists every resolve and
+  clear of a frame, and the saved resolved textures show the stage where the half is lost.
+- 2026-12-25, `feature/lighting-tab` merged: LIGHTING page in the settings menu (saturation, contrast, brightness, gamma, temperature). Part of single3.
+- 2026-12-25, **the paint shop's log (fh1nx_052, single2) refutes (1) above and shows three real faults.** The shadow mask was never given up in
+  that session (only `1D728000`, a real load, and the shadow map `1D6C5000`, twice). What the log does show:
+  (a) **Pieces.** FH1 makes a paint job from pieces: each side in bands of 160 rows (4x MSAA, 1632-1824 wide), then every side into the 2048x2048
+  (editor) or 1024x1024 layout. A piece's resolve gives its own address and the rows LEFT below it as the height (2048, 1536, 1024, 512); `Copiar`
+  only took a piece with the texture's full height, so each became a texture of its own and the side or layout kept its first band. Every such
+  resolve of the log fits a parent exactly (`PiezaDeTextura`, addresses in `frescura_test`). Same height at an x offset also exists (`1B7B9000` in
+  `1B7B0000`), but so do two storefront pictures a second apart (`1EF40000` over `1EF2D000`): there the parent must be 2 frames old at most.
+  (b) **The image heap ran out** (736 MB, 01:24:33; causes 8, 10 and 12 then grow in every visit, about 0.3 a frame in the editor): pieces were 285 of
+  the 529 MB of resolved textures made; sides' targets were as high as wide (now 768 rows, `kAltoCostado`); a resolved texture was never freed (now
+  `RecortarResueltas`, only with little room: idle 300 frames and its memory reused). (c) **k_8 resolves** were refused (cause 202): now R8, the red.
+  Also the first tile's scissor stopped at 720 rows, also in the 2048 layout: a target wider than the screen now gets its full height.
+  Not proven on the console: that the pink and the black half come from these. The pink fits (the car is painted from that layout).
+- 2026-12-25, **paint shop, layer editor: the black lower half, cause found in the guest's code** (`fix/editor-black-half`; not run on the console
+  yet). `UI_Livery.xml` is the only render scenario with `UITilingScenario` 0: there the picture itself (tone map, then the interface) is made in
+  three EDRAM tiles of 256 rows, everywhere else in one pass. fh1nx_052 shows it from 01:43: full-frame resolves of the shown picture 1.00 -> 0.00 a
+  frame, band copies merged 4 -> 6. The tone map (`sub_82432628`) is two viewports, rows 0-359 and 360-719. D3D cuts a viewport to each tile and
+  writes the scissor 0,0-0,0 for a tile it misses (`sub_82443A68`); we draw everything in the first tile's pass, so the lower half came with
+  that empty scissor and `CalcularEncuadre` dropped it. Now such a draw takes its viewport's rectangle (`fh1_dk_tijera.h`, `tijera_test`; the log
+  says "cause 69" once). `f7c7703` does not cover this. Known limit: a game scissor rectangle inside a viewport that starts below the first
+  row is not known there, so that draw is cut to the viewport only.
+- 2026-12-25, PRs #16 and #19 (santiagax99) merged into `main`, and `main` into `settings-menu`. #16: our branch had the same line already. #19:
+  deko3d 0.5.0's `CmdBuf::clear` keeps only the newest 1 KB control chunk and forgets the others (confirmed in the disassembly of the installed
+  library; drako3d's splices the whole list). Frame generation's 100 dispatches lost about 22 MB a minute, which fits issue #15's "frame generation
+  goes off by itself". Its list now has its own pool. The renderer's own lists fit in one chunk and lose nothing. Part of single3.
+- 2026-12-25 03:00, **single3 built and uploaded** (user asked): commit 178aa2a, base + TU4, NRO sha256 cfb9a01c..., 130,386,997 bytes, with the shader package of
+  `out/switch/shaders_single3`. Not run yet. To check: car not pink, designs right in the paint shop, storefront and on the track; the layer editor's
+  lower half (log: cause 69 once); "resolved textures: N freed" and nothing missing after it; frame generation on for a long drive (heap level);
+  the LIGHTING page; then the "Brembo Midnight Blast" start grid against single2 (24.5 fps, 40.9 ms, p99 58.8 at 4,260 draws).
+- 2026-12-25 03:09-03:15, **single3 driven over swkit in the paint shop (TU4, fh1nx_053)**. Confirmed fixed on the console: the car is not pink, the layer
+  editor's lower half is no longer black. Still wrong: storefront previews pile up ("stripe", then "OrngSideStripes" with the first one's "83" still
+  there), the "83" shows three times on a clean car, a car with 0 of 1,000 layers keeps its old paint. "Clear Design" does work: the car came back plain.
+  **Cause: the strips were never cleared.** Each strip of a side is Clear (colour 0) -> layers -> Resolve, all at EDRAM base 0. Direct3D
+  (`sub_82437BB8`) clears a colour target that has no depth with it by drawing depth and stencil at the colour's own base, D24S8, 4x at half the
+  pitch: z = (colour >> 8 - 1/16) / (2^24 - 1), stencil = the low byte; edges off the 80x16 grid as plain colour rectangles (`sub_824904E8`). Colour
+  and depth are separate images here, so the clear went to a depth image. It is the light mask's fault again (`fh1_dk_alias_mascara`), whose
+  code left base 0 out on purpose. Now `BorrarColorPorAlias` clears the colour targets at base 0 (twice the pitch, and the same pitch for 4x ones)
+  over the rectangle, with the colour read back (`ValorDeAlias`, all 2^24 depths in `borrado_quad_test`); the scene's 640/1280 pitches stay as
+  they were, so driving is untouched. Compiled, not built or run yet. To check: two previews in a row, one "83", 0 layers = plain car.
+- 2026-12-25 03:47-03:58, **single4 (617b094, NRO sha256 1e6d6443..., 130,390,021 bytes) built, uploaded and driven over swkit (TU4, fh1nx_054): the paint shop
+  works.** Storefront: "stripe" with one "83", then "OrngSideStripes" with nothing left of it; the car is plain again after each preview. Layer editor:
+  plain car at 0 layers; a test vinyl changed colour and moved without a trail (the selected layer blinks in another colour, that is the game's),
+  discarded cleanly. "GRID 2 HERO" loaded, cleared ("Clear Design": plain car), loaded again. Two trips back to the festival (plain and painted):
+  minimap, HUD and world fine, 30 fps at about 2,380 draws. No "not read as a colour clear"; causes 8 and 12 did not appear at all this time (42 and
+  28 in fh1nx_053; not explained). The user's lost minimap and black scene did not come back in those two trips; their cause was never found.
+  Not run: a race or a long drive on this build, frame generation, the LIGHTING page, the benchmark grid.
+
+## 2026-12-25: v1.0.0 (single4, console tests, release files)
+
+The same build as `single4`, not rebuilt: only the version text in the NRO's header went from 0.2.0 to 1.0.0 (2 bytes).
+
+Console tests, stock clocks, handheld:
+
+- **Title Update 4, race and free roam** (log 055, `.local/sessions/2026-12-25-single4-races`): no crash. 30.0 FPS median up to
+  2,499 draws a frame, 29.9 at 2,500-3,499, 28.2 above that.
+- **Base game, 14 minutes** (log 057, `.local/sessions/2026-12-25-single4-base`): no crash, the picture is right. 30.0, 30.0, 30.0,
+  29.7, 28.0. The start grid of Brembo Midnight Blast: 27.7-28.4 FPS at 4,310-4,340 draws (`single2`: 24.5 at 4,260).
+- **Horizon Rally on Title Update 4** (log 058): opens, and Beaumont's stage 1 runs at 30 FPS. It crashed before because the
+  installer had cut the pack short. One thing is wrong: the Lancer Evo's picture in the rally's CAR SELECT is empty.
+
+The release's `fh1nx.toml` has the tested settings, `log_level = "warn"` and the measuring tools off. That exact file has not
+run on the console; it differs from the tested one in the log level, the FPS overlay and personal settings.
+
+Not tested: frame generation for 30 minutes or more, external controllers, docked, a race of 10 minutes, and the Switch 2 build
+of this source. The lost minimap after the paint shop did not come back; its cause is not known.
+
+For the next build: make `switch_profile_stacks` false in the source (only the release's settings turn it off now), and a
+setting for the 10-second profile report.

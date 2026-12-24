@@ -53,7 +53,8 @@ FUNC = re.compile(r'^DEFINE_REX_FUNC\((\w+)\) \{$')
 # banjo-nx (2026-10-16, marathon-nx proposal 3): functions whose A57 code is cheaper without these locals, measured on the
 # compiled code by tools/locals_choice.py (app/config/locals_optout.txt, "<loop|leaf> <name>" per line). They keep their
 # ctx registers; a change of the list needs a fresh codegen (the tools never undo a function they already converted).
-OPTOUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'rexglue', 'locals_optout.txt')  # FH1-nx
+OPTOUT = os.environ.get('FH1_LOCALS_OPTOUT') or os.path.join(  # FH1-nx: tools/codegen_post.sh names TU4's list
+    os.path.dirname(os.path.abspath(__file__)), '..', 'config', 'rexglue', 'locals_optout.txt')
 
 
 def read_optout(kind, path=OPTOUT):

@@ -50,6 +50,19 @@ int main() {
   b.serie = 9;                   // the images were swapped: the record belongs to the old one
   COMPROBAR(Copiar(c, b, n));
   COMPROBAR(!Copiar(c, b, n));
+  // SigueComo: the copy still equals its depth source while only stencil is written there (escritura moves, escritura_z not).
+  uint64_t escritura_z = c.escritura;
+  c.escritura = ++n;
+  const auto sigue = [&] { return b.ultima.SigueComo(b.serie, b.escritura, c.serie, escritura_z, 64, 64); };
+  COMPROBAR(sigue());
+  COMPROBAR(!b.ultima.SigueComo(b.serie, b.escritura, c.serie, escritura_z, 64, 65));  // not all of it was copied
+  COMPROBAR(!b.ultima.SigueComo(b.serie, b.escritura, a.serie, escritura_z, 64, 64));  // another depth target
+  escritura_z = c.escritura;  // depth written after the copy
+  COMPROBAR(!sigue());
+  COMPROBAR(Copiar(c, b, n));
+  COMPROBAR(sigue());
+  b.escritura = ++n;  // the copy itself written
+  COMPROBAR(!sigue());
   std::printf(fallos ? "copia_test: %d failed\n" : "copia_test: all passed\n", fallos);
   return fallos ? 1 : 0;
 }

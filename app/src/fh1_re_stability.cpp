@@ -3,6 +3,7 @@
 // (FH1_IS_TITLE_UPDATE_V4 == 0) and Title Update 4 (FH1_IS_TITLE_UPDATE_V4 == 1).
 
 #include "fh1_tu4_addresses.h"
+#include "hud_worker_wake.h"
 #include "live/guest_memory_nx.h"
 #include "pinyon_shift_runtime_hooks.h"
 
@@ -197,6 +198,7 @@ extern "C" REX_FUNC(FH1_STREAM_DECODE) {
 #define FH1_RAW_WAIT sub_824957B0
 #define FH1_SET_EVENT_HANDLE sub_824AA568
 constexpr uint32_t kFfcbSlotWaitReturn = 0x8249E108u;
+constexpr uint32_t kHudWorkerWaitReturns[] = {0x824A20C4u, 0x824A2124u};  // sub_824A2080
 
 #define FH1_RENDER_PASS sub_826164D0
 #define FH1_IMP_RENDER_PASS __imp__sub_826164D0
@@ -211,6 +213,7 @@ constexpr uint32_t kFrameTimeCallReturn = 0x8241DBC8u;
 #define FH1_RAW_WAIT sub_82465EB8
 #define FH1_SET_EVENT_HANDLE sub_8247AF78
 constexpr uint32_t kFfcbSlotWaitReturn = 0x8246E920u;
+constexpr uint32_t kHudWorkerWaitReturns[] = {0x8247294Cu, 0x824729ACu};  // sub_82472908
 
 #define FH1_RENDER_PASS sub_8259F3E8
 #define FH1_IMP_RENDER_PASS __imp__sub_8259F3E8
@@ -274,6 +277,8 @@ void WaitForHeldPass() {
 
 struct FfcbConsumeScope;
 thread_local const FfcbConsumeScope* t_ffcb_consuming = nullptr;
+fh1::HudWorkerLoops g_hud_worker_loops;
+thread_local fh1::HudWakeGate t_hud_wake_gate;
 
 struct FfcbConsumeScope {
   uint32_t object;
@@ -355,6 +360,14 @@ void FfcbSlotWaitBody(PPCContext& ctx, uint8_t* base) {
       }
       return;
     }
+    // Never wake a worker that is only slow: it would take the next step's list too, and that frame loses its HUD
+    // (hud_worker_wake.h). After 250 ms wake it whatever the counters say, as before.
+    const uint32_t kick = LoadBe32(base, t_ffcb_consuming->object + 0x768u);
+    const bool kicked = kick && *forza::GuestPtr(base, kick) != 0;
+    if (!t_hud_wake_gate.MayWake(g_hud_worker_loops, kicked) &&
+        Clock::now() - start < std::chrono::milliseconds(250)) {
+      continue;
+    }
     call = ctx;
     call.r1.u64 = ctx.r1.u32 - 0x400u;
     call.r3.u64 = LoadBe32(base, wake);
@@ -372,6 +385,12 @@ void FfcbSlotWaitBody(PPCContext& ctx, uint8_t* base) {
 
 extern "C" REX_FUNC(FH1_SLOT_WAIT) {
   const uint32_t lr = uint32_t(ctx.lr);
+  if (lr == kHudWorkerWaitReturns[0] || lr == kHudWorkerWaitReturns[1]) {
+    g_hud_worker_loops.waits.fetch_add(1, std::memory_order_release);
+    FH1_IMP_SLOT_WAIT(ctx, base);
+    g_hud_worker_loops.starts.fetch_add(1, std::memory_order_release);
+    return;
+  }
 #if FH1_IS_TITLE_UPDATE_V4
   const bool worker = (lr == kFfcbSlotWaitReturn || lr == 0x82616B9Cu || lr == 0x82616C28u);
 #else
@@ -386,6 +405,7 @@ extern "C" REX_FUNC(FH1_IMP_RENDER_PASS);
 extern "C" REX_FUNC(FH1_RENDER_PASS) {
   g_held_pass.since_ns.store(NowNs(), std::memory_order_release);
   t_in_render_pass = true;
+  t_hud_wake_gate.BeginPass(g_hud_worker_loops);
   FH1_IMP_RENDER_PASS(ctx, base);
   t_in_render_pass = false;
   EndHeldPass();

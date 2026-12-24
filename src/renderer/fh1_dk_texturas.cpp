@@ -726,7 +726,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
     if (!caras_cubo_directo_.empty()) {
       if (const auto it_cubo = caras_cubo_directo_.find(base_phys); it_cubo != caras_cubo_directo_.end()) [[unlikely]] {
         const auto it_res = resueltas_.find(base_phys);
-        if (it_res != resueltas_.end() && it_res->second.en_cubo_directo) {
+        if (it_res != resueltas_.end() && it_res->second.en_cubo_directo && !ResueltaPisada(base_phys, f)) {
           const DestinoCaraCubo dc = it_cubo->second;
           const uint32_t ancho_fetch = unidimensional ? dc.ancho : (f[2] & 0x1FFF) + 1;
           const uint32_t alto_fetch = unidimensional ? 1 : ((f[2] >> 13) & 0x1FFF) + 1;
@@ -752,7 +752,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
         }
       }
     }
-    if (const ImagenDk* resuelta = TexturaResuelta(base_phys)) {
+    if (const ImagenDk* resuelta = TexturaResuelta(base_phys); resuelta && !ResueltaPisada(base_phys, f)) {
       es_resuelta_out = true;
 #ifndef FH1_REPLAY
       // FH1-nx: shadows off (pinyon_shift_fh1_shadows): the game stopped resolving its mask, whose last contents would
@@ -830,7 +830,9 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       // The emulation's copy swaps channels in memory (copy_dest_swap) and the fetch swizzle undoes it; here the copy
       // is image to image, so the swap goes into the host channels.
       prueba(true);
-      return VistaDe(*resuelta, swizzle, resuelta->intercambio_rb ? kSwizzleBGRA : kSwizzleRGBA);
+      return VistaDe(*resuelta, swizzle, resuelta->formato == DkImageFormat_R8_Unorm ? kSwizzleRRRR
+                                         : resuelta->intercambio_rb                  ? kSwizzleBGRA
+                                                                                     : kSwizzleRGBA);
     }
   }
   // Early fast-hit path for already-created, unchanged memory textures: avoids FormatoDe, 16-level mip layout
@@ -1006,6 +1008,11 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
                     cara ? fmt::format("resolved {}x{} dk format {}{}", cara->ancho, cara->alto, int(cara->formato),
                                        cara->profundidad ? " depth" : "")
                          : std::string("not resolved"));
+      }
+    }
+    if (!resueltas) {
+      for (uint32_t c = 0; c < 6; ++c) {
+        caras_cubo_memoria_.insert(uint32_t((dir_base + c * zancada_cara) & 0x1FFFFFFF));
       }
     }
     if (resueltas) {

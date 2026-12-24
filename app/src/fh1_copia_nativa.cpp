@@ -23,6 +23,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_tu4_natives.h"
+
 REXCVAR_DEFINE_INT32(fh1_nativo_copia, 1, "FH1",
                      "The game's bulk copy from an unaligned source (sub_82A7B3C4): 0 the recompiled copy, 1 a native "
                      "byte copy (the same bytes)")

@@ -54,6 +54,7 @@
 #include <rex/system/xmemory.h>
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_8300C100);
 
@@ -259,9 +260,9 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
     const uint32_t grupos = marcos >> 2;
 #if defined(__aarch64__) || defined(_M_ARM64)
     if (canales == 6) {
-      const float32x4_t k0 = LoadF32x4Be(Hp(base, 0x8227EBC0u));
-      const float32x4_t k1 = LoadF32x4Be(Hp(base, 0x8227EBD0u));
-      const float32x4_t k2 = LoadF32x4Be(Hp(base, 0x8227EBB0u));
+      const float32x4_t k0 = LoadF32x4Be(Hp(base, FH1_ADDR(0x8227EBC0u)));
+      const float32x4_t k1 = LoadF32x4Be(Hp(base, FH1_ADDR(0x8227EBD0u)));
+      const float32x4_t k2 = LoadF32x4Be(Hp(base, FH1_ADDR(0x8227EBB0u)));
       for (uint32_t g = 0; g < grupos; ++g) {
         uint8_t* const gp = in_p + size_t(g) * 96u;
         StoreF32x4Be(gp + 0u, vaddq_f32(LoadF32x4Be(gp + 0u), k0));
@@ -272,8 +273,8 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
         StoreF32x4Be(gp + 80u, vaddq_f32(LoadF32x4Be(gp + 80u), k2));
       }
     } else {
-      const float32x4_t k0 = LoadF32x4Be(Hp(base, 0x8227EBC0u));
-      const float32x4_t k1 = LoadF32x4Be(Hp(base, 0x8227EBB0u));
+      const float32x4_t k0 = LoadF32x4Be(Hp(base, FH1_ADDR(0x8227EBC0u)));
+      const float32x4_t k1 = LoadF32x4Be(Hp(base, FH1_ADDR(0x8227EBB0u)));
       for (uint32_t g = 0; g < grupos; ++g) {
         uint8_t* const gp = in_p + size_t(g) * 128u;
         StoreF32x4Be(gp + 0u, vaddq_f32(LoadF32x4Be(gp + 0u), k0));
@@ -288,8 +289,8 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
     }
 #else
     float k[12];
-    const uint32_t orden6[3] = {0x8227EBC0, 0x8227EBD0, 0x8227EBB0};
-    const uint32_t orden8[2] = {0x8227EBC0, 0x8227EBB0};
+    const uint32_t orden6[3] = {FH1_ADDR(0x8227EBC0), FH1_ADDR(0x8227EBD0), FH1_ADDR(0x8227EBB0)};
+    const uint32_t orden8[2] = {FH1_ADDR(0x8227EBC0), FH1_ADDR(0x8227EBB0)};
     const uint32_t palabras = canales == 6 ? 24 : 32;
     if (canales == 6) {
       for (int v = 0; v < 3; ++v)
@@ -341,7 +342,7 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
       ctx.r4 = r7;
       ctx.r5 = r6;
       ctx.r6 = r4;
-      ctx.lr = 0x8300D7F0;
+      ctx.lr = FH1_ADDR(0x8300D7F0);
       __imp__sub_8300C100(ctx, base);
       ctx.r1 = r1;
       ctx.lr = lr;
