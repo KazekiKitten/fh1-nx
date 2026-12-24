@@ -3875,3 +3875,10 @@ changed: their profile is stale until a new capture.
   dksh_w10; toml = W8's with the two changes above and, for this drive, `switch_profile_stacks`, `switch_log_waits`,
   `fh1_dk_perfil_gpu_s = 20` (the play build uses `out/tmp/fh1nx-w10.toml`, those three off). ELF `.local/elf/fh1nx-w10-pgogen.elf.zst`.
   W8 (NRO, toml, shaders) is kept in `.local/old-builds/w8`. Not on the console yet: it was offline.
+- 2026-12-24 10:40, **the capture drive and its broken picture.** The drive (9 min, no crash, `.local/sessions/2026-12-24-w10-capture`) gave
+  the profile: `fh1_pgo_2.stream` only (stream 1 on the console is W7b's), merged into `pgo/` (625 files; the old profile is
+  `.local/pgo-old-2026-12-24`). The picture was broken: a black world with the W10 shader files, coloured shapes at the festival with
+  W8's files and shaders compiled on the console. Tested on the console one uam patch at a time (sets of the 79 shaders made there,
+  put into `cache/fh1_dksh.bin`): off, 20, 22 and 23 draw correctly, 24 does not; of 24, the round trip does, the level from RZ
+  does not. **A TXQ must not read its level from RZ** (21bda2e). None of the PC checks could see it (IR equivalence, hazards):
+  a new instruction form needs the console. Next: `out/switch/shaders_w10b` (W10 GLSL + the fixed uam), then the final build.
