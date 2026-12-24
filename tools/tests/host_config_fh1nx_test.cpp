@@ -172,6 +172,8 @@ int main(int argc, char** argv) {
   filas(fh1nx::menu::kRendimiento, rendimiento, nullptr);
   std::set<std::string> controles;
   filas(fh1nx::menu::kControles, controles, &rendimiento);
+  std::set<std::string> iluminacion;
+  filas(fh1nx::menu::kIluminacion, iluminacion, &rendimiento);
   rendimiento.insert(fh1nx::menu::kSombrasArboles.cvar);
   claves.push_back(fh1nx::menu::kSombrasArboles.cvar);
   rendimiento.insert(fh1nx::menu::kMotionBlur.cvar);

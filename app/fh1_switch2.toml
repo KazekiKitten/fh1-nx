@@ -94,17 +94,18 @@
 # ---- Colour ------------------------------------------------------------------------------------------------------
 
 # A colour filter over the finished image.
-#   "apagado" (off, default), "cine" (film), "sepia", "noir" (black and white), "frio" (cold), "calido" (warm),
-#   "vivo" (vivid), "matrix", "crt" (scanlines), "personalizado" (custom: the values below)
-#fh1_posproceso = "apagado"
+#   "personalizado" (custom, default: the values below, which change nothing until they are set), "apagado" (off),
+#   "cine" (film), "sepia", "noir" (black and white), "frio" (cold), "calido" (warm), "vivo" (vivid), "matrix",
+#   "crt" (scanlines)
+#fh1_posproceso = "personalizado"
 
-# With fh1_posproceso = "personalizado":
+# With fh1_posproceso = "personalizado" (the settings menu's LIGHTING page changes the first five while you play):
 #fh1_posproceso_brillo = "0.00"       # brightness, -1 to 1
 #fh1_posproceso_contraste = "1.00"    # contrast, 1 = unchanged
 #fh1_posproceso_saturacion = "1.00"   # saturation, 0 = black and white, 1 = unchanged
-#fh1_posproceso_vibracion = "0.00"    # vibrance: more colour in dull colours only
 #fh1_posproceso_temperatura = "0.00"  # colour temperature, -1 (blue) to 1 (orange)
 #fh1_posproceso_gamma = "1.00"        # gamma, 1 = unchanged
+#fh1_posproceso_vibracion = "0.00"    # vibrance: more colour in dull colours only
 #fh1_posproceso_vineta = "0.00"       # vignette (darker corners), 0 to 1
 #fh1_posproceso_lineas = "0.00"       # scanlines, 0 to 1
 

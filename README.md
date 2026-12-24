@@ -103,14 +103,14 @@ ones you're most likely to want:
 | `fh1_limite_fps` | the FPS cap: `"30"` (default), `"60"` or `"unlimited"`; on the Switch 2 `"60"` is the default and there is a `"120"` too |
 | `fh1_switch_gpu_mhz` | (Switch 1) the GPU in handheld mode: 460 (default, the console's official profile, not an overclock) or 0 for 307 MHz |
 | `fh1_antialiasing` | `"fxaa"` smooths jagged edges for a little GPU time |
-| `fh1_posproceso` | colour filters (film, sepia, noir, warm, cold, vivid, CRT, custom) |
+| `fh1_posproceso` | colour filters (film, sepia, noir, warm, cold, vivid, CRT, or custom: the values the menu's LIGHTING page sets) |
 | `fh1_vsync` | (Switch 1) `true` keeps every image on the screen for at least one refresh (60 FPS at most); `false` (default) always shows the newest one |
 | `input_xbox_layout` | `true` maps the buttons by position like an Xbox pad instead of by letter |
 | `input_right_stick_triggers` | `true` makes the right stick analog triggers: up is the throttle, down the brake |
 
 The settings menu (**L + R + Minus**, or SETTINGS in the pause menu) changes these while you play: VSYNC is on its
-PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS. **L + R + right stick click** also turns the right
-stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
+PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS, and LIGHTING has saturation, contrast, brightness,
+gamma and colour temperature. **L + R + right stick click** also turns the right stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
 
 ## Reporting a problem
 

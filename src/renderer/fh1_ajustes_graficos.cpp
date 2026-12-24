@@ -234,9 +234,10 @@ REXCVAR_DEFINE_STRING(fh1_tratamiento_visual, "original", "Graficos",
 
 // Optional post-processing, applied live (visible when changed with the menu open). Option lists for the
 // gamepad. The presets use the values from GoldenEye-Recomp (ge_postfx.cpp, public domain).
-REXCVAR_DEFINE_STRING(fh1_posproceso, "apagado", "Graficos/Posproceso",
-                      "Posproceso de la imagen. apagado: como la Xbox 360. Preajustes: cine, sepia, noir, frio, calido, "
-                      "vivo, matrix y crt. personalizado: los valores de abajo. La gradacion de un solo canal no cuesta "
+REXCVAR_DEFINE_STRING(fh1_posproceso, "personalizado", "Graficos/Posproceso",
+                      "Posproceso de la imagen. personalizado (por defecto): los valores de abajo, neutros mientras no se "
+                      "cambien (pagina LIGHTING del menu). apagado: como la Xbox 360. Preajustes: cine, sepia, noir, frio, "
+                      "calido, vivo, matrix y crt. La gradacion de un solo canal no cuesta "
                       "nada; saturacion, vibracion, vineta y lineas hacen algo de trabajo por pixel")
     .allowed({"apagado", "cine", "sepia", "noir", "frio", "calido", "vivo", "matrix", "crt", "personalizado"});
 REXCVAR_DEFINE_STRING(fh1_posproceso_brillo, "0.00", "Graficos/Posproceso",
@@ -482,7 +483,6 @@ Posproceso LeerPosproceso() {
   if (modo != "personalizado") {
     return resultado;  // apagado
   }
-  resultado.activo = true;
   resultado.brillo = Numero("fh1_posproceso_brillo", 0.0f);
   resultado.contraste = Numero("fh1_posproceso_contraste", 1.0f);
   resultado.saturacion = Numero("fh1_posproceso_saturacion", 1.0f);
@@ -491,6 +491,7 @@ Posproceso LeerPosproceso() {
   resultado.gamma = Numero("fh1_posproceso_gamma", 1.0f);
   resultado.vineta = Numero("fh1_posproceso_vineta", 0.0f);
   resultado.lineas = Numero("fh1_posproceso_lineas", 0.0f);
+  resultado.activo = resultado != Posproceso{};  // all neutral: exactly as if it were off
   return resultado;
 }
 
