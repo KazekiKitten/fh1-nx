@@ -1,41 +1,30 @@
-# FH1-nx memory predictor rules (renut-ultimate Port 756, tools/prefetch_ahead.py).
-# Derived from Switch hardware profile (logs/logs/rex/rex_profile.log via tools/console_waits.py) on Render
-# (Guest 825A6320), Main (Guest 8255AE10), and background sim (Guest 82E217A0). Each rule prefetches 1-2 lines
-# (staying strictly within Cortex-A57's 6 L1 fill buffers; tail lines routed to L2 via `f`).
+# FH1-nx memory predictor rules (tools/prefetch_ahead.py, one per guest load address), found by tools/prefetch_tune.py on
+# recordings of the PC build on the opening road (2026-12-24). The search left out functions that natives replace.
+# PC model, three recordings the search did not learn from: about 4.3 % of all cycles gone (main -11.8 %, render -4.7 %), 4 % more
+# lines from memory; the 17 rules by hand that were here before: 0.02 %. The model is not the console: measure there.
+# Behind each rule: the load that waited, and what the rule is worth on its own.
 
-# sub_823FE980 (Render 825A6320): linked list at loc_823FEB74 (link +0, body reads +8..+44)
-823FEB64 list 0 0
-823FEBF0 list 0 0
-
-# sub_82D18480 (Main 8255AE10): two 24-byte-stride object-pointer array loops (reads obj +0/+4/+8)
-82D184B4 array 24 0
-82D18518 array 24 0
-
-# sub_828AF388 (Main 8255AE10): 4-byte-stride object-pointer array loop (reads obj +16/+32)
-828AF3A4 array 8 0
-
-# sub_82C0B530 + sub_82C0A648 (Main 8255AE10, 1.04%): linked list (link +20) calling virtual on *(node+8)
-82C0B568 list 20 0
-82C0A680 lines 0
-
-# sub_82F2DDC8 (Main 8255AE10, 0.52%): 8-byte-stride linear search loop at loc_82F2DE00
-82F2DE00 ahead 128 256f
-
-# sub_824AFB20 (Main + Render, 1.11% combined): refcount retain virtual call (obj -> vtable -> +8)
-824AFB40 lines 0
-824AFB4C lines 0
-
-# sub_826E1B10 (Render, 0.42%): refcount assign virtual calls (new + old obj -> vtable)
-826E1B24 lines 0
-826E1B48 lines 0
-
-# sub_823E6E70 (Render): object -> vtable +240 dispatch (hides miss behind 3x ld)
-823E6E80 lines 0
-823E6E90 lines 192
-
-# sub_82E75A48 (Main, 0.43%): double-indirection lookup
-82E75A48 lines 0
-82E75A58 lines 0
-
-# sub_82E1D760 (82E217A0, 1.62%): object pointer -> +68 load
-82E1D80C lines 64
+82E5A3D8 array 16 16 56 112 128f                     # sub_82E5A3B8 lwz r3,0(r30): 0.54 %
+82F22DAC lines 76 116 168                            # sub_82F22D40 lwz r31,216(r31): 0.30 %
+82F32488 lines 64 160f 240f                          # sub_82F32388 lwz r30,20(r31): 0.24 %
+82F22D80 lines 80 140 172                            # sub_82F22D40 lwz r31,220(r31): 0.24 %
+823F9130 array 16 0 152                              # sub_823F8FA8 lwzx r31,r11,r29: 0.22 %
+82CD08F8 ahead 64                                    # sub_82CD08C8 lbz r9,45(r11): 0.19 %
+82416A20 ahead 192                                   # sub_82416A00 lwz r11,0(r4): 0.19 %
+82CD08F8 ahead -64                                   # sub_82CD08C8 lbz r9,45(r11): 0.17 %
+82C0B568 ahead 512f                                  # sub_82C0B530 lwz r11,20(r11): 0.17 %
+8243AB60 path2 20 4 44 40 372 160 252                # sub_82DF03E8 lwz r11,44(r3): 0.17 %
+8244E58C array -240 228f                             # sub_8244E368 lwz r30,0(r30): 0.17 %
+8243AB60 via 20 16 16f 80f 96f 208f                  # sub_82DF03E8 lwz r11,44(r3): 0.14 %
+82F323F0 ahead 512f                                  # sub_82F32388 lhz r11,28(r31): 0.13 %
+82C0A660 lines 196 600                               # sub_82C0A648 lwz r11,8(r11): 0.12 %
+82BC7EE8 array 8 12                                  # sub_82BC6120 lwzx r3,r29,r31: 0.10 %
+82F22328 ahead 512f                                  # sub_82F22300 lfs f0,4(r4): 0.09 %
+82E594F8 ahead 384f                                  # sub_82E59428 lwz r4,0(r30): 0.09 %
+82F228E4 lines 188 112                               # sub_82F228C8 lwz r4,0(r4): 0.07 %
+82410A94 ahead 64                                    # sub_82410A70 lwz r10,24(r5): 0.05 %
+82CE520C array 256 0                                 # sub_82CE51F0 lwz r27,20(r4): 0.05 %
+8300410C lines 16f 48f 112f 144f 192f 352f 432f      # sub_83003850 lwz r11,272(r31): 0.05 %
+824AFB4C ahead 256                                   # sub_824AFB20 lwz r11,0(r31): 0.03 %
+8243AB60 array 60 4                                  # sub_82DF03E8 lwz r11,44(r3): 0.02 %
+8243AB60 via 40 4 44                                 # sub_82DF03E8 lwz r11,44(r3): 0.01 %

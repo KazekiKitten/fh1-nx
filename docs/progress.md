@@ -3860,3 +3860,13 @@ changed: their profile is stale until a new capture.
   out/census/set/t1-t6.bin. The model has the busy threads waiting 29-46 % of their time, the console said about a third.
   `tune.sh OUT` searches (t1-t3 learn, t4 is the test: another run, another place; t5 and t6 for a second judgement).
   prefetch_tune.py `--natives`: no rule in a function our natives replace (natives_all.txt, 1,350).
+- 2026-12-24, the search's result: 24 rules in `app/src/cpu/hot/prefetch_ahead.txt` (instead of the 17 by hand) and in
+  `generated/default`; not built, not on the console. PC model, on t4/t5/t6, which the search did not learn from: 4.30 / 4.37 /
+  4.25 % of all cycles gone; main thread -11.6 / -11.7 / -12.0 %, render thread -4.9 / -4.5 / -4.6 %, FMOD's mixer about 0,
+  4 % more lines from memory. The rules by hand: 0.02 % (t4, t5). A second search (`--earlier 250`) gave 0.2 points more than
+  the first; two of its rules were worth nothing and are left out. The model is not the console (PGR4 +5 %), and the
+  recordings are the opening road, lighter than the heavy route: only the before/after against W8 counts.
+  **Exchanging the rules of a finished tree:** `out/census/apply_rules.sh GEN RULES` (takes the late steps back, sets the rules,
+  does the steps again in codegen_post.sh's order). Only prefetch lines differ in the 24 changed files; they compile with the
+  Switch flags and REX_PLAIN_STACK. **Tool fixed on the way (d8df130):** its address count skipped jump tables and ran on past
+  the end of a function; tools/silent_stores.py counts the same way (not used here).
