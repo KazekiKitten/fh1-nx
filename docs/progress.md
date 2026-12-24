@@ -4035,3 +4035,13 @@ changed: their profile is stale until a new capture.
   `out/switch/shaders_single3`. Not run yet. To check: car not pink, designs right in the paint shop, storefront and on the track; the layer editor's
   lower half (log: cause 69 once); "resolved textures: N freed" and nothing missing after it; frame generation on for a long drive (heap level);
   the LIGHTING page; then the "Brembo Midnight Blast" start grid against single2 (24.5 fps, 40.9 ms, p99 58.8 at 4,260 draws).
+- 2026-12-25 03:09-03:15, **single3 driven over swkit in the paint shop (TU4, fh1nx_053)**. Confirmed fixed on the console: the car is not pink, the layer
+  editor's lower half is no longer black. Still wrong: storefront previews pile up ("stripe", then "OrngSideStripes" with the first one's "83" still
+  there), the "83" shows three times on a clean car, a car with 0 of 1,000 layers keeps its old paint. "Clear Design" does work: the car came back plain.
+  **Cause: the strips were never cleared.** Each strip of a side is Clear (colour 0) -> layers -> Resolve, all at EDRAM base 0. Direct3D
+  (`sub_82437BB8`) clears a colour target that has no depth with it by drawing depth and stencil at the colour's own base, D24S8, 4x at half the
+  pitch: z = (colour >> 8 - 1/16) / (2^24 - 1), stencil = the low byte; edges off the 80x16 grid as plain colour rectangles (`sub_824904E8`). Colour
+  and depth are separate images here, so the clear went to a depth image. It is the light mask's fault again (`fh1_dk_alias_mascara`), whose
+  code left base 0 out on purpose. Now `BorrarColorPorAlias` clears the colour targets at base 0 (twice the pitch, and the same pitch for 4x ones)
+  over the rectangle, with the colour read back (`ValorDeAlias`, all 2^24 depths in `borrado_quad_test`); the scene's 640/1280 pitches stay as
+  they were, so driving is untouched. Compiled, not built or run yet. To check: two previews in a row, one "83", 0 layers = plain car.

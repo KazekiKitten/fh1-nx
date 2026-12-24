@@ -4441,7 +4441,7 @@ void RenderDk::BorrarProfundidad(const RegistrosCopia& reg, uint32_t pitch) {
 
 bool RenderDk::LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5],
                                    uint32_t mascaras, uint32_t cuenta, const float escala[2],
-                                   const float desplazamiento[2], float pase, BorradoDibujado& b) {
+                                   const float desplazamiento[2], float pase, BorradoDibujado& b, bool z_exacta) {
   static const bool activo = REXCVAR_GET(fh1_dk_borrados_dibujados);
   constexpr uint32_t kPalabrasVertice = 7;
   if (!activo || p.vs->shader->huella != kHuellaVsBorrado || !cuenta || cuenta % 3 || cuenta > b.rects.size() * 3 ||
@@ -4489,7 +4489,7 @@ bool RenderDk::LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, 
       v[k / kPalabrasVertice][k % kPalabrasVertice] =
           Flotante(xenos::GpuSwap(palabra, static_cast<xenos::Endian>(d1 & 0x3)));
     }
-    if (!LeerRectanguloBorrado(v, escala, desplazamiento, pase, b.con_color, b.rects[i])) {
+    if (!LeerRectanguloBorrado(v, escala, desplazamiento, pase, b.con_color, b.rects[i], z_exacta)) {
       return false;
     }
   }
@@ -4516,6 +4516,50 @@ void RenderDk::PreverBorradoEntero(const PeticionDibujo& p, uint64_t huella_ps, 
   borrado_entero_alto_ = uint32_t(std::min(float(b.rects[0].y1), float((br >> 16) & 0x7FFF) * pase));
   borrado_entero_color_ = b.con_color;
   borrado_entero_z_ = b.con_z;
+}
+
+void RenderDk::BorrarColorPorAlias(const PeticionDibujo& p, uint64_t huella_ps, uint32_t cuenta, uint32_t pitch) {
+  const uint32_t* r = p.registros;
+  const float centro = (r[gr::XE_GPU_REG_PA_SU_VTX_CNTL] & 0x1) ? 0.0f : 0.5f;
+  const float uno[2] = {1.0f, 1.0f}, desplazamiento[2] = {centro, centro};
+  const uint64_t claves[5] = {0, 0, 0, 0, 1};  // depth and stencil only
+  BorradoDibujado b;
+  if ((r[gr::XE_GPU_REG_PA_CL_VTE_CNTL] & 0x3F) || (r[gr::XE_GPU_REG_PA_SC_WINDOW_OFFSET] & 0x7FFF7FFF) ||
+      !LeerBorradoDibujado(p, huella_ps, claves, 0, cuenta, uno, desplazamiento, 1.0f, b, false) || b.n != 1 ||
+      !b.con_z || !b.con_estencil) {
+    static bool avisado = false;
+    if (!avisado) {
+      avisado = true;
+      REXLOG_WARN("[deko3d] depth rectangle at colour base 000, pitch {}, not read as a colour clear", pitch);
+    }
+    return;
+  }
+  const uint32_t tl = r[gr::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL], br = r[gr::XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR];
+  const RectanguloBorrado& q = b.rects[0];
+  const int32_t x0 = std::max(q.x0, int32_t(tl & 0x7FFF)), y0 = std::max(q.y0, int32_t((tl >> 16) & 0x7FFF));
+  const int32_t x1 = std::min(q.x1, int32_t(br & 0x7FFF)), y1 = std::min(q.y1, int32_t((br >> 16) & 0x7FFF));
+  if (x1 <= x0 || y1 <= y0) {
+    return;
+  }
+  const uint32_t formato = (r[gr::XE_GPU_REG_RB_COLOR_INFO] >> 16) & 0xF;
+  const uint32_t valor = ValorDeAlias(q.z, b.estencil);
+  const uint32_t muestras = MuestrasDeSuperficie(r[gr::XE_GPU_REG_RB_SURFACE_INFO]);
+  // The rectangle is 4x: a 1x target of twice the pitch has its samples as pixels, a 4x one of the same pitch its pixels.
+  const uint32_t pitches[2] = {2 * pitch, pitch | (muestras == 4 ? 0x8000u : muestras == 2 ? 0x4000u : 0u)};
+  for (uint32_t i = 0; i < 2; ++i) {
+    const auto it = destinos_.find((uint64_t(FormatoDestinoColor(formato)) << 16) | pitches[i]);
+    if (it == destinos_.end()) {
+      continue;
+    }
+    ImagenDk& destino = it->second;
+    const int32_t e = i == 0 ? 2 : 1;
+    ColorDeBorrado(formato, valor, destino.borrado_color);
+    ++borrados_;
+    if (!BorradoDeBanda(destino, y0 * e, y1 * e, x0 * e, x1 * e)) {
+      destino.contenido_invalido = false;  // cleared whole when it is next bound or resolved
+      destino.borrado_pendiente = true;
+    }
+  }
 }
 
 bool RenderDk::BorradoPorRectangulos(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5],

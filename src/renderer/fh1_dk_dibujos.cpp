@@ -70,8 +70,8 @@ REXCVAR_DEFINE_BOOL(fh1_nativo_inv_tamano_tex, true, "FH1",
                     "constantes en vez de preguntarselo a la textura en cada muestreo con desplazamiento")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 REXCVAR_DEFINE_BOOL(fh1_dk_alias_mascara, true, "FH1",
-                    "FH1's depth clear at its light mask's EDRAM address also clears the mask to white, as on the Xenos. "
-                    "false: the mask keeps its old contents (the night's blown-out lighting)");
+                    "FH1's depth clears at a color target's EDRAM address also clear that target, as on the Xenos: its light "
+                    "mask, the paint shop's vinyls. false: they keep their old contents (blown-out nights, piled-up designs)");
 REXCVAR_DEFINE_BOOL(fh1_dk_enlace_parcial, true, "FH1",
                     "Bind only the shader stages and texture handles that changed (false: all of them, as before)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
@@ -2705,8 +2705,10 @@ void RenderDk::RefrescarCalientes() {
     // rectangle that writes depth and stencil, which on the Xenos overwrites the colour bytes with FF. Colour and depth are
     // separate images here, so the mask kept last frame's and the headlights' multiply (blend DstColor) took its green,
     // blue and alpha to 0 wherever a light had ever been: the night's blown-out, cyan picture (docs/progress.md).
-    // shortcut: base 0 aliases too (the scene's clears) and is left alone, its colour is cleared by its resolves; widen
-    // only if a stage shows it.
+    // Base 0 is where the paint shop draws a car's vinyls, strip after strip, each cleared that way (D24S8, the colour in
+    // depth and stencil): never done, the strips and the designs piled up on the car.
+    // shortcut: the scene's base 0 (1280 wide) is left alone, its colour is cleared by its resolves; widen only if a
+    // stage shows it.
     if (hot_.alias_mascara && modo_edram == 5 && tipo == 8 && (control_profundidad & 0x4) &&
         ((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2) {
       const uint32_t info_color = r[gr::XE_GPU_REG_RB_COLOR_INFO];
@@ -2721,6 +2723,8 @@ void RenderDk::RefrescarCalientes() {
           gemelo->second.borrado_pendiente = true;  // done when it is next bound
           ++borrados_;
         }
+      } else if (!base_color && !(r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0x10FFF) && pitch != 640 && pitch != 1280) {
+        BorrarColorPorAlias(p, ps ? ps->shader->huella : 0, cuenta, pitch);
       }
     }
     if (control_profundidad & 0x3) {  // stencil or z

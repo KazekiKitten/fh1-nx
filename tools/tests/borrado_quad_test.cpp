@@ -36,6 +36,21 @@ int main() {
       COMPROBAR(LeerRectanguloBorrado(w, uno, medio, 1.0f, false, s) == (k > 2));
     }
   }
+  // Direct3D's colour clears through depth and stencil: the colour comes back whole, and any depth is taken.
+  for (const uint32_t color : {0u, 1u, 0x100u, 0xFFu, 0xFF000000u, 0x80402010u, 0x00FFFFFFu, 0xFFFFFFFFu, 0x7FFFFF80u}) {
+    const float z = float((double(color >> 8) - 0.0625) * (1.0 / 16777215.0));
+    COMPROBAR(ValorDeAlias(z, uint8_t(color)) == color);
+    float a[3][7];
+    for (int i = 0; i < 21; ++i) a[i / 7][i % 7] = i % 7 == 2 ? z : v[i / 7][i % 7];
+    COMPROBAR(LeerRectanguloBorrado(a, uno, medio, 1.0f, false, s, false) && s.z == z && s.x1 == 1280);
+    COMPROBAR(LeerRectanguloBorrado(a, uno, medio, 1.0f, false, s) == CeroOUno(z));
+  }
+  uint32_t malos = 0;
+  for (uint32_t c = 0; c < 1u << 24; ++c) {
+    malos += ValorDeAlias(float((double(c) - 0.0625) * (1.0 / 16777215.0)), 0) != c << 8;
+  }
+  COMPROBAR(malos == 0);
+  COMPROBAR(ValorDeAlias(std::numeric_limits<float>::quiet_NaN(), 7) == 7u && ValorDeAlias(2.0f, 0) == 0xFFFFFF00u);
   float w[3][7];
   for (int i = 0; i < 21; ++i) w[i / 7][i % 7] = v[i / 7][i % 7];
   w[1][3] = 1.0f;

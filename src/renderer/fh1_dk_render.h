@@ -448,7 +448,9 @@ class RenderDk final : public DestinosNativos {
   };
   bool LeerBorradoDibujado(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
                            uint32_t cuenta, const float escala[2], const float desplazamiento[2], float pase,
-                           BorradoDibujado& b);
+                           BorradoDibujado& b, bool z_exacta = true);
+  // A depth clear at base 0 that is a colour clear on the Xenos (ValorDeAlias): done on the colour targets there.
+  void BorrarColorPorAlias(const PeticionDibujo& p, uint64_t huella_ps, uint32_t cuenta, uint32_t pitch);
   // Before the draw's pass begins: how much of its targets the clear overwrites, so EmpezarPase brings back nothing that
   // a swap took from a target about to be cleared whole.
   void PreverBorradoEntero(const PeticionDibujo& p, uint64_t huella_ps, const uint64_t claves[5], uint32_t mascaras,
