@@ -3882,3 +3882,12 @@ changed: their profile is stale until a new capture.
   put into `cache/fh1_dksh.bin`): off, 20, 22 and 23 draw correctly, 24 does not; of 24, the round trip does, the level from RZ
   does not. **A TXQ must not read its level from RZ** (21bda2e). None of the PC checks could see it (IR equivalence, hazards):
   a new instruction form needs the console. Next: `out/switch/shaders_w10b` (W10 GLSL + the fixed uam), then the final build.
+- 2026-12-24 11:20, **shaders_w10b draws correctly** on the console (night festival, driving, then 26 min of races by the user; no crash,
+  0 shaders compiled there). GPU a frame at equal draws, W8 -> W10 shaders (`tools/fh1_bins.py LOG...`; the W10 log is the capture build,
+  with a GPU profile every 20 s): 2500-3000 draws 33.3 -> 28.0 ms, 3000 33.4 -> 29.7, 3500 33.9 -> 30.8, 4000 36.0 -> 33.3,
+  4500 35.6 -> 33.5 (3 reports only; other roads, so a guide). Its CPU times say nothing (instrumented).
+  **What limits W8 now is the CPU as a whole:** in its 29 heavy windows (25.6 fps) the four cores are at 331 of 400 %, about 124 ms of
+  thread time a frame: recorder 23.9, guest render thread 20.9, main thread 19.7, decoder 18.6, 82FB4AF8 8.7, 82BAF5C8 7.3. At that load
+  30 fps has room for about 110 ms, so work removed from any thread counts, not only from the slowest one.
+  The races' profile (stream 6) was compared with the drive's (stream 2) used by the final build: 0.17 % of its counts are in
+  functions the drive never ran and 0.01 % in other new arcs; not worth merging.
