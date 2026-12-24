@@ -135,7 +135,9 @@ set_source_files_properties("${FH1_GENERATED_ROOT}/speech/pinyon_shift_register.
                             PROPERTIES COMPILE_OPTIONS -O0 SKIP_PRECOMPILE_HEADERS ON)
 
 # The options every generated unit gets (Pinyon Shift's: no strict aliasing; GCC never contracts FP here either).
-set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -g0)
+# Functions start on a cache line: some 13,000 of them run in a frame, far more than the 48 KB instruction cache holds, so
+# each call fetches its lines again. Started at a random multiple of 16 bytes, six hot files took 2 % to 7 % more lines.
+set(FH1_RECOMP_OPTIONS -fno-strict-aliasing -ffp-contract=off -fomit-frame-pointer -falign-functions=64 -g0)
 # 2026-10-27: all three back to the generated behaviour by default. Without volatile (A and B builds) and with the loop
 # barriers even with volatile (C), FH1 drew broken vertices, textures and text on the console; with volatile and no
 # barriers (D) it is right. Not understood yet (docs/progress.md).
@@ -461,6 +463,7 @@ add_executable(${FH1_TARGET}
     ${FH1_BASE_ONLY_SOURCES}
     ${FH1_ORPHAN_SOURCE}
     src/fh1_pgo.cpp
+    src/fh1_code_blocks.cpp
     src/fh1_small_alloc.cpp
     ${FH1_LIVE_SOURCES}
     ${FH1_RENDERER_SOURCES}
@@ -585,7 +588,8 @@ target_compile_options(${FH1_TARGET} PRIVATE -g1)
 target_link_options(${FH1_TARGET} PRIVATE -g1)
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): the functions that ran most on the console grouped at the
 # start of .text (app/hot_functions.ld, tools/hot_order.py over console stack samples), for the A57's 48 KB
-# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file).
+# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file). After the sampled functions come
+# the others that run, by the PGO counts, and the end marker of what fh1_code_blocks.cpp moves to 2 MB blocks.
 option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" ON)
 set(_fh1_hot_order "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
 if(FH1_TITLE_UPDATE_V4)

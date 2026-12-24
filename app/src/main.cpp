@@ -30,6 +30,7 @@
 #include "fh1_fps_overlay.h"
 #include "fh1_orphan_funcs.h"
 #include "fh1_perfil.h"
+#include "fh1_code_blocks.h"
 #include "fh1_small_alloc.h"
 #include "fh1_thread_entries.h"
 #include "fh1_tu4_addresses.h"
@@ -120,6 +121,7 @@ class Fh1NxApp : public rex::ReXApp {
                   v == 0 ? "speculative load handler active" : "unexpected");
     }
 #endif
+    REXLOG_INFO("{}", fh1::code_blocks::Note());
     fh1::small_alloc::Enable();
     fh1nx::pgo::Start();
     // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay.
