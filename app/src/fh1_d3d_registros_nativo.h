@@ -1211,6 +1211,10 @@ inline void EmpaquetarNodoRender(PPCContext& ctx, uint8_t* base) {
     return;
   }
   const uint32_t r11 = L32(base, ctx.r3.u32 + 8u) + static_cast<uint32_t>(ctx.r4.u32 * 240u);
+  // The caller goes through some 300 of these in order (every step 240 bytes in the census trace): the lines read, two ahead.
+  __builtin_prefetch(Hp(base, r11 + 480u + 116u), 1, 3);
+  __builtin_prefetch(Hp(base, r11 + 480u + 176u), 1, 3);
+  __builtin_prefetch(Hp(base, r11 + 480u + 224u), 1, 3);
   if (L32(base, r11 + 224u) == 0u) {
     return;
   }
