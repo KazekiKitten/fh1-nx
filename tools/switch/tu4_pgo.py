@@ -2,6 +2,7 @@
 """A PGO profile for the Title Update 4 build, made from the base game's (no instrumented drive of TU4).
 
     python3 tools/switch/tu4_pgo.py [--tree generated-v4] [--out pgo-v4]
+    python3 tools/switch/tu4_pgo.py --fit                 then: fit the records GCC would drop (see below; compiles, 15 min)
     python3 tools/switch/tu4_pgo.py --check OBJECT ...    compile single TU4 files and count what GCC takes (see below)
     python3 tools/switch/tu4_pgo.py --self-test
 
@@ -28,18 +29,28 @@ A guest function whose native replacement did the base's work (it ran RARE times
 the rare calls the replacement passed on, and a TU4 build without that replacement would take the function for a cold one.
 The counters and the object summary (runs, sum_max) are the base's, so GCC's hot and cold limits stay the base build's.
 
+--fit: also a function with the same guest code can have another control flow here: the base has the census hooks' calls, a
+prefetch rule or an inlined leaf where TU4 has none. GCC writes each function's graph (-ftest-coverage, .gcno). The base's
+record gives the count of every arc of its graph; blocks with the same source lines (numbers masked) are paired in order, their
+arcs keep their counts and what is between them follows from flow in = flow out. The new record is written only when
+the result agrees with the counts carried over (within FIT); the others stay dropped. Counts steer the
+compiler and nothing else, so a wrong one costs speed, never a result. The .gcno files stay in out/tmp/tu4_pgo/check: a
+stopped run goes on where it was.
+
 --check takes pinyon_shift_recomp.N.cpp or the end of a host object's name, compiles it as TU4 with the profile (the compile
 command of the base's PGO build with TU4's names, sources and define) into out/tmp/tu4_pgo/check, and counts the functions
 with a used, a mismatched and no record, and their executions. --base does the same for the base with its own profile.
 """
 import argparse
 import collections
+import difflib
 import glob
 import os
 import re
 import struct
 import subprocess
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -49,8 +60,11 @@ from pgo_summary import TAG_ARCS, TAG_SUMMARY, records  # noqa: E402
 TAG_FUNCTION = 0x01000000
 END = bytes(4)             # GCC stops reading at this word: it must stay behind the last function
 RARE = 100
+WORTH = 100000              # executions: a dropped record below this is not fitted
+FIT = 0.05                  # share of the executions a fitted record may differ from the counts carried over
 REPORT = 'tu4_pgo.txt'      # in the output folder: the numbers, and the mark that this tool wrote the folder
 GUEST_OBJECT = 'CMakeFiles/fh1nx_recomp.dir'
+CHECK = os.path.join(ROOT, 'out', 'tmp', 'tu4_pgo', 'check')
 PUBLIC = re.compile(r'^DEFINE_REX_FUNC\((\w+)\)', re.M)
 PRIVATE = re.compile(r'^static [^\n(]*?(\w+)\(PPCContext& __restrict ctx, uint8_t\* base\) \{', re.M)
 ADDRESS = re.compile(r'sub_([0-9A-F]{8})')
@@ -264,9 +278,174 @@ def convert(a):
     print('\n'.join(lines))
 
 
+class Graph:
+    """One function of a .gcno: its blocks (0 entry, 1 exit), arcs [(from, to, on the spanning tree)] and each block's text."""
+
+    def __init__(self, ident, lineno, cfg):
+        self.ident, self.lineno, self.cfg, self.arcs, self.text = ident, lineno, cfg, [], collections.defaultdict(list)
+
+    def counted(self):
+        """The arcs that have a counter, in the counters' order."""
+        return [i for i, arc in enumerate(self.arcs) if not arc[2]]
+
+    def solve(self, counts):
+        """The counts of all arcs that flow in = flow out gives from some of them: {arc: count}."""
+        counts, at = dict(counts), collections.defaultdict(list)
+        for i, (x, y, _) in enumerate(self.arcs):
+            at[x].append((i, -1))
+            at[y].append((i, 1))
+        todo = [b for b in at if b > 1]
+        while todo:
+            b = todo.pop()
+            open_ = [q for q in at[b] if q[0] not in counts]
+            if len(open_) == 1:
+                i, sign = open_[0]
+                counts[i] = -sign * sum(s * counts[j] for j, s in at[b] if j != i)
+                todo += [x for x in self.arcs[i][:2] if x > 1]
+        return counts
+
+
+# What the two versions' lines may differ in: comments, addresses, numbers and registers, the two forms of a load's address.
+MASKED = [(re.compile(p), q) for p, q in ((r'//.*', ''), (r'(sub_|loc_|0x)[0-9A-Fa-f]+u?', r'\1'), (r'_AT\(([^,()]+),', r'(\1 +'),
+                                          (r'-?\d+', '#'))]
+
+
+def graphs(path, lines={}):
+    """{ident: Graph} of a .gcno (GCC 12 and later: lengths in bytes)."""
+    data = open(path, 'rb').read()
+    word = lambda o: struct.unpack_from('<I', data, o)[0]   # noqa: E731
+    text = lambda o: (data[o + 4:o + 4 + word(o)].rstrip(b'\0').decode(), o + 4 + word(o))   # noqa: E731
+
+    def line(file, n):
+        if file not in lines:
+            lines[file] = open(file, encoding='utf-8', errors='replace').read().split('\n') if os.path.isfile(file) else []
+        s = lines[file][n - 1] if n <= len(lines[file]) else ''
+        for pattern, by in MASKED:
+            s = pattern.sub(by, s)
+        return s.strip()
+    if data[:4] != b'oncg':
+        sys.exit('tu4_pgo: %s is no .gcno file' % path)
+    out, o = {}, text(16)[1] + 4
+    while o + 8 <= len(data) and word(o):
+        tag, o, end = word(o), o + 8, o + 8 + word(o + 4)
+        if tag == TAG_FUNCTION:
+            g = out[word(o)] = Graph(*struct.unpack_from('<3I', data, o))
+        elif tag == 0x01430000:
+            g.arcs += [(word(o), word(q), word(q + 4) & 1) for q in range(o + 4, end, 8)]
+        elif tag == 0x01450000:
+            q, file = o + 4, None
+            while q < end:
+                n, q = word(q), q + 4
+                if n:
+                    g.text[word(o)].append(line(file, n))
+                else:
+                    file, q = text(q)
+        o = end
+    return out
+
+
+def fitted(base, record, g):
+    """The record of `g` with the counts of the base's `record` (graph `base`), and how far off it is; None if it does not fit."""
+    counted = base.counted()
+    cfg, _, length = struct.unpack_from('<IIi', record, 4)
+    if cfg != base.cfg or length != 8 * len(counted):
+        return None
+    old = base.solve(zip(counted, struct.unpack_from('<%dQ' % len(counted), record, 16)))
+    blocks = [list(dict.fromkeys(arc[0] for arc in q.arcs)) for q in (base, g)]
+    match = difflib.SequenceMatcher(None, *([(tuple(q.text[b]), sum(arc[0] == b for arc in q.arcs)) for b in order]
+                                            for q, order in zip((base, g), blocks)), autojunk=False)
+    between = collections.defaultdict(list)
+    for i, arc in enumerate(base.arcs):
+        between[arc[:2]].append(max(old.get(i, 0), 0))
+    best = None
+    for same_size_too in (False, True):     # also the blocks between two pairs, when both functions have as many there
+        pair = {0: 0, 1: 1}
+        for what, x, x_end, y, y_end in match.get_opcodes():
+            if what == 'equal' or same_size_too and x_end - x == y_end - y:
+                pair.update(zip(blocks[1][y:y_end], blocks[0][x:x_end]))
+        carried, taken = {}, collections.Counter()
+        for i, (x, y, _) in enumerate(g.arcs):
+            arc = pair.get(x), pair.get(y)
+            if taken[arc] < len(between.get(arc, ())):
+                carried[i] = between[arc][taken[arc]]
+                taken[arc] += 1
+        counts = g.solve(carried)
+        new = [max(counts.get(i, 0), 0) for i in g.counted()]
+        full = g.solve(zip(g.counted(), new))
+        off = sum(abs(full.get(i, 0) - n) for i, n in carried.items()) + sum(-n for n in full.values() if n < 0)
+        off /= sum(carried.values()) or 1
+        if len(full) == len(g.arcs) and off <= FIT and sum(new) and (best is None or off < best[1]):
+            best = struct.pack('<IIIi%dQ' % len(new), g.lineno, g.cfg, TAG_ARCS, 8 * len(new), *new), off
+    return best
+
+
+COMPILING = collections.defaultdict(threading.Lock)     # two TU4 files may ask for one base file at the same time
+
+
+def notes(a, want, base):
+    """The graphs of a guest file, compiled unless they are there."""
+    tree = os.path.abspath(a.base_tree if base else a.tree)
+    path = os.path.join(CHECK, GUEST_OBJECT + os.path.abspath(a.base_tree if base else a.tree_path), 'default', want + '.gcno')
+    made_from = max(os.path.getmtime(os.path.join(tree, 'default', x)) for x in (want, 'pinyon_shift_pch.h'))
+    with COMPILING[path]:
+        if not os.path.isfile(path) or os.path.getmtime(path) < made_from:
+            check_one(argparse.Namespace(**{**vars(a), 'base': base}), want)
+            for other in glob.glob(path[:-len('gcno')] + '*'):
+                if other != path:
+                    os.remove(other)
+    return graphs(path)
+
+
+def fit(a):
+    from tu4_map import the_map
+    base_of = {t: s for m in the_map().values() for s, (t, _, _) in m['kinds'].items() if t}
+    prefix = [(GUEST_OBJECT + os.path.abspath(t) + '/default/').replace('/', '#') for t in (a.tree_path, a.base_tree)]
+    names = {public(x): x for globals_, _ in tree_names(a.tree).values() for x in globals_}
+    base_file = {}          # ident: (file, record)
+    for path in glob.glob(os.path.join(a.profile, prefix[1] + '*.gcda')):
+        for ident, record, _ in Profile(path).functions:
+            base_file[ident] = os.path.basename(path)[len(prefix[1]):-5], record
+    done, runs, last = collections.Counter(), collections.Counter(), []
+
+    def one(path):
+        want, p = os.path.basename(path)[len(prefix[0]):-5], Profile(path)
+        if not any(n >= WORTH for _, _, n in p.functions):
+            return
+        here, new = notes(a, want, False), {ident: record for ident, record, _ in p.functions}
+        for ident, record, n in p.functions:
+            if ident not in here or ident not in names:
+                continue
+            runs['all'] += n
+            if struct.unpack_from('<I', record, 4)[0] == here[ident].cfg:
+                continue
+            runs['dropped before'] += n
+            name = names[ident]
+            source = base_file.get(public(renamed(name, base_of) or ''))
+            if n < WORTH or not source:
+                runs['still dropped'] += n
+                continue
+            fit_ = fitted(notes(a, source[0], True)[public(renamed(name, base_of))], source[1], here[ident])
+            last.append('%-24s %12d executions  %s' % (name, n, 'fitted, %.2f %% off' % (100 * fit_[1]) if fit_ else 'DOES NOT FIT'))
+            done['fitted' if fit_ else 'does not fit'] += 1
+            runs['fitted' if fit_ else 'still dropped'] += n
+            if fit_:
+                new[ident] = fit_[0]
+        write(path, p.head, new)
+    paths = sorted(glob.glob(os.path.join(a.out, prefix[0] + '*.gcda')))
+    if not paths:
+        sys.exit('tu4_pgo: no guest files in %s: run without --fit first' % a.out)
+    with ThreadPoolExecutor(a.jobs) as pool:
+        list(pool.map(one, paths))
+    lines = sorted(last, key=lambda x: -int(x.split()[1])) + ['%s: %d' % kv for kv in done.items()]
+    lines += ['executions, global guest functions: %-15s %14d  %.2f %%' % (k, n, 100 * n / max(runs['all'], 1)) for k, n in runs.items()]
+    with open(os.path.join(a.out, REPORT), 'a') as f:
+        f.write('\n'.join(['--fit'] + lines) + '\n')
+    print('\n'.join(lines))
+
+
 def check(a):
     """The base PGO build's command for each object, turned into the TU4 build's. Three compilers at a time."""
-    with ThreadPoolExecutor(3) as pool:
+    with ThreadPoolExecutor(a.jobs) as pool:
         done = list(pool.map(lambda want: check_one(a, want), a.check))
     total = sum(done, collections.Counter())
     print('all: ' + shares(total))
@@ -282,7 +461,7 @@ def shares(c):
 
 def check_one(a, want):
     base_root, tu4_root = os.path.abspath(a.base_tree), os.path.abspath(a.tree_path)
-    work = os.path.join(ROOT, 'out', 'tmp', 'tu4_pgo', 'check')
+    work = CHECK
     build = os.path.abspath(a.base_build)
     names = objects(build)
     # A guest file's command is any base guest file's: the two trees are not split into the same files.
@@ -318,7 +497,7 @@ def check_one(a, want):
     command = re.sub(r'-fprofile-prefix-path=\S+', '-fprofile-prefix-path=' + work, command)
     command = command.replace(' -Wno-missing-profile', '').replace(' -Wno-coverage-mismatch', '')
     command = command.replace(' -o ', ' -Wmissing-profile -Wcoverage-mismatch -Wno-error=coverage-mismatch'
-                                      ' -fno-diagnostics-show-caret -fdump-ipa-profile -o ', 1)
+                                      ' -fno-diagnostics-show-caret -fdump-ipa-profile -ftest-coverage -o ', 1)
     os.makedirs(os.path.join(work, os.path.dirname(name)), exist_ok=True)
     r = subprocess.run(command, shell=True, cwd=work, capture_output=True, text=True)
     if r.returncode:
@@ -379,6 +558,17 @@ def self_test():
         write(path, p.head, {f[0]: f[1] for f in p.functions})
         assert open(path, 'rb').read() == head + body + END
         assert not p.functions[-1][1].endswith(END)
+    # The base calls a hook in front (a block, and an arc to the exit for a call that does not return): entry 7, loop 7 + 93.
+    def graph(cfg, arcs, texts):
+        g = Graph(1, 2, cfg)
+        g.arcs, g.text = arcs, collections.defaultdict(list, {b + 2: [x] for b, x in enumerate(texts)})
+        return g
+    base = graph(10, [(0, 2, 0), (2, 3, 0), (2, 1, 1), (3, 4, 1), (4, 4, 0), (4, 1, 1)], ['hook', 'a', 'loop'])
+    tu4 = graph(11, [(0, 2, 0), (2, 3, 1), (3, 3, 0), (3, 1, 1)], ['a', 'loop'])
+    record = struct.pack('<IIIi3Q', 2, 10, TAG_ARCS, 24, 7, 7, 93)
+    assert base.solve({0: 7, 1: 7, 4: 93}) == {0: 7, 1: 7, 2: 0, 3: 7, 4: 93, 5: 7}
+    assert fitted(base, record, base) == (record, 0) and fitted(tu4, record, base) is None
+    assert fitted(base, record, tu4) == (struct.pack('<IIIi2Q', 2, 11, TAG_ARCS, 16, 7, 93), 0)
     print('self-test ok')
 
 
@@ -390,12 +580,14 @@ def main():
     p.add_argument('--base-tree', default=at('generated'), help='the tree the profile was made with')
     p.add_argument('--profile', default=at('pgo'), help="the base's .gcda files")
     p.add_argument('--out', default=at('pgo-v4'))
+    p.add_argument('--fit', action='store_true', help='fit the records of --out that GCC would drop')
+    p.add_argument('--jobs', type=int, default=3, help='compilers at a time')
     p.add_argument('--check', nargs='+', metavar='OBJECT', help='pinyon_shift_recomp.N.cpp or the end of a host object')
     p.add_argument('--base', action='store_true', help='with --check: the base file with the base profile, to compare')
     p.add_argument('--base-build', default=at('out', 'nx-wave3'), help='with --check: a configured FH1_PGO=use build')
     p.add_argument('--self-test', action='store_true')
     a = p.parse_args()
-    return self_test() if a.self_test else check(a) if a.check else convert(a)
+    return self_test() if a.self_test else check(a) if a.check else fit(a) if a.fit else convert(a)
 
 
 if __name__ == '__main__':

@@ -33,7 +33,7 @@ Method
 
 Kinds: exact, changed, ambiguous (candidates with the same words, nothing decides: tu4_start is "-"), none (no counterpart
 found: "-"). map_function gives None for the last two. In changed functions map_instruction follows runs of at least RUN
-masked instructions that occur once in both functions.
+masked instructions that occur once in both functions. The prefetch rules also take map_hint's looser answer.
 """
 import argparse
 import bisect
@@ -864,6 +864,28 @@ def map_instruction(base_pc):
     return None if k is None else t + 4 * k
 
 
+def between(lines, k):
+    """The TU4 index of an instruction between two equal runs that are as far apart in both functions, or None."""
+    lo, hi = max((i for i in lines if i < k), default=None), min((i for i in lines if i > k), default=None)
+    return None if lo is None or hi is None or lines[hi] - lines[lo] != hi - lo else lines[lo] + k - lo
+
+
+def map_hint(base_pc):
+    """map_instruction for what cannot change a result (a prefetch): in a changed function also an instruction in a gap
+    between two runs, when it is the same operation on the same result register there (its operands may be swapped)."""
+    t = map_instruction(base_pc)
+    m = the_map()['default']
+    s = m['starts'][bisect.bisect_right(m['starts'], base_pc) - 1]
+    if t is not None or s not in m['lines']:
+        return t
+    k = between(m['lines'][s], (base_pc - s) // 4)
+    if k is None:
+        return None
+    t = m['kinds'][s][0] + 4 * k
+    a, b = (struct.unpack_from('>I', open(image_path('default', v), 'rb').read(), x - 0x82000000)[0] for v, x in ((False, base_pc), (True, t)))
+    return None if (a ^ b) & 0xFFE007FF else t
+
+
 # ---------------------------------------------------------------- the commands
 
 def read(path):
@@ -928,7 +950,7 @@ def list_prefetch():
         at = int(rule.split()[0], 16)
         m = the_map()['default']
         s = m['starts'][bisect.bisect_right(m['starts'], at) - 1]
-        t = map_instruction(at) if map_function(s) and map_function(s)[1] == 'exact' else None
+        t = map_hint(at)
         if t is None:
             dropped.append('# dropped (sub_%08X is %s): %s' % (s, m['kinds'][s][1], rule.strip()))
             continue
@@ -938,7 +960,7 @@ def list_prefetch():
             tu4_name(q.group(0), ('changed',)) or 'base ' + q.group(0)), note)
         out.append('%-52s # base %08X;%s' % (rule.rstrip().replace('%08X' % at, '%08X' % t, 1), at, note))
     write('app/src/cpu/hot/prefetch_ahead_v4.txt', '\n'.join(
-        ['# ' + MADE % source, '# The base game\'s memory predictor rules at Title Update 4\'s addresses, only loads in functions whose code is exactly the same.',
+        ['# ' + MADE % source, '# The base game\'s memory predictor rules at Title Update 4\'s addresses, also loads in changed functions (map_hint: a hint changes no result).',
          '# %d rules carried over, %d dropped. The gains in the notes were measured on the base game, and so were the offsets behind the' % (kept, len(dropped)),
          '# loaded pointer: other functions use them, whose objects may have grown.']
         + dropped + [''] + out) + '\n')
@@ -1136,6 +1158,7 @@ def self_test():
     assert runs(a, a[:10] + (99,) + a[10:], 4) == {i: i + (i >= 10) for i in a} and runs((1, 2) * 8, (1, 2) * 8, 4) == {}
     assert similar((d(32, 3, 3, 8), blr, 1), (d(32, 3, 3, 12), blr, 1)) == 1 and similar(a, tuple(range(50, 70))) == 0
     assert in_order([1, 9, 2, 3, 0, 4]) == [0, 2, 3, 5] and in_order([]) == []
+    assert between({1: 5, 4: 8}, 2) == 6 and between({1: 5, 4: 9}, 2) is None and between({1: 5}, 2) is None
     # A jump table in the code: distances, not addresses. Its cases know what the bctr knows.
     m, _, refs, _, _ = look(lis(31, 0x8210), 0x4E800420, 0x8240000C, d(32, 3, 31, 8), blr)
     assert m[2] == 1 << 26 | 12 and [r[0] for r in refs] == [3]

@@ -42,7 +42,6 @@ extern "C" REX_FUNC(sub_823F3DF0) {
   fh1::fisica2::Atan2(ctx, base);
 }
 
-#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs: base game only
 extern "C" REX_FUNC(sub_82D2F348) {
   if (REXCVAR_GET(fh1_nativo_fisica2) == 0) [[unlikely]] {
     __imp__sub_82D2F348(ctx, base);
@@ -50,7 +49,6 @@ extern "C" REX_FUNC(sub_82D2F348) {
   }
   fh1::fisica2::EvaluarFuerzasNeumatico(ctx, base);
 }
-#endif
 
 extern "C" REX_FUNC(sub_82CFD280) {
   if (REXCVAR_GET(fh1_nativo_fisica2) == 0) [[unlikely]] {
@@ -76,7 +74,6 @@ extern "C" REX_FUNC(sub_82D04C00) {
   fh1::fisica2::ActualizarEstadoHorario(ctx, base);
 }
 
-#if !FH1_IS_TITLE_UPDATE_V4
 extern "C" REX_FUNC(sub_82D2D730) {
   if (!Fisica2Activo()) [[unlikely]] {
     __imp__sub_82D2D730(ctx, base);
@@ -92,4 +89,3 @@ extern "C" REX_FUNC(sub_82D36DF8) {
   }
   fh1::fisica2::EvaluarFuerzasRuedaCompleta(ctx, base);
 }
-#endif  // !FH1_IS_TITLE_UPDATE_V4

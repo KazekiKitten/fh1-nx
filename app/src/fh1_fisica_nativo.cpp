@@ -84,13 +84,11 @@ struct Guardia {
   }
 };
 
-#if !FH1_IS_TITLE_UPDATE_V4
 Guardia g21DB0{"tyre forces sub_82D21DB0"};
 Guardia g2B168{"moving averages sub_82D2B168"};
 Guardia g2F070{"two-body impulse sub_82D2F070"};
 Guardia g1D4E8{"frame separation sub_82D1D4E8"};
 Guardia g2EC70{"contact load sub_82D2EC70"};
-#endif
 Guardia g123D0{"box planes sub_82D123D0"};
 Guardia g145B8{"box contact sub_82D145B8", true};
 // While sub_82D145B8's check runs the copy, sub_82D123D0 inside it must not run its own copy (which writes below the
@@ -113,7 +111,6 @@ bool MismoVector(const uint8_t* memoria, V calculado) {
 
 }  // namespace
 
-#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs these read: base game only
 extern "C" REX_FUNC(sub_82D21DB0) {
   const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
   Guardia& g = g21DB0;
@@ -151,7 +148,8 @@ extern "C" REX_FUNC(sub_82D21DB0) {
   g.verificadas.fetch_add(1, std::memory_order_relaxed);
   const struct {
     uint32_t off, valor;
-  } palabras[] = {{6332, r.o6332}, {6336, r.o6336}, {7404, r.o7404}, {8428, r.o8428}, {9452, r.o9452}, {10476, r.o10476}};
+  } palabras[] = {{6332, r.o6332}, {6336, r.o6336}, {7404, r.o7404},
+                  {Coche(8428), r.o8428}, {Coche(9452), r.o9452}, {Coche(10476), r.o10476}};
   bool igual = MismoVector(m.a, r.fuerza) && MismoVector(m.b, r.par);
   for (const auto& p : palabras) igual = igual && MismoValor(Load32(m.o + p.off), p.valor);
   if (!igual) {
@@ -168,7 +166,7 @@ extern "C" REX_FUNC(sub_82D21DB0) {
                   g.nombre, n, o, Load32(fa), Load32(fa + 4), Load32(fa + 8), Load32(fa + 12), Load32(m.a),
                   Load32(m.a + 4), Load32(m.a + 8), Load32(m.a + 12), Load32(pa), Load32(pa + 4), Load32(pa + 8),
                   Load32(m.b), Load32(m.b + 4), Load32(m.b + 8), r.o6332, Load32(m.o + 6332), r.o6336,
-                  Load32(m.o + 6336), r.o7404, Load32(m.o + 7404), r.o10476, Load32(m.o + 10476),
+                  Load32(m.o + 6336), r.o7404, Load32(m.o + 7404), r.o10476, Load32(m.o + Coche(10476)),
                   modo != 2 ? ": this native is turned OFF for the session" : "");
     }
   }
@@ -179,7 +177,7 @@ extern "C" REX_FUNC(sub_82D21DB0) {
 // reading), and compares the two cars.
 extern "C" REX_FUNC(sub_82D2B168) {
   const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
-  constexpr uint32_t kCoche = 10496;
+  constexpr uint32_t kCoche = Coche(10496);
   Guardia& g = g2B168;
   if (__builtin_expect(modo == 1 && g.calentado.load(std::memory_order_relaxed) &&
                            !g.apagada.load(std::memory_order_relaxed) &&
@@ -233,7 +231,7 @@ extern "C" REX_FUNC(sub_82D2B168) {
 // copies of the contact, the record and the bodies (one copy when they are the same body), and compares the four.
 extern "C" REX_FUNC(sub_82D2F070) {
   const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
-  constexpr uint32_t kO = 5808, kC = 800;
+  constexpr uint32_t kO = 5808, kC = Rueda(796) + 4;
   Guardia& g = g2F070;
   if (__builtin_expect(modo == 1 && g.calentado.load(std::memory_order_relaxed) &&
                            !g.apagada.load(std::memory_order_relaxed) &&
@@ -363,8 +361,6 @@ extern "C" REX_FUNC(sub_82D2EC70) {
   CargaContacto(ctx, base, m);
   g.nativas.fetch_add(1, std::memory_order_relaxed);
 }
-
-#endif  // !FH1_IS_TITLE_UPDATE_V4
 
 // The box planes write two vectors and return r3: a verified call runs the copy and compares the three.
 extern "C" REX_FUNC(sub_82D123D0) {
@@ -528,14 +524,12 @@ extern "C" REX_FUNC(sub_82D145B8) {
 // rate is CarPhysicsUpdateHz (359) by the car's class (+20504: 1 reads global +372, others +368). Multiplying f2 by
 // fh1_fisica_ia_factor for class 0 cars gives them that many times fewer, longer steps. That class 0 are the AI cars is
 // a reading of sub_82D4CFF8 (class 0 go to the list run as a job), not confirmed: the log counts the cars of each class.
-// Title Update 4 only keeps the setting (its car class is at another offset, so the hook below is the base game's).
 REXCVAR_DEFINE_DOUBLE(fh1_fisica_ia_factor, 1.0, "FH1",
                       "Physics steps of the class 0 cars (taken to be the AI cars) divided by this: 1 the game's "
                       "(359 a second), 2 half. Larger steps can make springs and contacts less stable")
     .range(1.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-#if !FH1_IS_TITLE_UPDATE_V4
 REXCVAR_DEFINE_BOOL(fh1_fisica_censo, false, "FH1",
                     "Log every 30 s how many cars of each class sub_82D3A528 updates. Off: the hook takes no lock "
                     "(it runs for every car update, on the game's main thread)")
@@ -557,9 +551,9 @@ CochesPorClase g_clases;
 extern "C" REX_FUNC(sub_82D3A528) {
   const double factor = REXCVAR_GET(fh1_fisica_ia_factor);
   const uint32_t coche = ctx.r3.u32;
-  const uint32_t clase = Load32(Hp(base, coche + 20504));
+  const uint32_t clase = Load32(Hp(base, coche + Coche(20504)));
   // Only the world tick's call (sub_82D46EF8, f2 = 1.0); sub_82D3A978 and sub_82D3AAA8 pass their own f2, not studied.
-  if (clase == 0 && factor != 1.0 && ctx.lr == 0x82D46F54) ctx.f2.f64 *= factor;
+  if (clase == 0 && factor != 1.0 && ctx.lr == FH1_ADDR(0x82D46F54)) ctx.f2.f64 *= factor;
   const bool censo = REXCVAR_GET(fh1_fisica_censo);
   if (censo) {
     // shortcut: 32 cars a class per report, enough for FH1's grids (8-12); a larger count shows as "32+".
@@ -584,4 +578,3 @@ extern "C" REX_FUNC(sub_82D3A528) {
   }
   __imp__sub_82D3A528(ctx, base);
 }
-#endif  // !FH1_IS_TITLE_UPDATE_V4

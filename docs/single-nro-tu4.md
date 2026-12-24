@@ -74,15 +74,20 @@ volatile guest accesses, no LTO, no profile) and the slowest form there is. The 
    `tools/switch/tu4_header.cpp`: its import records are at other addresses) and runs the generator with the base game's speed options
    (`config/rexglue/analysis-v4/fh1-nx-*.toml`).
 2. `tools/codegen_post.sh --tu4` runs the exact passes on `generated-v4/`, with the lists that name guest addresses translated.
-3. `tools/switch/build_title_v4.sh`: LTO, the base game's profile under TU4's names (`pgo-v4/`, `tools/switch/tu4_pgo.py`), TU4's hot
-   function order.
+3. `tools/switch/tu4_pgo.py`, then `tools/switch/tu4_pgo.py --fit`: the base game's profile under TU4's names (`pgo-v4/`). GCC drops
+   the record of a function whose control flow differs, and the base's hooks and prefetch rules make it differ in functions with the
+   same guest code: `--fit` moves those counts onto TU4's own flow graph (it compiles every guest file once).
+4. `tools/switch/build_title_v4.sh`: LTO, that profile, TU4's hot function order.
 
 **Every guest address comes from `tools/switch/tu4_map.py`** (`map`, `lists`, `natives`): 60,977 of the base's 77,003 functions have an
-exact twin, the same code apart from relocated addresses. Only those carry a list entry or a native over. After a change of the
+exact twin, the same code apart from relocated addresses. Only those carry a list entry or a native over; a
+prefetch rule, which changes no result, may also follow its load into a changed function. After a change of the
 base's lists: `tu4_map.py map`, then `lists`.
 
-**Natives.** The 15 native files serve both programs (`app/src/fh1_tu4_natives.h`); nine functions stay base only because TU4
-changed the wheel and car structs they read. **A function the host replaces has to be in two lists**, the route list in
+**Natives.** The 15 native files serve both programs (`app/src/fh1_tu4_natives.h`). TU4 changed the wheel and car structs the car
+physics reads: those natives and the AI physics hook take their offsets from `app/src/fh1_fisica_nativo_campos.h`, and
+`tools/reverb_test/run.sh --tu4` and `tools/tests/run_fisica_nativo2_test.sh --tu4` compare them with TU4's own code (`--mal`: with one
+offset wrong, which must fail). **A function the host replaces has to be in two lists**, the route list in
 `app/CMakeLists.txt` and `host_overridden_functions` in `fh1-nx-codegen.toml`, or generated code calls it directly and the
 replacement never runs. `tools/check_overrides.py` finds those: the plain build of 2026-12-24 had 5 (`pow` among them).
 
