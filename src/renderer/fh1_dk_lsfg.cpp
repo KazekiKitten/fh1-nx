@@ -7,6 +7,7 @@
 
 #include "fh1_ajustes_graficos.h"
 #include "fh1_dk_lsfg_olas.h"
+#include "fh1_dk_memoria_control.h"
 #include "fh1_dk_nucleo.h"
 #include "live/switch_keyboard.h"
 
@@ -468,7 +469,8 @@ struct Job {
 
 struct State {
   DkQueue lsfg_queue = nullptr;
-  DkCmdBuf cmd = nullptr;
+  DkCmdBuf cmd = nullptr;          // made anew for every frame, from cmd_control
+  MemoriaControl cmd_control;
   std::unique_ptr<Block> commands;
   DkFence fences[kSlices]{};
   bool fence_used[kSlices]{};
@@ -642,9 +644,6 @@ bool EnsureQueuesAndThread(Dispositivo& disp) {
       REXLOG_WARN("[lsfg] failed to create compute queue");
       return false;
     }
-    DkCmdBufMaker cm;
-    dkCmdBufMakerDefaults(&cm, dev);
-    st.cmd = dkCmdBufCreate(&cm);
     st.commands = std::make_unique<Block>(disp, kSlices * kSliceSize,
                                           DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
   }
@@ -873,22 +872,32 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
   if (st.fence_used[i]) {
     dkFenceWait(&st.fences[i], -1);
   }
-  dkCmdBufClear(st.cmd);
-  dkCmdBufAddMemory(st.cmd, st.commands->block, i * kSliceSize, kSliceSize);
   dkQueueWaitFence(st.lsfg_queue, &st.dibujada[k]);
   if (st.done_used[k]) {
     dkQueueWaitFence(st.lsfg_queue, &st.done[k]);
   }
-  dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
   bool ready = false;
-  if (st.gen) {
-    const DkImage& real = st.fuente[k]->image;
-    if (&st.gen->Input() != &real) {
-      Blit(st.cmd, real, ow, oh, st.gen->Input(), gw, gh);
+  {
+    // Not dkCmdBufClear, which loses this list's control memory (fh1_dk_memoria_control.h).
+    MemoriaControl::Uso uso(st.cmd_control);
+    if (st.cmd) {
+      dkCmdBufDestroy(st.cmd);
     }
-    ready = st.gen->RecordInput(st.cmd, k);
+    st.cmd_control.Reiniciar();
+    DkCmdBufMaker cm;
+    dkCmdBufMakerDefaults(&cm, disp.dispositivo());
+    st.cmd = dkCmdBufCreate(&cm);
+    dkCmdBufAddMemory(st.cmd, st.commands->block, i * kSliceSize, kSliceSize);
+    dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+    if (st.gen) {
+      const DkImage& real = st.fuente[k]->image;
+      if (&st.gen->Input() != &real) {
+        Blit(st.cmd, real, ow, oh, st.gen->Input(), gw, gh);
+      }
+      ready = st.gen->RecordInput(st.cmd, k);
+    }
+    dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
   }
-  dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
   Submit(st.lsfg_queue, st.cmd);
   dkQueueSignalFence(st.lsfg_queue, &st.ready[k], true);
   dkQueueSignalFence(st.lsfg_queue, &st.fences[i], false);
@@ -966,6 +975,7 @@ void Shutdown() {
     st.present_queue = nullptr;
   }
   if (st.cmd) {
+    MemoriaControl::Uso uso(st.cmd_control);
     dkCmdBufDestroy(st.cmd);
     st.cmd = nullptr;
   }
