@@ -20,9 +20,7 @@
 #include <zstd.h>
 
 #ifdef __SWITCH__
-extern "C" {  // only <switch.h> wraps libnx's headers itself
-#include <switch/crypto/sha256.h>
-}
+#include <switch.h>  // not switch/crypto/sha256.h alone: only switch.h declares libnx as extern "C"
 #else
 #include "thirdparty/crypto/sha256.h"
 #endif
