@@ -41,6 +41,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_82E47EA0);
 extern "C" REX_FUNC(__imp__sub_82E4CF90);
 extern "C" REX_FUNC(__imp__sub_824A5C78);
@@ -62,10 +64,10 @@ extern "C" REX_FUNC(sub_82E47EA0);
 namespace fh1::streamer_purga {
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
   return base + a;
 #else
-  if (a < 0xE0000000u) [[likely]] return base + a;
+  if (a < fh1::kFinLlano) [[likely]] return base + a;
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
 #endif
 }
@@ -122,7 +124,7 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
   auto unlink_and_free = [&](uint32_t dead) -> uint32_t {
     uint32_t prev, next;
     if (EsPlano(dead)) [[likely]] {
-      const uint8_t* const dp = base + dead;
+      const uint8_t* const dp = Hp(base, dead);
       next = L32Raw(dp + 0);
       prev = L32Raw(dp + 4);
     } else {
@@ -149,14 +151,14 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
     // drops to 1 whenever a match fires so bursty purges never waste speculative walks.
     if (EsPlano(node)) [[likely]] {
       if (batch_lim == 1u) {
-        const uint8_t* const np = base + node;
+        const uint8_t* const np = Hp(base, node);
         const uint32_t nxt = L32Raw(np + 0);
         const uint32_t obj = L32Raw(np + 8);
         if (EsPlano(obj)) [[likely]] {
           if (nxt != head && EsPlano(nxt)) {
-            __builtin_prefetch(base + nxt, 0, 1);
+            __builtin_prefetch(Hp(base, nxt), 0, 1);
           }
-          if (DebePurgar(base + obj)) {
+          if (DebePurgar(Hp(base, obj))) {
             node = unlink_and_free(node);
           } else {
             node = nxt;
@@ -171,24 +173,24 @@ inline void Procesar(PPCContext& ctx, uint8_t* base) {
         uint32_t cur = node;
 
         while (k < batch_lim && cur != head && EsPlano(cur)) {
-          const uint8_t* const np = base + cur;
+          const uint8_t* const np = Hp(base, cur);
           const uint32_t nxt = L32Raw(np + 0);
           const uint32_t obj = L32Raw(np + 8);
           if (!EsPlano(obj)) break;
-          __builtin_prefetch(base + obj + 40, 0, 1);
+          __builtin_prefetch(Hp(base, obj + 40), 0, 1);
           b_node[k] = cur;
           b_obj[k] = obj;
           ++k;
           cur = nxt;
         }
         if (cur != head && EsPlano(cur)) {
-          __builtin_prefetch(base + cur, 0, 1);
+          __builtin_prefetch(Hp(base, cur), 0, 1);
         }
 
         if (k > 0) [[likely]] {
           bool purged = false;
           for (uint32_t j = 0; j < k; ++j) {
-            if (DebePurgar(base + b_obj[j])) [[unlikely]] {
+            if (DebePurgar(Hp(base, b_obj[j]))) [[unlikely]] {
               node = unlink_and_free(b_node[j]);
               batch_lim = 1u;
               purged = true;
@@ -418,14 +420,14 @@ inline void ProcesarEscaneo(PPCContext& ctx, uint8_t* base) {
   while (node != head) {
     if (EsPlano(node)) [[likely]] {
       if (batch_lim == 1u) {
-        const uint8_t* const np = base + node;
+        const uint8_t* const np = Hp(base, node);
         const uint32_t nxt = L32Raw(np + 0u);
         const uint32_t obj = L32Raw(np + 8u);
         if (EsPlano(obj)) [[likely]] {
           if (nxt != head && EsPlano(nxt)) {
-            __builtin_prefetch(base + nxt, 0, 1);
+            __builtin_prefetch(Hp(base, nxt), 0, 1);
           }
-          if (*(base + obj + 41u) == 0u) {
+          if (*(Hp(base, obj + 41u)) == 0u) {
             DispatchScanHit(ctx, base, self, sp, node);
             node = L32(base, node + 0u);
             head = L32(base, list_ptr);
@@ -442,24 +444,24 @@ inline void ProcesarEscaneo(PPCContext& ctx, uint8_t* base) {
         uint32_t cur = node;
 
         while (k < batch_lim && cur != head && EsPlano(cur)) {
-          const uint8_t* const np = base + cur;
+          const uint8_t* const np = Hp(base, cur);
           const uint32_t nxt = L32Raw(np + 0u);
           const uint32_t obj = L32Raw(np + 8u);
           if (!EsPlano(obj)) break;
-          __builtin_prefetch(base + obj + 41u, 0, 1);
+          __builtin_prefetch(Hp(base, obj + 41u), 0, 1);
           b_node[k] = cur;
           b_obj[k] = obj;
           ++k;
           cur = nxt;
         }
         if (cur != head && EsPlano(cur)) {
-          __builtin_prefetch(base + cur, 0, 1);
+          __builtin_prefetch(Hp(base, cur), 0, 1);
         }
 
         if (k > 0) [[likely]] {
           bool matched = false;
           for (uint32_t j = 0; j < k; ++j) {
-            if (*(base + b_obj[j] + 41u) == 0u) [[unlikely]] {
+            if (*(Hp(base, b_obj[j] + 41u)) == 0u) [[unlikely]] {
               const uint32_t hit = b_node[j];
               DispatchScanHit(ctx, base, self, sp, hit);
               node = L32(base, hit + 0u);

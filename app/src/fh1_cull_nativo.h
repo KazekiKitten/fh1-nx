@@ -23,6 +23,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/function.h>
 #include <rex/ppc/intrinsics.h>
+#include "fh1_mem_invitado.h"
 
 #if defined(PINYON_SHIFT_TITLE_UPDATE_V4) || (defined(FH1_IS_TITLE_UPDATE_V4) && FH1_IS_TITLE_UPDATE_V4)
 #define FH1_CULL_TU4 1
@@ -163,8 +164,8 @@ namespace fh1::cull_nativo {
 // Smoothed draw-pressure scale for distant micro-props (1.0f = exact/off, >1.0f only above heavy draw threshold).
 inline std::atomic<float> g_presion_escala{1.0f};
 
-inline uint8_t* Hp(uint8_t* base, uint32_t a) { return base + a; }
-inline const uint8_t* Hp(const uint8_t* base, uint32_t a) { return base + a; }
+inline uint8_t* Hp(uint8_t* base, uint32_t a) { return fh1::Host(base, a); }
+inline const uint8_t* Hp(const uint8_t* base, uint32_t a) { return fh1::Host(base, a); }
 
 inline uint8_t L8(const uint8_t* base, uint32_t a) { return *Hp(base, a); }
 
@@ -1691,7 +1692,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
         const uint32_t spawned = ctx.r3.u32;
         if (spawned != 0u) {
           const uint32_t em_pos = (em + 96u) & ~0xFu;
-          std::memcpy(base + frame_r1 + 208u, base + em_pos, 16u);
+          std::memcpy(Hp(base, frame_r1 + 208u), Hp(base, em_pos), 16u);
           ctx.r3.u64 = r30;
           ctx.r4.u64 = spawned;
           ctx.r5.u64 = frame_r1 + 208u;
@@ -1710,7 +1711,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
           const uint32_t end_p = L32(base, r30 + 80u);
           const uint32_t bytes = uint32_t(int32_t(end_p - (cur + 4u)) >> 2) << 2;
           if (bytes != 0u) {
-            std::memmove(base + cur, base + cur + 4u, bytes);
+            std::memmove(Hp(base, cur), Hp(base, cur + 4u), bytes);
           }
           E32(base, r30 + 80u, end_p - 4u);
           const uint32_t dtor = L32(base, L32(base, em));
@@ -1747,7 +1748,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
         const uint32_t spawned = ctx.r3.u32;
         if (spawned != 0u) {
           const uint32_t em_pos = (em + 96u) & ~0xFu;
-          std::memcpy(base + frame_r1 + 208u, base + em_pos, 16u);
+          std::memcpy(Hp(base, frame_r1 + 208u), Hp(base, em_pos), 16u);
           ctx.r3.u64 = r30;
           ctx.r4.u64 = spawned;
           ctx.r5.u64 = frame_r1 + 208u;
@@ -1766,7 +1767,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
           const uint32_t end_p = L32(base, r30 + 64u);
           const uint32_t bytes = uint32_t(int32_t(end_p - (cur + 4u)) >> 2) << 2;
           if (bytes != 0u) {
-            std::memmove(base + cur, base + cur + 4u, bytes);
+            std::memmove(Hp(base, cur), Hp(base, cur + 4u), bytes);
           }
           E32(base, r30 + 64u, end_p - 4u);
           const uint32_t dtor = L32(base, L32(base, em));
@@ -1837,7 +1838,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
         if (i + 2u < count && cap != 0u) {
           uint32_t next_idx = idx + 2u;
           if (next_idx >= cap) next_idx -= cap;
-          __builtin_prefetch(base + arr + (next_idx << 6), 1, 1);
+          __builtin_prefetch(Hp(base, arr + (next_idx << 6)), 1, 1);
         }
 
         const uint8_t st = L8(base, p + 60u);
@@ -2031,7 +2032,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
         if (i + 3u < count && cap != 0u) {
           uint32_t next_idx = idx + 3u;
           if (next_idx >= cap) next_idx -= cap;
-          __builtin_prefetch(base + arr + (next_idx << 6), 1, 1);
+          __builtin_prefetch(Hp(base, arr + (next_idx << 6)), 1, 1);
         }
 
         const float life0 = UnpackF16D3D(L16(base, p + 36u));
@@ -2059,7 +2060,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
         const int32_t child_mode = int32_t(L32(base, r30 + 220u));
         const uint32_t child_sys = L32(base, r30 + 256u);
         if (child_mode == 2 && child_sys != 0u) {
-          std::memset(base + frame_r1 + 208u, 0, 16u);
+          std::memset(Hp(base, frame_r1 + 208u), 0, 16u);
           Ef32(base, frame_r1 + 240u, 1.0f);
           Ef32(base, frame_r1 + 244u, 1.0f);
           Ef32(base, frame_r1 + 248u, 1.0f);
@@ -2067,7 +2068,7 @@ inline void ActualizarParticulas(PPCContext& ctx, uint8_t* base) {
           uint32_t e_idx = (cap != 0u) ? (head % cap) : head;
           for (uint32_t e = 0u; e < expired; ++e) {
             const uint32_t p = arr + (e_idx << 6);
-            std::memcpy(base + frame_r1 + 272u, base + (p & ~0xFu), 16u);
+            std::memcpy(Hp(base, frame_r1 + 272u), Hp(base, (p & ~0xFu)), 16u);
             const float vx = UnpackF16D3D(L16(base, p + 16u));
             const float vy = UnpackF16D3D(L16(base, p + 18u));
             const float vz = UnpackF16D3D(L16(base, p + 20u));
@@ -2249,8 +2250,8 @@ inline void RecorrerObjetosEscena(PPCContext& ctx, uint8_t* base) {
 
   if (r25 != 0u) {
     const uint32_t arr0 = L32(base, L32(base, r31 + 13848u));
-    __builtin_prefetch(base + arr0, 0, 1);
-    __builtin_prefetch(base + arr0 + 128u, 0, 1);
+    __builtin_prefetch(Hp(base, arr0), 0, 1);
+    __builtin_prefetch(Hp(base, arr0 + 128u), 0, 1);
   }
 
   ctx.r3.u64 = r31;
@@ -2323,12 +2324,12 @@ inline void RecorrerObjetosEscena(PPCContext& ctx, uint8_t* base) {
       //   +3/+5 objects ahead for the 256-byte object header
       //   +1 object ahead for obj->sub0 + 8 (pointer chase inside ObjetoEscenaDescartado)
       if (i + 3u < r25) {
-        __builtin_prefetch(base + obj + 768u, 0, 1);
+        __builtin_prefetch(Hp(base, obj + 768u), 0, 1);
       }
       if (i + 1u < r25) {
         const uint32_t next_sub0 = L32(base, obj + 256u);
         if (next_sub0 != 0u) {
-          __builtin_prefetch(base + next_sub0 + 8u, 0, 1);
+          __builtin_prefetch(Hp(base, next_sub0 + 8u), 0, 1);
         }
       }
 
@@ -2352,8 +2353,8 @@ inline void RecorrerObjetosEscena(PPCContext& ctx, uint8_t* base) {
 
       if (!discarded) {
         // Prefetch rest of visible 256B object before full native evaluation.
-        __builtin_prefetch(base + obj + 64u, 0, 1);
-        __builtin_prefetch(base + obj + 128u, 0, 1);
+        __builtin_prefetch(Hp(base, obj + 64u), 0, 1);
+        __builtin_prefetch(Hp(base, obj + 128u), 0, 1);
         EvaluarObjetoEscenaCore(ctx, base, r31, obj, r30);
         arr = L32(base, L32(base, r31 + 13848u));
       }
@@ -2520,7 +2521,7 @@ inline void ActualizarSistemaHorario(PPCContext& ctx, uint8_t* base) {
       if (ptr + 32u < end) {
         const uint32_t next_obj = L32(base, ptr + 32u);
         if (next_obj != 0u) {
-          __builtin_prefetch(base + next_obj + 96u, 0, 1);
+          __builtin_prefetch(Hp(base, next_obj + 96u), 0, 1);
         }
       }
       const uint32_t obj = L32(base, ptr);
@@ -2764,7 +2765,7 @@ inline void DspLowPassSimpleCore(PPCContext& ctx, uint8_t* base, uint32_t dither
   if (a == 1.0f || (mask & ch_mask) == 0u) {
     const uint32_t bytes = uint32_t(int32_t(length) * channels) << 2;
     if (bytes && inbuf != outbuf) {
-      std::memmove(base + outbuf, base + inbuf, bytes);
+      std::memmove(Hp(base, outbuf), Hp(base, inbuf), bytes);
     }
     ctx.r3.s64 = 0;
     return;
@@ -2773,18 +2774,18 @@ inline void DspLowPassSimpleCore(PPCContext& ctx, uint8_t* base, uint32_t dither
   if (a == 0.0f) {
     const uint32_t bytes = uint32_t(int32_t(length) * channels) << 2;
     if (bytes) {
-      std::memset(base + outbuf, 0, bytes);
+      std::memset(Hp(base, outbuf), 0, bytes);
     }
     if (channels > 0) {
-      std::memset(base + self + 320u, 0, size_t(channels) * 8u);
+      std::memset(Hp(base, self + 320u), 0, size_t(channels) * 8u);
     }
     ctx.r3.s64 = 0;
     return;
   }
 
   const float b = Lf32(base, self + 452u);
-  const uint8_t* in_p = base + inbuf;
-  uint8_t* out_p = base + outbuf;
+  const uint8_t* in_p = Hp(base, inbuf);
+  uint8_t* out_p = Hp(base, outbuf);
 
   if (channels == 1 && (mask & 1u) == 1u) {
     float s0 = Lf32(base, self + 320u);
@@ -3027,8 +3028,8 @@ inline void AudioSoftClipperCore(PPCContext& ctx, uint8_t* base, ExpFn&& exp_fn)
   for (int32_t ch = 0; ch < channels; ++ch) {
     const uint32_t ip_addr = L32(base, in_ptrs + uint32_t(ch) * 4u) & ~0xFu;
     const uint32_t op_addr = L32(base, out_ptrs + uint32_t(ch) * 4u) & ~0xFu;
-    const uint8_t* ip = base + ip_addr;
-    uint8_t* op = base + op_addr;
+    const uint8_t* ip = Hp(base, ip_addr);
+    uint8_t* op = Hp(base, op_addr);
 #if defined(__aarch64__)
     const float32x4_t v_drive = vdupq_n_f32(k_drive);
     const float32x4_t v_dry = vdupq_n_f32(k_dry);
@@ -3070,7 +3071,7 @@ inline void DepthSortPrepLoop(uint8_t* base, uint32_t self) {
   for (uint32_t i = 0; i < count; ++i) {
     if (i + 2u < count) {
       const uint32_t p_next = L32(base, arr + (i + 2u) * 4u);
-      __builtin_prefetch(base + p_next, 0, 1);
+      __builtin_prefetch(Hp(base, p_next), 0, 1);
     }
     const uint32_t ptr_elem = L32(base, arr + i * 4u);
     const uint32_t elem = L32(base, ptr_elem);
@@ -3080,30 +3081,30 @@ inline void DepthSortPrepLoop(uint8_t* base, uint32_t self) {
     const uint32_t m2_ea = (mat_obj + 160u) & ~0xFu;
 
 #if defined(__aarch64__)
-    const float32x4_t v = LoadBe4(base + vec_ea);
-    const float32x4_t r0 = LoadBe4(base + m1_ea);
-    const float32x4_t r1 = LoadBe4(base + ((mat_obj + 48u) & ~0xFu));
-    const float32x4_t r2 = LoadBe4(base + ((mat_obj + 64u) & ~0xFu));
-    const float32x4_t r3 = LoadBe4(base + ((mat_obj + 80u) & ~0xFu));
+    const float32x4_t v = LoadBe4(Hp(base, vec_ea));
+    const float32x4_t r0 = LoadBe4(Hp(base, m1_ea));
+    const float32x4_t r1 = LoadBe4(Hp(base, ((mat_obj + 48u) & ~0xFu)));
+    const float32x4_t r2 = LoadBe4(Hp(base, ((mat_obj + 64u) & ~0xFu)));
+    const float32x4_t r3 = LoadBe4(Hp(base, ((mat_obj + 80u) & ~0xFu)));
     float32x4_t t = vmulq_laneq_f32(r0, v, 0);
     t = vfmaq_laneq_f32(t, r1, v, 1);
     t = vfmaq_laneq_f32(t, r2, v, 2);
     t = vfmaq_laneq_f32(t, r3, v, 3);
 
-    const float m0z = Lf32Raw(base + m2_ea + 8u);
-    const float m1z = Lf32Raw(base + ((mat_obj + 176u) & ~0xFu) + 8u);
-    const float m2z = Lf32Raw(base + ((mat_obj + 192u) & ~0xFu) + 8u);
-    const float m3z = Lf32Raw(base + ((mat_obj + 208u) & ~0xFu) + 8u);
+    const float m0z = Lf32Raw(Hp(base, m2_ea + 8u));
+    const float m1z = Lf32Raw(Hp(base, ((mat_obj + 176u) & ~0xFu) + 8u));
+    const float m2z = Lf32Raw(Hp(base, ((mat_obj + 192u) & ~0xFu) + 8u));
+    const float m3z = Lf32Raw(Hp(base, ((mat_obj + 208u) & ~0xFu) + 8u));
     float z = vgetq_lane_f32(t, 0) * m0z;
     z = std::fmaf(vgetq_lane_f32(t, 1), m1z, z);
     z = std::fmaf(vgetq_lane_f32(t, 2), m2z, z);
     z = std::fmaf(vgetq_lane_f32(t, 3), m3z, z);
     Ef32(base, elem + 80u, z);
 #else
-    const float vx = Lf32Raw(base + vec_ea + 0u);
-    const float vy = Lf32Raw(base + vec_ea + 4u);
-    const float vz = Lf32Raw(base + vec_ea + 8u);
-    const float vw = Lf32Raw(base + vec_ea + 12u);
+    const float vx = Lf32Raw(Hp(base, vec_ea + 0u));
+    const float vy = Lf32Raw(Hp(base, vec_ea + 4u));
+    const float vz = Lf32Raw(Hp(base, vec_ea + 8u));
+    const float vw = Lf32Raw(Hp(base, vec_ea + 12u));
     const uint32_t m1_0 = m1_ea;
     const uint32_t m1_1 = (mat_obj + 48u) & ~0xFu;
     const uint32_t m1_2 = (mat_obj + 64u) & ~0xFu;
@@ -3111,16 +3112,16 @@ inline void DepthSortPrepLoop(uint8_t* base, uint32_t self) {
     float t[4];
     for (int lane = 0; lane < 4; ++lane) {
       const uint32_t lo = uint32_t(lane) * 4u;
-      float acc = vx * Lf32Raw(base + m1_0 + lo);
-      acc = std::fmaf(vy, Lf32Raw(base + m1_1 + lo), acc);
-      acc = std::fmaf(vz, Lf32Raw(base + m1_2 + lo), acc);
-      acc = std::fmaf(vw, Lf32Raw(base + m1_3 + lo), acc);
+      float acc = vx * Lf32Raw(Hp(base, m1_0 + lo));
+      acc = std::fmaf(vy, Lf32Raw(Hp(base, m1_1 + lo)), acc);
+      acc = std::fmaf(vz, Lf32Raw(Hp(base, m1_2 + lo)), acc);
+      acc = std::fmaf(vw, Lf32Raw(Hp(base, m1_3 + lo)), acc);
       t[lane] = acc;
     }
-    const float m0z = Lf32Raw(base + m2_ea + 8u);
-    const float m1z = Lf32Raw(base + ((mat_obj + 176u) & ~0xFu) + 8u);
-    const float m2z = Lf32Raw(base + ((mat_obj + 192u) & ~0xFu) + 8u);
-    const float m3z = Lf32Raw(base + ((mat_obj + 208u) & ~0xFu) + 8u);
+    const float m0z = Lf32Raw(Hp(base, m2_ea + 8u));
+    const float m1z = Lf32Raw(Hp(base, ((mat_obj + 176u) & ~0xFu) + 8u));
+    const float m2z = Lf32Raw(Hp(base, ((mat_obj + 192u) & ~0xFu) + 8u));
+    const float m3z = Lf32Raw(Hp(base, ((mat_obj + 208u) & ~0xFu) + 8u));
     float z = t[0] * m0z;
     z = std::fmaf(t[1], m1z, z);
     z = std::fmaf(t[2], m2z, z);

@@ -6862,6 +6862,280 @@ SelectArms::visit(Function *fn)
    return true;
 }
 
+// FH1-nx (2026-12-24, uam patches 21 to 26): the same bits with fewer or cheaper instructions, after the last select pass.
+class ExactForms : public Pass
+{
+public:
+   bool early = false;  // only neverTrue (before SelectArms, which folds selects with a constant mask)
+
+private:
+   virtual bool visit(BasicBlock *);
+   bool selectTest(Instruction *);
+   bool sharedNegative(Instruction *);
+   void clampTop(Instruction *);
+   void query(Instruction *);
+   void neverTrue(Instruction *);
+   void alignedMask(Instruction *);
+
+   BuildUtil bld;
+};
+
+static bool
+isConstant(Instruction *i, ImmediateValue &k)
+{
+   return i && i->op == OP_MOV && !i->getPredicate() && !i->fixed && i->defCount() == 1 && typeSizeof(i->dType) == 4 &&
+          i->def(0).getFile() == FILE_GPR && i->src(0).getFile() == FILE_IMMEDIATE && i->src(0).getImmediate(k);
+}
+
+// Both sides of an equality shifted right by the same count: their unshifted words (the caller masks the low bits).
+static uint32_t
+sameShift(Value *&a, Value *&b)
+{
+   Instruction *x = a->getUniqueInsn(), *y = b->getUniqueInsn();
+   ImmediateValue m, n;
+   if (!x || !y || x->op != OP_SHR || y->op != OP_SHR || x->dType != TYPE_U32 || y->dType != TYPE_U32 ||
+       x->subOp || y->subOp || x->getPredicate() || y->getPredicate() || x->src(0).mod || y->src(0).mod ||
+       x->src(0).getFile() != FILE_GPR || y->src(0).getFile() != FILE_GPR || !x->src(1).getImmediate(m) ||
+       !y->src(1).getImmediate(n) || m.reg.data.u32 != n.reg.data.u32 || !m.reg.data.u32 || m.reg.data.u32 > 31)
+      return 0;
+   for (Instruction *shr : { x, y })
+      for (ValueRef *ref : shr->getDef(0)->uses)
+         if (!ref->getInsn() || ref->getInsn()->op != OP_SET)
+            return 0;  // the shift stays
+   a = x->getSrc(0);
+   b = y->getSrc(0);
+   return m.reg.data.u32;
+}
+
+// Patch 21. ICMP and FCMP compare their third source with zero themselves: a SET that only makes masks for selects is not
+// needed for a compare with zero, and an integer equality is a XOR (full rate, SET is half rate).
+bool
+ExactForms::selectTest(Instruction *set)
+{
+   if (set->getPredicate() || set->defCount() != 1 || set->srcCount() != 2 || set->subOp || set->fixed ||
+       set->flagsDef >= 0 || set->flagsSrc >= 0 || set->def(0).getFile() != FILE_GPR || set->getDef(0)->uses.empty())
+      return false;
+   const bool real = set->sType == TYPE_F32;
+   // shortcut: no FCMP until tools/gpu_microbench shows on the console that it passes integer arms (denormals as floats) unchanged.
+   if (real)
+      return false;
+   CondCode cc = set->asCmp()->setCond;
+   for (ValueRef *ref : set->getDef(0)->uses) {
+      Instruction *u = ref->getInsn();
+      if (!u || u->op != OP_SLCT || u->getSrc(2) != set->getDef(0) || u->src(2).mod || u->getSrc(0) == u->getSrc(2) ||
+          u->getSrc(1) == u->getSrc(2) || isFloatType(u->sType) || isFloatType(u->dType) || typeSizeof(u->dType) != 4 ||
+          (u->asCmp()->setCond != CC_NE && u->asCmp()->setCond != CC_EQ))
+         return false;
+      ImmediateValue arm;
+      if (real && u->src(1).getImmediate(arm) && (arm.reg.data.u32 & 0xfff))
+         return false;  // (FCMP's short immediate is a float's upper bits)
+   }
+
+   ImmediateValue zero;
+   const int z = set->src(1).getImmediate(zero) && !zero.reg.data.u32 ? 1 :
+                 set->src(0).getImmediate(zero) && !zero.reg.data.u32 ? 0 : -1;
+   Value *test;
+   if (real) {
+      if (z < 0 || set->src(z ^ 1).getFile() != FILE_GPR || set->src(z ^ 1).mod.abs() || (cc & 7) == 0 || (cc & 7) == 7 ||
+          cc > CC_GEU)
+         return false;
+      if ((z == 0) != bool(set->src(z ^ 1).mod.neg()))
+         cc = reverseCondCode(cc);
+      test = set->getSrc(z ^ 1);
+   } else {
+      if ((cc != CC_EQ && cc != CC_NE) || typeSizeof(set->sType) != 4 || set->src(0).mod || set->src(1).mod ||
+          set->src(0).getFile() != FILE_GPR)
+         return false;
+      if (z == 1) {
+         test = set->getSrc(0);
+      } else {
+         Value *a = set->getSrc(0), *b = set->getSrc(1);
+         const uint32_t shift = set->src(1).getFile() == FILE_GPR ? sameShift(a, b) : 0;
+         bld.setPosition(set, false);
+         test = bld.mkOp2v(OP_XOR, TYPE_U32, bld.getSSA(), a, b);
+         if (shift)
+            test = bld.mkOp2v(OP_AND, TYPE_U32, bld.getSSA(), test, bld.mkImm(~0u << shift));
+      }
+   }
+   while (!set->getDef(0)->uses.empty()) {
+      CmpInstruction *u = (*set->getDef(0)->uses.begin())->getInsn()->asCmp();
+      const bool inverse = u->setCond == CC_EQ;  // (the first side is for a mask of 0)
+      u->setSrc(2, test);
+      if (real) {
+         u->setCond = static_cast<CondCode>(inverse ? cc ^ 15 : cc);  // with unordered: NaN goes to the other side too
+         u->sType = u->dType = TYPE_F32;
+         u->ftz = set->ftz;
+      } else {
+         u->setCond = inverse ? inverseCondCode(cc) : cc;
+      }
+   }
+   return true;
+}
+
+// Patch 22. A constant whose negative an earlier instruction of the block already loads (+-FLT_MAX around a division, +-0.5,
+// +-1) is that register with the NEG modifier: the same bits.
+bool
+ExactForms::sharedNegative(Instruction *mov)
+{
+   ImmediateValue k, n;
+   if (!isConstant(mov, k) || !(k.reg.data.u32 & 0x7f800000) || (k.reg.data.u32 & 0x7fffffff) > 0x7f800000)
+      return false;  // (no zero, denormal or NaN)
+   Value *const v = mov->getDef(0);
+   if (v->uses.empty())
+      return false;
+   Instruction *other = NULL;
+   for (Instruction *i = mov->prev; i && !other; i = i->prev)
+      if (isConstant(i, n) && n.reg.data.u32 == (k.reg.data.u32 ^ 0x80000000))
+         other = i;
+   if (!other)
+      return false;
+   const Modifier neg(NV50_IR_MOD_NEG);
+   for (ValueRef *ref : v->uses) {
+      Instruction *u = ref->getInsn();
+      if (!u || u->bb != mov->bb || u->sType != TYPE_F32)
+         return false;
+      switch (u->op) {
+      case OP_ADD: case OP_SUB: case OP_MUL: case OP_MAD: case OP_FMA: case OP_MIN: case OP_MAX: case OP_SET:
+         break;
+      default:
+         return false;
+      }
+      for (int s = 0; u->srcExists(s); ++s)
+         if (u->getSrc(s) == v && (u->src(s).isIndirect(0) || u->src(s).mod.abs() ||
+                                   !prog->getTarget()->isModSupported(u, s, neg)))
+            return false;
+   }
+   while (!v->uses.empty()) {
+      ValueRef *ref = *v->uses.begin();
+      ref->mod = ref->mod ^ neg;
+      ref->set(other->getDef(0));
+   }
+   return true;
+}
+
+// Patch 23. sat(x * min(max(r, k), FLT_MAX)), x no denormal, 0 * anything = 0: any other x times FLT_MAX is past 1 on either
+// side (the smallest normal gives 4), as it is times infinity, and the max leaves no NaN. So the min does nothing there.
+void
+ExactForms::clampTop(Instruction *min)
+{
+   ImmediateValue k;
+   if (min->dType != TYPE_F32 || min->getPredicate() || min->src(0).mod || min->src(1).mod)
+      return;
+   const int s = isConstant(min->getSrc(1)->getUniqueInsn(), k) && k.reg.data.u32 == 0x7f7fffff ? 0 :
+                 isConstant(min->getSrc(0)->getUniqueInsn(), k) && k.reg.data.u32 == 0x7f7fffff ? 1 : -1;
+   Instruction *max = s < 0 ? NULL : min->getSrc(s)->getUniqueInsn();
+   if (!max || max->op != OP_MAX || max->dType != TYPE_F32 || max->getPredicate() || max->defCount() != 1)
+      return;
+   bool number = false;
+   for (int m = 0; m < 2; ++m)
+      number |= max->src(m).getFile() == FILE_GPR && isConstant(max->getSrc(m)->getUniqueInsn(), k) &&
+                (k.reg.data.u32 & 0x7fffffff) <= 0x7f800000;
+   if (!number)
+      return;
+   for (ValueRef *ref : min->getDef(0)->uses) {
+      Instruction *u = ref->getInsn();
+      if (!u || u->op != OP_MUL || u->dType != TYPE_F32 || !u->saturate || !u->dnz || u->postFactor)
+         return;
+      Instruction *x = u->getSrc(u->getSrc(0) == min->getDef(0) ? 1 : 0)->getUniqueInsn();
+      if (!x || x->dType != TYPE_F32 || prog->getType() == Program::TYPE_COMPUTE ||
+          (x->op != OP_ADD && x->op != OP_SUB && x->op != OP_MIN && x->op != OP_MAX))
+         return;  // (NVC0LegalizeSSA::handleFTZ makes these flush denormals)
+   }
+   min->def(0).replace(min->getSrc(s), false);
+}
+
+// Patch 24. A texture's size as a float and back is the size (at most 16 bits). The TXQ's level 0 stays in a register: from
+// RZ the console returned wrong sizes (2026-12-24).
+void
+ExactForms::query(Instruction *i)
+{
+   Instruction *f = i->getSrc(0)->getUniqueInsn();
+   if (i->dType != TYPE_S32 && i->dType != TYPE_U32)
+      return;
+   if (i->sType != TYPE_F32 || i->src(0).mod || i->getPredicate() || i->saturate || !f || f->op != OP_CVT ||
+       f->dType != TYPE_F32 || (f->sType != TYPE_U32 && f->sType != TYPE_S32) || f->subOp || f->src(0).mod ||
+       f->saturate || f->getPredicate() || f->src(0).getFile() != FILE_GPR)
+      return;
+   Instruction *q = f->getSrc(0)->getUniqueInsn();
+   if (q && q->op == OP_TXQ && q->asTex()->tex.query == TXQ_DIMS)
+      i->def(0).replace(f->getSrc(0), false);
+}
+
+// Patch 25. 0 < -|x| is false for every x, NaN too.
+void
+ExactForms::neverTrue(Instruction *set)
+{
+   ImmediateValue zero;
+   if (set->getPredicate() || set->defCount() != 1 || set->srcCount() != 2 || set->subOp || set->fixed ||
+       set->flagsDef >= 0 || set->flagsSrc >= 0 || set->def(0).getFile() != FILE_GPR || set->sType != TYPE_F32 ||
+       set->asCmp()->setCond != CC_LT || !set->src(0).getImmediate(zero) || zero.reg.data.u32 << 1 ||
+       set->src(1).mod != Modifier(NV50_IR_MOD_NEG | NV50_IR_MOD_ABS))
+      return;
+   bld.setPosition(set, false);
+   Value *const no = bld.loadImm(NULL, uint32_t(0));
+   for (Value *v = set->getDef(0); !v->uses.empty();) {
+      ValueRef *ref = *v->uses.begin();
+      Instruction *u = ref->getInsn();
+      if (u->op == OP_MOV && !ref->mod)
+         u->setSrc(0, bld.mkImm(uint32_t(0)));
+      else
+         ref->set(no);
+   }
+}
+
+// Patch 26. A mask of the low bits that are 0 already: (a << 2) + (b & ~3) needs no & ~3 (a fetch's address).
+void
+ExactForms::alignedMask(Instruction *i)
+{
+   ImmediateValue mask, shift, low;
+   if (typeSizeof(i->dType) != 4 || i->getPredicate() || i->src(0).mod || i->src(1).mod ||
+       i->src(0).getFile() != FILE_GPR || !i->src(1).getImmediate(mask) || !mask.reg.data.u32)
+      return;
+   const uint32_t cleared = ~mask.reg.data.u32;
+   Instruction *sum = i->getSrc(0)->getUniqueInsn();
+   if ((cleared & (cleared + 1)) || !sum || sum->op != OP_SHLADD || sum->getPredicate() || sum->defCount() != 1 ||
+       sum->src(0).mod || sum->src(2).mod || !sum->src(1).getImmediate(shift) || shift.reg.data.u32 > 31 ||
+       (cleared >> shift.reg.data.u32))
+      return;
+   Instruction *base = sum->src(2).getFile() == FILE_GPR ? sum->getSrc(2)->getUniqueInsn() : NULL;
+   if (!base || base->op != OP_AND || base->getPredicate() || base->src(0).mod || base->src(1).mod ||
+       !base->src(1).getImmediate(low) || (low.reg.data.u32 & cleared))
+      return;
+   i->def(0).replace(i->getSrc(0), false);
+}
+
+bool
+ExactForms::visit(BasicBlock *bb)
+{
+   if (early) {
+      for (Instruction *i = bb->getEntry(); i; i = i->next)
+         if (i->op == OP_SET)
+            neverTrue(i);
+      return true;
+   }
+   for (Instruction *i = bb->getEntry(), *next; i; i = next) {
+      next = i->next;
+      if (i->op == OP_SET) {
+         if (selectTest(i))
+            delete_Instruction(prog, i);
+      } else if (i->op == OP_MIN) {
+         clampTop(i);
+      } else if (i->op == OP_CVT) {
+         query(i);
+      } else if (i->op == OP_AND) {
+         alignedMask(i);
+      }
+   }
+   for (Instruction *i = bb->getEntry(), *next; i; i = next) {
+      next = i->next;
+      if (sharedNegative(i))
+         delete_Instruction(prog, i);
+   }
+   return true;
+}
+
+// =============================================================================
+
 bool
 Program::optimizeSSA(int level)
 {
@@ -6930,6 +7204,12 @@ Program::optimizeSSA(int level)
       if (dump)
          fprintf(stderr, "REMAT %u\n", remat.cloned);
    }
+   if (level >= 2 && getTarget()->getChipset() >= NVISA_GM107_CHIPSET) {  // FH1-nx (uam patch 25)
+      ExactForms never;
+      never.early = true;
+      if (!never.run(this, false, true))
+         return false;
+   }
    if (level >= 2 && !(banjoFlags & 33554432)) {  // Port 539, pgr3-nx (2026-12-03): select arms (on unless the flag is set)
       SelectArms arms;
       for (ArrayList::Iterator fi = allFuncs.iterator(); !fi.end(); fi.next())
@@ -6939,6 +7219,9 @@ Program::optimizeSSA(int level)
          fprintf(stderr, "SELARMS %u\n", arms.folded);
    }
    if (level >= 2 && getTarget()->getChipset() >= NVISA_GM107_CHIPSET && !(banjoFlags & 2147483648u)) {  // pgr3-nx (patch 16)
+      ExactForms forms;
+      if (!forms.run(this, false, true))
+         return false;
       ConversionFold fold;
       fold.masks = true;
       if (!fold.run(this, false, true))

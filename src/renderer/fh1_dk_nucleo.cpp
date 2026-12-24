@@ -11,10 +11,12 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
 REXCVAR_DEFINE_BOOL(fh1_dk_subida_con_cache, true, "FH1",
                     "The upload ring (vertices, indices, constants) in CPU-cached memory, flushed before each submit "
@@ -48,9 +50,15 @@ namespace {
 // The room the heap has at its top for a new memory block: what sbrk can still give, O(1). deko3d makes its blocks with
 // memalign in newlib's heap and ends the process when one does not fit (renut-nx's console had 577 MB free in 170,000 small
 // pieces with no 32 MB one, and carved a region for its big blocks); this says how near that is.
+// On the Switch 2 malloc is libounce's mimalloc: sbrk, fake_heap_end and mallinfo say nothing of its heap (all read 0, and
+// no image was ever made: the first console run was a black screen, 2026-12-22).
 uint64_t SitioEnElHeap() {
+#if defined(__SWITCH2__)
+  return heapGetFreeSize();
+#else
   const char* const brk = static_cast<const char*>(sbrk(0));
   return fake_heap_end > brk ? uint64_t(fake_heap_end - brk) : 0;
+#endif
 }
 
 FuncionRegistro g_escribir = nullptr;
@@ -234,6 +242,12 @@ void Dispositivo::EsperarInactiva() {
 }
 
 int Dispositivo::Adquirir(DkSwapchain cadena) {
+#if defined(__SWITCH2__)
+  // drako3d hands images out through VI2, and its acquire changes the state its present uses: one lock for both.
+  std::lock_guard<std::mutex> cerrojo(candado_);
+  ComprobarCola("acquiring a swapchain image");
+  return dkQueueAcquireImage(cola_, cadena);
+#else
   // The acquire may wait for the window to give an image back: without the queue lock, so the ring thread can keep
   // submitting; only the GPU wait for that image goes into the queue.
   int imagen = 0;
@@ -243,6 +257,7 @@ int Dispositivo::Adquirir(DkSwapchain cadena) {
   ComprobarCola("waiting for a swapchain image");
   dkQueueWaitFence(cola_, &valla);
   return imagen;
+#endif
 }
 
 void Dispositivo::Presentar(DkSwapchain cadena, int imagen) {
@@ -666,6 +681,16 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
   // deko3d ends the process when its own memalign finds no room, so the chunk's memory is taken here and given to it: no
   // piece long enough, or too little left for the CPU side, and the creation fails softly (the caller skips the draw).
   const uint64_t sitio_heap = SitioEnElHeap();
+#if defined(__SWITCH2__)
+  // The allocator itself says whether the block fits with 64 MB over for the CPU side: mallinfo and sbrk read 0 there.
+  void* prueba = std::aligned_alloc(DK_MEMBLOCK_ALIGNMENT, size_t(bytes) + (size_t(64) << 20));
+  asm volatile("" : "+r"(prueba));  // GCC removes an allocation that is only freed, and takes it as made
+  std::free(prueba);
+  const bool cabe = prueba != nullptr;
+  Registro("[dk] heap before image chunk %zu (%u KiB): %llu MB free of %llu%s", sitio, bytes >> 10,
+           (unsigned long long)(sitio_heap >> 20), (unsigned long long)(heapGetTotalSize() >> 20),
+           cabe ? "" : ", in pieces too small");
+#else
   bool cabe = true;
   if (sitio_heap < uint64_t(bytes) + (uint64_t(64) << 20)) {
     const struct mallinfo mi = mallinfo();  // under malloc's lock (a few ms): only when the top is nearly gone
@@ -676,6 +701,7 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
   } else {
     Registro("[dk] heap before image chunk %zu: %llu MB at the top", sitio, (unsigned long long)(sitio_heap >> 20));
   }
+#endif
   Trozo t;
   t.memoria = cabe ? memalign(DK_MEMBLOCK_ALIGNMENT, bytes) : nullptr;
   if (!t.memoria) {
@@ -898,18 +924,44 @@ void Presentacion::Crear(Dispositivo& disp, uint32_t ancho, uint32_t alto, uint3
   lm.dimensions[1] = alto;
   DkImageLayout disposicion;
   dkImageLayoutInitialize(&disposicion, &lm);
+#if defined(__SWITCH2__)
+  // Each image is registered with the display by itself, by pages.
+  const uint32_t alineacion = std::max<uint32_t>(dkImageLayoutGetAlignment(&disposicion), DK_MEMBLOCK_ALIGNMENT);
+#else
   const uint32_t alineacion = dkImageLayoutGetAlignment(&disposicion);
+#endif
   const uint32_t bytes = Alinear(uint32_t(dkImageLayoutGetSize(&disposicion)), alineacion);
   Registro("[dk] creating the swapchain: %u RGBA8 images of %ux%u", kImagenes, ancho, alto);
-  memoria_ = disp.CrearBloque(kImagenes * bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image,
-                              "swapchain images");
+  // Switch Frame Tap finds the swapchain as the memory map entry of exactly its size (docs/switch-frame-tap.md). The kernel
+  // joins neighbouring GPU memory into one entry, so the block has memory the GPU never gets on both sides.
+  constexpr uint32_t kMargen = 64u << 10;
+  const uint32_t total = Alinear(kImagenes * bytes, DK_MEMBLOCK_ALIGNMENT);
+#if !defined(__SWITCH2__)  // the tool is the Switch 1's
+  respaldo_ = memalign(kMargen, total + 2 * kMargen);
+#endif
+  void* const memoria = respaldo_ ? static_cast<uint8_t*>(respaldo_) + kMargen : nullptr;  // null: deko3d's own
+  memoria_ = disp.CrearBloque(total, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "swapchain images", memoria);
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // not in the PC benchmark either, which has no system calls
+  MemoryInfo info{};
+  u32 pagina = 0;
+  if (memoria && R_SUCCEEDED(svcQueryMemory(&info, &pagina, reinterpret_cast<u64>(memoria)))) {
+    Registro("[dk] swapchain block: %u bytes, memory map entry %llu bytes (equal: Switch Frame Tap can find it)", total,
+             static_cast<unsigned long long>(info.size));
+  }
+#endif
   const DkImage* imagenes[kImagenes];
   for (uint32_t i = 0; i < kImagenes; ++i) {
     dkImageInitialize(&imagenes_[i], &disposicion, memoria_, i * bytes);
     imagenes[i] = &imagenes_[i];
   }
   cadena_ = disp.CrearCadena(ventana_, imagenes, kImagenes);
+#if defined(__SWITCH2__)
+  // Every refresh, with a variable refresh rate where the screen has one (a swap interval would turn that off).
+  const Result vrr = nwindowSetFrameRates(ventana_, 0, 0, true);
+  Registro("[dk] variable refresh rate requested: 0x%X", vrr);
+#else
   dkSwapchainSetSwapInterval(cadena_, intervalo);
+#endif
 }
 
 void Presentacion::Destruir() {
@@ -922,19 +974,66 @@ void Presentacion::Destruir() {
   }
   disp_->DestruirCadena(cadena_);
   disp_->DestruirBloque(memoria_);
+  std::free(respaldo_);
   cadena_ = nullptr;
   memoria_ = nullptr;
+  respaldo_ = nullptr;
   ventana_ = nullptr;
 }
 
 int Presentacion::Adquirir() { return disp_->Adquirir(cadena_); }
 
-void Presentacion::Presentar(int imagen) { disp_->Presentar(cadena_, imagen); }
+namespace {
+std::atomic<uint32_t> g_hz_pantalla{60};
+
+#if defined(__SWITCH2__)
+// After a present, on the thread that made it. The system changes the mode some time after the request, on docking, and
+// when it wants to: the interval libounce presents with follows it. The log says each change, with VRR's state.
+void MirarPantalla(NWindow* ventana) {
+  u16 numerador = 0, denominador = 0;
+  if (R_SUCCEEDED(nwindowGetPresentInterval(ventana, &numerador, &denominador)) && numerador && denominador) {
+    g_hz_pantalla.store(std::clamp<uint32_t>(denominador / numerador, 60, 120), std::memory_order_relaxed);
+  }
+  static uint64_t mirado_ns = 0;
+  static u32 hz_dicho = 0;
+  static bool vrr_dicho = false;
+  const uint64_t ahora = AhoraNs();
+  if (ahora - mirado_ns < 1'000'000'000ull) {
+    return;
+  }
+  mirado_ns = ahora;
+  Vi2Display* pantalla = nullptr;
+  u32 hz = 0;
+  bool vrr = false;
+  if (R_SUCCEEDED(nwindowGetVi2Display(ventana, &pantalla)) &&
+      R_SUCCEEDED(vi2QueryDisplayRefreshRate(pantalla, &hz, &vrr)) && (hz != hz_dicho || vrr != vrr_dicho)) {
+    hz_dicho = hz;
+    vrr_dicho = vrr;
+    Registro("[dk] the screen runs at %u Hz, variable refresh rate %s", hz, vrr ? "on" : "off");
+  }
+}
+#endif
+}  // namespace
+
+void Presentacion::Presentar(int imagen) {
+  disp_->Presentar(cadena_, imagen);
+#if defined(__SWITCH2__)
+  MirarPantalla(ventana_);
+#endif
+}
+
+uint32_t HzDePantalla() { return g_hz_pantalla.load(std::memory_order_relaxed); }
 
 void TamanoDePantalla(uint32_t& ancho, uint32_t& alto) {
+#if defined(__SWITCH2__)
+  // The console's own screen is 1920x1080 too.
+  ancho = 1920;
+  alto = 1080;
+#else
   const bool sobremesa = appletGetOperationMode() == AppletOperationMode_Console;
   ancho = sobremesa ? 1920 : 1280;
   alto = sobremesa ? 1080 : 720;
+#endif
 }
 
 }  // namespace fh1::deko

@@ -784,7 +784,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       // its values before the bias, so the pairing the game uses (resolve -2, fetch +2) comes out right. Another
       // pairing gets a copy scaled by 2^(bias + exp_adjust), made once per resolve.
       const int32_t ajuste = int32_t(((f[3] >> 13) & 0x3F) << 26) >> 26;
-      const bool escalable = !resuelta->profundidad &&
+      const bool escalable = !resuelta->EsZ() &&
                              (resuelta->formato == DkImageFormat_RGBA16_Float ||
                               resuelta->formato == DkImageFormat_RG16_Float ||
                               resuelta->formato == DkImageFormat_R32_Float ||
@@ -805,10 +805,15 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       // Resolved textures report their size like any other (without it the shadow PCF taps collapse).
       ancho_out = resuelta->ancho;
       alto_out = resuelta->alto;
-      if (resuelta->profundidad) {
+      if (resuelta->EsZ()) {
         // FH1-nx: a color fetch of a depth resolve reads the raw word as bytes (the motion blur).
         static const bool como_bytes = REXCVAR_GET(fh1_dk_profundidad_como_bytes);
         if (como_bytes && (formato_fetch == 6 || formato_fetch == 50)) {
+          if (resuelta->z_en_color) {
+            if (const ImagenDk* z24 = DevolverProfundidad(base & 0x1FFFFFFF)) {
+              resuelta = z24;
+            }
+          }
           if (const ImagenDk* bytes = ResueltaBytesProfundidad(base & 0x1FFFFFFF, *resuelta)) {
             puntual = true;
             ancho_out = bytes->ancho;
@@ -987,10 +992,10 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       caras[c] = TexturaResuelta(uint32_t((dir_base + c * zancada_cara) & 0x1FFFFFFF));
       // FH1-nx: any color format the six share. Require exact face dimensions so a stale unrelated 2D render target
       // (e.g. 512x288) that happened to share address 0 with a 64x64 static cubemap does not falsely match face 0.
-      resueltas = caras[c] && !caras[c]->profundidad && caras[c]->formato == caras[0]->formato &&
+      resueltas = caras[c] && !caras[c]->EsZ() && caras[c]->formato == caras[0]->formato &&
                   caras[c]->ancho == ancho && caras[c]->alto == alto;
     }
-    if (!resueltas && caras[0] && !caras[0]->profundidad && caras[0]->ancho == ancho && caras[0]->alto == alto &&
+    if (!resueltas && caras[0] && !caras[0]->EsZ() && caras[0]->ancho == ancho && caras[0]->alto == alto &&
         !cubo_sin_caras_avisado_) {
       // Once: what the faces were, for a cube whose first face matched in size but the rest do not make a cube.
       cubo_sin_caras_avisado_ = true;
@@ -1021,7 +1026,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
         for (uint32_t c = 0; c < 6 && completo; ++c) {
           const ImagenDk* m = TexturaResuelta(
               uint32_t((dir_mips + regiones[s].desplazamiento + c * regiones[s].zancada) & 0x1FFFFFFF));
-          completo = m && !m->profundidad && m->formato == caras[0]->formato && m->ancho >= w && m->alto >= h;
+          completo = m && !m->EsZ() && m->formato == caras[0]->formato && m->ancho >= w && m->alto >= h;
           niveles_caras[s][c] = m;
         }
         if (!completo) {

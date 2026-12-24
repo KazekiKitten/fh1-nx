@@ -86,6 +86,7 @@ void RexSwitchSystemCoreDescribe(char* out, size_t out_len) {
   if (out && out_len) std::snprintf(out, out_len, "linux-bench host cores");
 }
 bool RexSwitchCoreIdleSample(int, unsigned long long*, unsigned long long*) { return false; }
+void RexSwitchSampleCoreIdle(void) {}
 uint32_t RexSwitchCaptureButtonPresses() { return 0; }
 bool RexSwitchWantCaptureButton(bool) { return false; }
 bool RexSwitchSetCurrentThreadPriorityOk(int) { return true; }

@@ -2,6 +2,7 @@
 // Works for both Base Retail Disc (FH1_IS_TITLE_UPDATE_V4 == 0) and TU4 (FH1_IS_TITLE_UPDATE_V4 == 1).
 
 #include "fh1_re_fixes.h"
+#include "fh1_mem_invitado.h"
 #include "fh1_tu4_addresses.h"
 #include "live/guest_memory_nx.h"
 #include "live/readback_wait.h"
@@ -103,8 +104,8 @@ void PatchMotionBlurStencilThreshold() {
       continue;
     }
     if (!run_start) continue;
-    const uint8_t* begin = base + run_start;
-    const uint8_t* end = base + page;
+    const uint8_t* begin = fh1::Host(base, run_start);
+    const uint8_t* end = fh1::Host(base, page);
     for (const uint8_t* p = begin; p + sizeof(pattern) <= end; p += 4) {
       if (std::memcmp(p, pattern, sizeof(pattern)) != 0) continue;
       const uint32_t addr = run_start + uint32_t(p - begin) + 7u * 4u;
@@ -114,7 +115,7 @@ void PatchMotionBlurStencilThreshold() {
           h->Protect(addr & ~(kPage - 1u), kPage,
                      rex::memory::kMemoryProtectRead | rex::memory::kMemoryProtectWrite)) {
         const uint8_t half[4] = {0x3F, 0x00, 0x00, 0x00};  // 0.5f
-        std::memcpy(base + addr, half, 4);
+        std::memcpy(fh1::Host(base, addr), half, 4);
         h->Protect(addr & ~(kPage - 1u), kPage, old_protect);
         REXLOG_INFO("[fh1-re] motion blur: stencil threshold at {:08X} patched to 0.5", addr);
         ++patched;

@@ -32,6 +32,8 @@
 #include <rex/ppc/intrinsics.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_82413240);
 extern "C" REX_FUNC(__imp__sub_82415EA8);
 extern "C" REX_FUNC(__imp__sub_82415D50);
@@ -71,10 +73,10 @@ constexpr uint64_t kReservaThunks = 0x10000ull;
 constexpr uint32_t kAddrAdd140 = 0x82C09C08u;
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
   return base + a;
 #else
-  if (a < 0xE0000000u) [[likely]] return base + a;
+  if (a < fh1::kFinLlano) [[likely]] return base + a;
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
 #endif
 }
@@ -82,10 +84,10 @@ inline uint8_t* Hp(uint8_t* base, uint32_t a) {
 inline bool UnaRegion(uint32_t a, uint32_t n) {
   if (n == 0) return true;
   const uint64_t ultimo = uint64_t(a) + n - 1;
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
   return ultimo <= 0xFFFFFFFFull;
 #else
-  if (ultimo < 0xE0000000ull) [[likely]] return true;
+  if (ultimo < fh1::kFinLlano) [[likely]] return true;
   return ultimo <= 0xFFFFFFFFull &&
          rex::memory::detail::PhysicalHostOffset(a) ==
              rex::memory::detail::PhysicalHostOffset(uint32_t(ultimo));

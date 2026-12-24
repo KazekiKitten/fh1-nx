@@ -197,6 +197,38 @@ process per shader.
    DKSH were byte-identical before and after (the scratchpad's uam_same.py). MAKO's FP16 form
    (`shaders/host/ui_upscale_mako_fp16_ps.deko3d.glsl`): 356 instructions to 292 (48 registers), eight TEXS.F16.
 
+20. **Loops that never come back** (FH1-nx, 2026-12-24; `mesa-imported/glsl/opt_redundant_jumps.cpp`,
+   `opt_constant_propagation.cpp`): Mesa makes a `switch` and a `do { } while (false)` a loop, so constants from before it did not
+   go in and every `break` cost PBK / PCNT / BRK. A loop whose every path leaves in its first pass is now its body: the code after
+   an `if` that breaks moves into the arm that goes on (at most 4 deep, for the hardware's branch stack; a `break` that would need
+   code twice stays a loop, and so does one under a float compare, which Mesa would invert: wrong for a NaN). The same
+   instructions run in the same order for the same pixels. Test of 20 to 26: `tools/tests/uam_exact_forms_test.py`, with the
+   IR interpreter `tools/uam_ir_equiv.py` (old uam against new) and `tools/uam_hazards.py` (the final code's waits).
+
+21. **Selects test a register themselves** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): ICMP and FCMP
+   compare their third source with zero; a SET whose mask only selects read is dropped for a compare with zero (`x > 0 ? a : b`
+   is one FCMP, NaN on the side it was), and an integer equality becomes the XOR of its sides (full rate; SET is half rate),
+   over the unshifted words when both sides were shifted right alike.
+   The FCMP half is off (an early return): not proven on the console that integer arms pass through it unchanged.
+
+22. **One register for a constant and its negative** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): +-FLT_MAX
+   around every division, +-0.5 and +-1: the second MOV32I goes and its readers (ADD, MUL, MAD, MIN, MAX, SET of f32) take the
+   first with the NEG modifier. Within a block only.
+
+23. **No upper clamp under a saturated product** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `sat(x *
+   min(max(r, k), FLT_MAX))`: with FMZ and an x that is no denormal the product is 0, or past 1 on the same side with infinity
+   as with FLT_MAX, so the FMNMX goes. The max stays (NaN).
+
+24. **Texture sizes** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `int(float(textureSize))` is the TXQ's
+   register (at most 16 bits: exact as a float). The level 0 stays a MOV: a first version read it from RZ, and the console
+   returned wrong sizes (black world, shapes over the screen; 2026-12-24). `tools/uam_hazards.py` rejects a TXQ from RZ.
+
+25. **`0 < -|x|` is false** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): for NaN too: 0 before the select
+   passes, which then fold the selects (and a level of detail that becomes 0 makes the fetch a TEX.LZ, as a 0 in the text).
+
+26. **Aligned addresses are not masked again** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `((a << 2) + (b & ~3))
+   & ~3`, each vertex fetch's address: the last mask goes.
+
 PC-only test switches of the tool (environment; never read on the console): `UAM_SCHED` (the latencies), `UAM_SCHED_CHECK`,
 `UAM_DUAL_ISSUE` (pairs of instructions: 0.5 % on the console and wrong pixels in 7 of 24 shaders: keep it off) and
 `UAM_NO_CUBE_NORM` (a cube map coordinate not normalised: 77 million pixels differ: the hardware needs it).

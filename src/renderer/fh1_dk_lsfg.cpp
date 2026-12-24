@@ -1,11 +1,12 @@
 // FH1-nx: LSFG 2x frame generation at presentation over lsfg-deko3d (GPL-3.0-or-later).
-// Ported from renut_nx_ultimate_base/app/src/renut_engine/gpu/backend/lsfg_present.cpp (Ports 731-733, 742, 750)
+// Ported from renut_nx_ultimate_base/app/src/renut_engine/gpu/backend/lsfg_present.cpp (Ports 731-733, 742, 750, 902, 903)
 // and adapted to FH1-nx's deko3d presenter (separate compute queue with maxConcurrentComputeJobs=512 + 64 KiB scratch,
 // uncompressed swapchain with Usage2DEngine, libnx Thread PresentWorker, restore swap interval 0 on Drain).
 
 #include "fh1_dk_lsfg.h"
 
 #include "fh1_ajustes_graficos.h"
+#include "fh1_dk_lsfg_olas.h"
 #include "fh1_dk_nucleo.h"
 #include "live/switch_keyboard.h"
 
@@ -39,6 +40,7 @@
 #include <vector>
 
 REXCVAR_DECLARE(std::string, fh1_lsfg_folder);
+REXCVAR_DECLARE(int32_t, fh1_lsfg_flow);
 REXCVAR_DECLARE(int32_t, fh1_lsfg_max_height);
 
 namespace fh1::deko::lsfg {
@@ -55,12 +57,8 @@ static_assert(backend::max_storage_slots <= DK_NUM_IMAGE_BINDINGS);
 
 constexpr uint64_t kMemoryBudget = 128ull * 1024 * 1024;
 constexpr uint64_t kMinHeapHeadroomBytes = 96ull * 1024 * 1024;
-constexpr uint8_t kHazardRead = 1;
-constexpr uint8_t kHazardWritten = 2;
 constexpr uint32_t kSlices = 4;
 constexpr uint32_t kSliceSize = 256 * 1024;
-constexpr uint32_t kMaxGens = 1;  // x2 only
-constexpr uint32_t kFlowDivisor = 4;  // Switch default (colosia-nx / renut-ultimate)
 
 std::atomic<bool> g_active{false};
 std::atomic<int> g_hold_fps{0};
@@ -70,10 +68,16 @@ std::atomic<uint32_t> g_failed_mode_tag{0};  // (quality ? 2 : 1) when shader ca
 
 uint64_t NowNs() { return armTicksToNs(armGetSystemTick()); }
 
-uint32_t AlignUp(uint32_t v, uint32_t a) { return (v + a - 1) & ~(a - 1); }
-
 [[noreturn]] void Fail(const std::string& why) { throw std::runtime_error(why); }
 std::string ErrName(::lsfg::ErrorCode code) { return std::string(::lsfg::error_name(code)); }
+
+void CheckHeap() {
+  const uint64_t headroom = fh1::deko::Nucleo::SitioEnElHeapBytes();
+  if (headroom < kMinHeapHeadroomBytes) {
+    Fail("low heap headroom (" + std::to_string(headroom >> 20) + " MiB < " +
+         std::to_string(kMinHeapHeadroomBytes >> 20) + " MiB)");
+  }
+}
 
 std::string PortFolder() {
   return rex::filesystem::GetExecutableFolder().generic_string();
@@ -95,22 +99,15 @@ std::vector<std::string> CacheDirectories(bool performance) {
 }
 
 struct Block {
+  Dispositivo& device;
   DkMemBlock block = nullptr;
-  Block() = default;
-  Block(DkDevice dev, uint32_t size, uint32_t flags) {
-    DkMemBlockMaker m;
-    dkMemBlockMakerDefaults(&m, dev, AlignUp(std::max<uint32_t>(size, 1), DK_MEMBLOCK_ALIGNMENT));
-    m.flags = flags;
-    block = dkMemBlockCreate(&m);
+  Block(Dispositivo& dev, uint32_t size, uint32_t flags)
+      : device(dev), block(dev.CrearBloque(std::max<uint32_t>(size, 1), flags, "lsfg")) {
     if (!block) {
       Fail("out of memory");
     }
   }
-  ~Block() {
-    if (block) {
-      dkMemBlockDestroy(block);
-    }
-  }
+  ~Block() { device.DestruirBloque(block); }
   Block(const Block&) = delete;
   Block& operator=(const Block&) = delete;
   void* cpu() const { return dkMemBlockGetCpuAddr(block); }
@@ -151,13 +148,11 @@ struct OwnImage {
   DkImage image{};
   uint32_t w = 0, h = 0;
 
-  OwnImage(DkDevice dev, uint32_t width, uint32_t height, DkImageFormat format = DkImageFormat_RGBA8_Unorm)
-      : w(width), h(height) {
+  OwnImage(Dispositivo& dev, uint32_t width, uint32_t height) : w(width), h(height) {
     DkImageLayoutMaker m;
-    dkImageLayoutMakerDefaults(&m, dev);
-    m.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine |
-              (format == DkImageFormat_RGBA8_Unorm ? uint32_t(DkImageFlags_UsageLoadStore) : 0u);
-    m.format = format;
+    dkImageLayoutMakerDefaults(&m, dev.dispositivo());
+    m.flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine | DkImageFlags_UsageLoadStore;
+    m.format = DkImageFormat_RGBA8_Unorm;
     m.dimensions[0] = width;
     m.dimensions[1] = height;
     dkImageLayoutInitialize(&layout, &m);
@@ -169,18 +164,17 @@ struct OwnImage {
 
 class FrameGen {
  public:
-  FrameGen(DkDevice dev, uint32_t width, uint32_t height, uint32_t flow, bool performance, uint32_t generated_frames)
+  // `fuentes`: the two images the real frames are drawn into by turns, the next frame's first. At the generator's size
+  // they are its history images; otherwise it keeps two of its own, blitted into.
+  FrameGen(Dispositivo& dev, uint32_t width, uint32_t height, uint32_t flow, bool performance,
+           const std::array<const OwnImage*, graph::history_image_count>& fuentes)
       : device_(dev), w_(width), h_(height) {
     config_.performance = performance;
-    config_.generated_frames = std::clamp(generated_frames, 1u, graph::max_generated_frames);
+    config_.generated_frames = 1;  // x2 only
     config_.flow_numerator = 1;
-    config_.flow_denominator = flow >= 3 ? 4u : flow >= 2 ? 2u : 1u;
+    config_.flow_denominator = flow;
 
-    const uint64_t headroom = fh1::deko::Nucleo::SitioEnElHeapBytes();
-    if (headroom < kMinHeapHeadroomBytes) {
-      Fail("low heap headroom (" + std::to_string(headroom >> 20) + " MiB < " +
-           std::to_string(kMinHeapHeadroomBytes >> 20) + " MiB)");
-    }
+    CheckHeap();
 
     auto code = ::lsfg::ErrorCode{};
     std::string tried;
@@ -218,8 +212,11 @@ class FrameGen {
     if (const auto c = backend::schedule(cache_.graph, schedule_); !::lsfg::succeeded(c)) {
       Fail("chain cannot be scheduled (" + ErrName(c) + ")");
     }
-    if (schedule_.cycle == 0) {
-      Fail("empty schedule");
+    if (schedule_.cycle == 0 || schedule_.cycle % graph::history_image_count != 0) {
+      Fail("unexpected schedule");
+    }
+    for (uint32_t phase = 0; phase < schedule_.cycle; ++phase) {
+      olas_.push_back(Olas(cache_.graph, phase));
     }
 
     // Upload all compute shaders into one code block.
@@ -285,7 +282,7 @@ class FrameGen {
       }
     }
 
-    // History and generated frames as OwnImages; intermediate graph images in one zero-filled block.
+    // Intermediate graph images in one zero-filled block; graph::build puts the history images first, then the generated.
     const size_t count = plan_.images.size();
     std::vector<DkImageLayout> layouts(count);
     std::vector<uint32_t> offsets(count, 0);
@@ -295,24 +292,22 @@ class FrameGen {
     backend::Arena arena;
     for (uint32_t i = 0; i < count; ++i) {
       const auto& image = plan_.images[i];
-      if (image.role == graph::ImageRole::history || image.role == graph::ImageRole::generated) {
-        auto made = std::make_unique<OwnImage>(device_, image.extent.width, image.extent.height);
-        chain_[i] = &made->image;
-        if (image.role == graph::ImageRole::history) {
-          if (i >= graph::history_image_count) {
-            Fail("history image out of place");
-          }
-          history_[i] = std::move(made);
-        } else {
-          if (i != graph::history_image_count + generated_.size()) {
-            Fail("generated image out of place");
-          }
-          generated_.push_back(std::move(made));
+      if (image.role == graph::ImageRole::history) {
+        if (fuentes[i]->w != width || fuentes[i]->h != height) {
+          history_[i] = std::make_unique<OwnImage>(device_, width, height);
         }
+        chain_[i] = history_[i] ? &history_[i]->image : &fuentes[i]->image;
+        continue;
+      }
+      if (image.role == graph::ImageRole::generated) {
+        for (auto& salida : salidas_) {
+          salida = std::make_unique<OwnImage>(device_, width, height);
+        }
+        chain_[i] = &salidas_[0]->image;
         continue;
       }
       DkImageLayoutMaker maker;
-      dkImageLayoutMakerDefaults(&maker, device_);
+      dkImageLayoutMakerDefaults(&maker, device_.dispositivo());
       maker.flags = DkImageFlags_UsageLoadStore | (image.extent.height <= 8 ? DkImageFlags_CustomTileSize : 0u);
       maker.tileSize = DkTileSize_OneGob;
       maker.format = FormatOf(image.format);
@@ -321,9 +316,6 @@ class FrameGen {
       dkImageLayoutInitialize(&layouts[i], &maker);
       offsets[i] = arena.place(dkImageLayoutGetSize(&layouts[i]), dkImageLayoutGetAlignment(&layouts[i]));
       owned[i] = true;
-    }
-    if (!history_[0] || !history_[1] || generated_.size() != config_.generated_frames) {
-      Fail("unexpected history / generated images");
     }
     if (arena.overflowed()) {
       Fail("images do not fit in one memory block");
@@ -338,7 +330,7 @@ class FrameGen {
       }
     }
 
-    image_descriptors_ = layout_.image_descriptors;
+    image_descriptors_ = layout_.image_descriptors + 1;  // the last one: the second output
     image_set_ = std::make_unique<Block>(device_, image_descriptors_ * kDescriptorSize,
                                          DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
     sampler_set_ = std::make_unique<Block>(device_, backend::sampler_descriptor_count * kDescriptorSize,
@@ -360,6 +352,10 @@ class FrameGen {
                                     &view, true, false);
       }
     }
+    DkImageView salida1;
+    dkImageViewDefaults(&salida1, &salidas_[1]->image);
+    dkImageDescriptorInitialize(
+        reinterpret_cast<DkImageDescriptor*>(table + (image_descriptors_ - 1) * kDescriptorSize), &salida1, true, false);
     auto* samplers = static_cast<uint8_t*>(sampler_set_->cpu());
     for (uint32_t i = 0; i < backend::sampler_descriptor_count; ++i) {
       DkSampler sampler;
@@ -375,17 +371,14 @@ class FrameGen {
         std::memcpy(u + i * backend::uniform_buffer_stride, &contents, sizeof(contents));
       }
     }
-    hazards_.assign(cache_.graph.images.size(), 0);
-    hazard_images_.reserve(cache_.graph.images.size());
     REXLOG_INFO("[lsfg] ready {}x{} {} flow 1/{} x{}: {} passes, {} dispatches, cycle {}, warmup {}, {:.1f} MiB, scratch {}",
                 width, height, performance ? "performance" : "quality", config_.flow_denominator,
-                config_.generated_frames + 1, cache_.passes.size(), cache_.graph.dispatches.size(), schedule_.cycle,
+                2, cache_.passes.size(), cache_.graph.dispatches.size(), schedule_.cycle,
                 schedule_.warmup_frames, double(arena.used()) / 1048576.0, max_scratch_);
   }
 
-  const DkImage& Input() const { return history_[phase_ % graph::history_image_count]->image; }
-  const DkImage& Generated(uint32_t i) const { return generated_.at(i)->image; }
-  uint32_t GeneratedCount() const { return uint32_t(generated_.size()); }
+  const DkImage& Input() const { return *chain_[phase_ % graph::history_image_count]; }
+  const OwnImage& Salida(uint32_t i) const { return *salidas_[i]; }
   uint32_t width() const { return w_; }
   uint32_t height() const { return h_; }
   uint32_t flow() const { return config_.flow_denominator; }
@@ -393,16 +386,16 @@ class FrameGen {
   void Reset() { frames_since_reset_ = 0; }
   bool Ready() const { return frames_since_reset_ > schedule_.warmup_frames; }
 
-  bool RecordInput(DkCmdBuf cmd) {
+  // The generated frame goes into Salida(salida). True once it is valid.
+  bool RecordInput(DkCmdBuf cmd, uint32_t salida) {
     dkCmdBufBindImageDescriptorSet(cmd, image_set_->gpu(), image_descriptors_);
     dkCmdBufBindSamplerDescriptorSet(cmd, sampler_set_->gpu(), backend::sampler_descriptor_count);
     dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-    for (const uint32_t image : hazard_images_) {
-      hazards_[image] = 0;
-    }
-    hazard_images_.clear();
-    for (uint32_t d = 0; d < cache_.graph.dispatches.size(); ++d) {
-      Record(cmd, d);
+    for (const Paso& paso : olas_[phase_]) {
+      if (paso.espera) {
+        dkCmdBufBarrier(cmd, DkBarrier_Primitives, paso.invalida ? uint32_t(DkInvalidateFlags_Image) : 0u);
+      }
+      Record(cmd, paso.dispatch, salida);
     }
     dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
     phase_ = (phase_ + 1) % schedule_.cycle;
@@ -411,7 +404,7 @@ class FrameGen {
   }
 
  private:
-  DkDevice device_;
+  Dispositivo& device_;
   uint32_t w_, h_;
   graph::Config config_;
   ::lsfg::cache::Loaded cache_;
@@ -422,54 +415,16 @@ class FrameGen {
   std::vector<DkShader> shaders_;
   std::vector<DkImage> images_;
   std::vector<const DkImage*> chain_;
-  std::array<std::unique_ptr<OwnImage>, 2> history_;
-  std::vector<std::unique_ptr<OwnImage>> generated_;
-  std::vector<uint8_t> hazards_;
-  std::vector<uint32_t> hazard_images_;
+  std::array<std::unique_ptr<OwnImage>, 2> history_;  // empty where the sources are the history
+  std::array<std::unique_ptr<OwnImage>, 2> salidas_;  // the generated frame, one image per present slot
+  std::vector<std::vector<Paso>> olas_;               // by phase
   uint32_t image_descriptors_ = 0, phase_ = 0, frames_since_reset_ = 0;
   uint32_t max_scratch_ = 0;
 
-  void Barrier(DkCmdBuf cmd, uint32_t invalidate) {
-    dkCmdBufBarrier(cmd, DkBarrier_Primitives, invalidate);
-    for (const uint32_t image : hazard_images_) {
-      hazards_[image] = 0;
-    }
-    hazard_images_.clear();
-  }
-
-  void Mark(uint32_t image, uint8_t hazard) {
-    if (hazards_[image] == 0) {
-      hazard_images_.push_back(image);
-    }
-    hazards_[image] |= hazard;
-  }
-
-  void Record(DkCmdBuf cmd, uint32_t dispatch) {
+  void Record(DkCmdBuf cmd, uint32_t dispatch, uint32_t salida) {
     backend::DispatchBinding binding;
     if (const auto c = backend::bind(cache_, plan_, layout_, dispatch, phase_, binding); !::lsfg::succeeded(c)) {
       Fail("dispatch " + std::to_string(dispatch) + " cannot be bound (" + ErrName(c) + ")");
-    }
-    bool wait = false;
-    uint32_t invalidate = 0;
-    for (uint32_t i = 0; i < binding.texture_count; ++i) {
-      if (hazards_[binding.textures[i].image] & kHazardWritten) {
-        wait = true;
-        invalidate |= DkInvalidateFlags_Image;
-      }
-    }
-    for (uint32_t i = 0; i < binding.storage_count; ++i) {
-      if (hazards_[binding.storages[i].image] != 0) {
-        wait = true;
-      }
-    }
-    if (wait) {
-      Barrier(cmd, invalidate);
-    }
-    for (uint32_t i = 0; i < binding.texture_count; ++i) {
-      Mark(binding.textures[i].image, kHazardRead);
-    }
-    for (uint32_t i = 0; i < binding.storage_count; ++i) {
-      Mark(binding.storages[i].image, kHazardWritten);
     }
     const DkShader* shader = &shaders_[binding.pass];
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
@@ -487,7 +442,8 @@ class FrameGen {
     uint32_t storage_slots = 0;
     for (uint32_t i = 0; i < binding.storage_count; ++i) {
       const auto& st = binding.storages[i];
-      storages[st.slot] = dkMakeImageHandle(st.descriptor);
+      const bool otra = salida == 1 && st.image == graph::history_image_count;  // the generated image
+      storages[st.slot] = dkMakeImageHandle(otra ? image_descriptors_ - 1 : st.descriptor);
       storage_slots = std::max(storage_slots, st.slot + 1);
     }
     if (storage_slots) {
@@ -504,14 +460,13 @@ class FrameGen {
 
 struct Job {
   uint32_t k = 0;
-  uint32_t gens = 0;
+  const OwnImage* generado = nullptr;  // null: not ready yet
   int interval_gen = 1;
   int interval_real = 1;
   double step_ns = 0.0;
 };
 
 struct State {
-  DkDevice device = nullptr;
   DkQueue lsfg_queue = nullptr;
   DkCmdBuf cmd = nullptr;
   std::unique_ptr<Block> commands;
@@ -520,13 +475,12 @@ struct State {
   uint32_t slice = 0;
 
   std::unique_ptr<FrameGen> gen;
-  uint32_t failed_key = 0;
   uint64_t last_ns = 0;
   double real_ema_ns = 0.0;
   uint64_t real = 0, shown = 0, report_ns = 0;
 
-  std::unique_ptr<OwnImage> disp_real[2];
-  std::unique_ptr<OwnImage> disp_gen[2][kMaxGens];
+  std::array<std::unique_ptr<OwnImage>, 2> fuente;  // the real frames, drawn by turns; shown from here
+  DkFence dibujada[2]{};                            // the presenter's queue: the source is drawn
   DkFence ready[2]{};
   DkFence done[2]{};
   bool done_used[2]{};
@@ -560,14 +514,6 @@ void Blit(DkCmdBuf cmd, const DkImage& src, uint32_t sw, uint32_t sh, const DkIm
   dkCmdBufBlitImage(cmd, &sv, &sr, &dv, &dr, (sw == dw && sh == dh) ? 0u : uint32_t(DkBlitFlag_FilterLinear), 0);
 }
 
-void Copy(DkCmdBuf cmd, const DkImage& src, const DkImage& dst, uint32_t w, uint32_t h) {
-  DkImageView sv, dv;
-  dkImageViewDefaults(&sv, &src);
-  dkImageViewDefaults(&dv, &dst);
-  const DkImageRect r{0, 0, 0, w, h, 1};
-  dkCmdBufCopyImage(cmd, &sv, &r, &dv, &r, 0);
-}
-
 void Submit(DkQueue queue, DkCmdBuf cmd) {
   const DkCmdList list = dkCmdBufFinishList(cmd);
   dkQueueSubmitCommands(queue, list);
@@ -598,10 +544,10 @@ void PresentWorkerEntry(void*) {
     dkCmdBufClear(st.present_cmd);
     dkCmdBufAddMemory(st.present_cmd, st.present_commands->block, k * 64 * 1024, 64 * 1024);
     dkQueueWaitFence(st.present_queue, &st.ready[k]);
-    const auto show = [&](const DkImage& from, int interval, bool generated) {
+    const auto show = [&](const OwnImage& from, int interval, bool generated) {
       const int target = dkQueueAcquireImage(st.present_queue, cadena->cadena());
       dkCmdBufBarrier(st.present_cmd, DkBarrier_Full, DkInvalidateFlags_Image);
-      Copy(st.present_cmd, from, cadena->Imagen(target), w, h);
+      Blit(st.present_cmd, from.image, from.w, from.h, cadena->Imagen(target), w, h);
       dkCmdBufBarrier(st.present_cmd, DkBarrier_Full, DkInvalidateFlags_Image);
       Submit(st.present_queue, st.present_cmd);
       if (interval != st.interval_now) {
@@ -654,15 +600,15 @@ void PresentWorkerEntry(void*) {
         sum_gen = sum_real = worst = 0.0;
       }
     };
-    for (uint32_t g = 0; g < job.gens; ++g) {
-      show(st.disp_gen[k][g]->image, job.interval_gen, true);
+    if (job.generado) {
+      show(*job.generado, job.interval_gen, true);
       const uint64_t shown_at = NowNs();
       const uint64_t until = shown_at + uint64_t(std::max(0.0, job.step_ns - 2e6));
       while (NowNs() < until) {
         svcSleepThread(int64_t(std::min<uint64_t>(until - NowNs(), 1'000'000ull)));
       }
     }
-    show(st.disp_real[k]->image, job.interval_real, false);
+    show(*st.fuente[k], job.interval_real, false);
     dkQueueSignalFence(st.present_queue, &st.done[k], false);
     dkQueueFlush(st.present_queue);
     {
@@ -675,8 +621,9 @@ void PresentWorkerEntry(void*) {
   }
 }
 
-bool EnsureQueuesAndThread(DkDevice dev) {
+bool EnsureQueuesAndThread(Dispositivo& disp) {
   State& st = g_state;
+  const DkDevice dev = disp.dispositivo();
   if (st.lsfg_queue && st.present_queue && st.thread_started) {
     return true;
   }
@@ -695,11 +642,10 @@ bool EnsureQueuesAndThread(DkDevice dev) {
       REXLOG_WARN("[lsfg] failed to create compute queue");
       return false;
     }
-    st.device = dev;
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev);
     st.cmd = dkCmdBufCreate(&cm);
-    st.commands = std::make_unique<Block>(dev, kSlices * kSliceSize,
+    st.commands = std::make_unique<Block>(disp, kSlices * kSliceSize,
                                           DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
   }
   if (!st.present_queue) {
@@ -716,7 +662,7 @@ bool EnsureQueuesAndThread(DkDevice dev) {
     DkCmdBufMaker cm;
     dkCmdBufMakerDefaults(&cm, dev);
     st.present_cmd = dkCmdBufCreate(&cm);
-    st.present_commands = std::make_unique<Block>(dev, 2 * 64 * 1024,
+    st.present_commands = std::make_unique<Block>(disp, 2 * 64 * 1024,
                                                   DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
   }
   if (!st.thread_started) {
@@ -754,6 +700,11 @@ int HoldFpsForMode(fh1::ajustes::ModoLsfg modo) {
 }  // namespace
 
 bool Planned(bool ui_open) {
+#if defined(__SWITCH2__)
+  // The player's shader cache holds the Switch 1 GPU's programs.
+  (void)ui_open;
+  return false;
+#endif
   const auto modo = fh1::ajustes::LsfgModo();
   if (modo == fh1::ajustes::ModoLsfg::kOff) {
     // User explicitly turned LSFG off: clear any prior soft-fail tag so re-enabling retries cleanly.
@@ -823,26 +774,83 @@ void Drain() {
   st.last_ns = 0;
 }
 
-bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, DkFence& real_ready_fence,
-                 DkFence* real_consumed_fence_out) {
+DkImage* BeginFrame(Dispositivo& disp, const Presentacion& cadena) {
+  State& st = g_state;
+  const uint32_t ow = cadena.ancho(), oh = cadena.alto();
+  try {
+    if (!EnsureQueuesAndThread(disp)) {
+      Fail("no queue or present thread");
+    }
+    if (!st.fuente[1] || st.fuente[0]->w != ow || st.fuente[0]->h != oh) {
+      Drain();
+      st.gen.reset();
+      st.fuente = {};
+      CheckHeap();
+      for (auto& f : st.fuente) {
+        f = std::make_unique<OwnImage>(disp, ow, oh);
+      }
+    }
+  } catch (const std::exception& e) {
+    g_failed_mode_tag.store(fh1::ajustes::LsfgCalidad() ? 2u : 1u, std::memory_order_relaxed);
+    REXLOG_WARN("[lsfg] unavailable: {} (falling back to real frames)", e.what());
+    return nullptr;
+  }
+  const uint32_t k = st.next_k;
+  std::unique_lock lock(st.mutex);
+  st.cv.wait(lock, [&] { return !st.busy[k]; });
+  return &st.fuente[k]->image;
+}
+
+void BeginDraw(DkCmdBuf cmd) {
+  State& st = g_state;
+  if (st.done_used[st.next_k]) {
+    dkCmdBufWaitFence(cmd, &st.done[st.next_k]);
+  }
+  // The last chain samples both sources (its history); the chains before it ended first.
+  if (st.slice) {
+    dkCmdBufWaitFence(cmd, &st.fences[(st.slice - 1) % kSlices]);
+  }
+}
+
+void EndDraw(DkCmdBuf cmd) {
+  dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
+  dkCmdBufSignalFence(cmd, &g_state.dibujada[g_state.next_k], true);
+}
+
+void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
   State& st = g_state;
   const uint32_t ow = cadena.ancho();
   const uint32_t oh = cadena.alto();
   const bool quality = fh1::ajustes::LsfgCalidad();
   const bool perf = !quality;
-  const uint32_t tag = quality ? 2u : 1u;
+  const uint32_t k = st.next_k;
+  st.next_k ^= 1;
 
-  if (!EnsureQueuesAndThread(dev)) {
-    g_failed_mode_tag.store(tag, std::memory_order_relaxed);
-    g_hold_fps.store(0, std::memory_order_relaxed);
-    g_active.store(false, std::memory_order_relaxed);
-    return false;
+  const uint32_t max_h = uint32_t(std::clamp(REXCVAR_GET(fh1_lsfg_max_height), 360, 1080));
+  const int32_t detalle = REXCVAR_GET(fh1_lsfg_flow);
+  const uint32_t flow = detalle >= 3 ? 4u : uint32_t(std::max(detalle, 1));
+  uint32_t gw = ow, gh = oh;
+  if (gh > max_h) {
+    gw = (ow * max_h / oh) & ~1u;
+    gh = max_h;
   }
-
-  const uint32_t k = st.next_k++ % 2;
+  if (st.gen && (st.gen->width() != gw || st.gen->height() != gh || st.gen->performance() != perf ||
+                 st.gen->flow() != flow)) {
+    Drain();  // the present thread shows its generated frames
+    st.gen.reset();
+  }
+  if (!st.gen) {
+    try {
+      st.gen = std::make_unique<FrameGen>(
+          disp, gw, gh, flow, perf,
+          std::array<const OwnImage*, 2>{st.fuente[k].get(), st.fuente[k ^ 1].get()});
+    } catch (const std::exception& e) {
+      g_failed_mode_tag.store(quality ? 2u : 1u, std::memory_order_relaxed);
+      REXLOG_WARN("[lsfg] unavailable: {} (falling back to real frames)", e.what());
+    }
+  }
   {
-    std::unique_lock lock(st.mutex);
-    st.cv.wait(lock, [&] { return !st.busy[k]; });
+    std::lock_guard lock(st.mutex);
     st.cadena = &cadena;
     st.restore_interval = cadena.intervalo();
     if (st.interval_now < 0) {
@@ -851,44 +859,12 @@ bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, Dk
     st.active = true;
   }
 
-  if (!st.disp_real[k] || st.disp_real[k]->w != ow || st.disp_real[k]->h != oh) {
-    for (uint32_t j = 0; j < 2; ++j) {
-      st.disp_real[j] = std::make_unique<OwnImage>(dev, ow, oh, DkImageFormat_RGBA8_Unorm);
-      for (uint32_t g = 0; g < kMaxGens; ++g) {
-        st.disp_gen[j][g] = std::make_unique<OwnImage>(dev, ow, oh, DkImageFormat_RGBA8_Unorm);
-      }
-    }
-  }
-
-  const uint32_t max_h = uint32_t(std::clamp(REXCVAR_GET(fh1_lsfg_max_height), 360, 1080));
-  uint32_t gw = ow, gh = oh;
-  if (gh > max_h) {
-    gw = (ow * max_h / oh) & ~1u;
-    gh = max_h;
-  }
-  const uint32_t key = (gw << 18) ^ (gh << 4) ^ (perf ? 2u : 0u) ^ (kFlowDivisor << 24) ^ kMaxGens;
-  if (st.gen && (st.gen->width() != gw || st.gen->height() != gh || st.gen->performance() != perf ||
-                 st.gen->flow() != kFlowDivisor || st.gen->GeneratedCount() != kMaxGens)) {
-    dkQueueWaitIdle(st.lsfg_queue);
-    st.gen.reset();
-  }
-  if (!st.gen && st.failed_key != key) {
-    try {
-      st.gen = std::make_unique<FrameGen>(dev, gw, gh, kFlowDivisor, perf, kMaxGens);
-      g_failed_mode_tag.store(0, std::memory_order_relaxed);
-    } catch (const std::exception& e) {
-      st.failed_key = key;
-      g_failed_mode_tag.store(tag, std::memory_order_relaxed);
-      REXLOG_WARN("[lsfg] unavailable: {} (falling back to real frames)", e.what());
-    }
-  }
-
   const uint64_t now = NowNs();
   if (st.last_ns) {
-    const double d = std::min(100e6, double(now - st.last_ns));
-    if (d >= 250e6 && st.gen) {
-      st.gen->Reset();
+    if (now - st.last_ns >= 250'000'000ull && st.gen) {
+      st.gen->Reset();  // a gap: nothing to interpolate from
     }
+    const double d = std::min(100e6, double(now - st.last_ns));
     st.real_ema_ns = st.real_ema_ns > 0.0 ? st.real_ema_ns * 0.85 + d * 0.15 : d;
   }
   st.last_ns = now;
@@ -899,27 +875,18 @@ bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, Dk
   }
   dkCmdBufClear(st.cmd);
   dkCmdBufAddMemory(st.cmd, st.commands->block, i * kSliceSize, kSliceSize);
-  dkQueueWaitFence(st.lsfg_queue, &real_ready_fence);
+  dkQueueWaitFence(st.lsfg_queue, &st.dibujada[k]);
   if (st.done_used[k]) {
     dkQueueWaitFence(st.lsfg_queue, &st.done[k]);
   }
   dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
-  Copy(st.cmd, real_img, st.disp_real[k]->image, ow, oh);
-  if (st.gen) {
-    Blit(st.cmd, real_img, ow, oh, st.gen->Input(), gw, gh);
-  }
-  if (real_consumed_fence_out) {
-    dkCmdBufBarrier(st.cmd, DkBarrier_Full, 0);
-    dkCmdBufSignalFence(st.cmd, real_consumed_fence_out, false);
-  }
   bool ready = false;
   if (st.gen) {
-    ready = st.gen->RecordInput(st.cmd);
-    if (ready) {
-      for (uint32_t g = 0; g < st.gen->GeneratedCount() && g < kMaxGens; ++g) {
-        Blit(st.cmd, st.gen->Generated(g), gw, gh, st.disp_gen[k][g]->image, ow, oh);
-      }
+    const DkImage& real = st.fuente[k]->image;
+    if (&st.gen->Input() != &real) {
+      Blit(st.cmd, real, ow, oh, st.gen->Input(), gw, gh);
     }
+    ready = st.gen->RecordInput(st.cmd, k);
   }
   dkCmdBufBarrier(st.cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
   Submit(st.lsfg_queue, st.cmd);
@@ -940,9 +907,9 @@ bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, Dk
 
   Job job;
   job.k = k;
-  job.gens = ready ? std::min(st.gen->GeneratedCount(), kMaxGens) : 0u;
+  job.generado = ready ? &st.gen->Salida(k) : nullptr;
   job.interval_real = running ? 1 : int(st.restore_interval);
-  job.step_ns = std::max(st.real_ema_ns, hold_ns) / double(job.gens + 1);
+  job.step_ns = std::max(st.real_ema_ns, hold_ns) / (ready ? 2.0 : 1.0);
   job.interval_gen = std::clamp(int(job.step_ns / kRefreshNs), 1, 4);
   {
     std::lock_guard lock(st.mutex);
@@ -952,7 +919,7 @@ bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, Dk
   st.cv.notify_all();
 
   ++st.real;
-  st.shown += job.gens + 1;
+  st.shown += ready ? 2 : 1;
   if (!st.report_ns) {
     st.report_ns = now;
   }
@@ -963,7 +930,6 @@ bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, Dk
     st.real = st.shown = 0;
     st.report_ns = now;
   }
-  return true;
 }
 
 void Shutdown() {
@@ -987,10 +953,7 @@ void Shutdown() {
   }
   st.gen.reset();
   for (uint32_t j = 0; j < 2; ++j) {
-    st.disp_real[j].reset();
-    for (uint32_t g = 0; g < kMaxGens; ++g) {
-      st.disp_gen[j][g].reset();
-    }
+    st.fuente[j].reset();
     st.done_used[j] = false;
   }
   if (st.present_cmd) {
@@ -1014,9 +977,9 @@ void Shutdown() {
   for (uint32_t i = 0; i < kSlices; ++i) {
     st.fence_used[i] = false;
   }
+  st.slice = 0;
   st.cadena = nullptr;
   st.interval_now = -1;
-  st.failed_key = 0;
   g_failed_mode_tag.store(0, std::memory_order_relaxed);
   g_active.store(false, std::memory_order_relaxed);
   g_hold_fps.store(0, std::memory_order_relaxed);

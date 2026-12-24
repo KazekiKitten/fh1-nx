@@ -50,12 +50,16 @@ void VaciarRegistro();
 [[noreturn]] void Fatal(const char* formato, ...) __attribute__((format(printf, 1, 2)));
 
 // ---- Time
-// The CPU counter (19.2 MHz) in nanoseconds: cheap enough for per-draw timers.
+// The CPU counter (19.2 MHz; 31.25 MHz on the Switch 2) in nanoseconds: cheap enough for per-draw timers.
 inline uint64_t AhoraNs() {
 #if defined(__aarch64__)
   uint64_t tics;
   asm volatile("mrs %0, cntpct_el0" : "=r"(tics));
+#if defined(__SWITCH2__)
+  return tics * 32;
+#else
   return tics * 625 / 12;
+#endif
 #else
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -64,8 +68,12 @@ inline uint64_t AhoraNs() {
 }
 // GPU timestamps (dkCmdBufReportCounter, DkCounter_Timestamp: the second word of the 16-byte report) count
 // 1.627 ns per unit on the Switch, as NVK's (docs/measuring.md). Raw differences times this are nanoseconds; check
-// them against the wall clock anyway.
+// them against the wall clock anyway. The Switch 2's GPU counts nanoseconds (drako3d's dkTimestampToNs).
+#if defined(__SWITCH2__)
+inline constexpr double kNsPorUnidadGpu = 1.0;
+#else
 inline constexpr double kNsPorUnidadGpu = 1.627;
+#endif
 
 // The device and its one queue (HowToDeko3d.md, section 2). Every queue operation takes the lock.
 class Dispositivo {
@@ -368,11 +376,16 @@ class Presentacion {
   NWindow* ventana_ = nullptr;
   DkSwapchain cadena_ = nullptr;
   DkMemBlock memoria_ = nullptr;
+  void* respaldo_ = nullptr;  // memoria_'s backing memory and its margins; freed after the block
   DkImage imagenes_[kImagenes];
   uint32_t ancho_ = 0, alto_ = 0, intervalo_ = 0;
 };
 
 // 1920x1080 docked, 1280x720 handheld (appletGetOperationMode). The game recreates the swapchain when it changes.
 void TamanoDePantalla(uint32_t& ancho, uint32_t& alto);
+
+// The screen's refresh rate as of the last present: 60, or 120 where the Switch 2 gives it (its own screen, not a 60 Hz
+// TV). Always 60 on the Switch 1.
+uint32_t HzDePantalla();
 
 }  // namespace fh1::deko

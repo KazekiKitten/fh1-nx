@@ -342,6 +342,11 @@ def written(op, args):
     return out
 
 
+def after(func, label):
+    """The count at a label: a jump table in the middle of a function has no comments, so the labels say where the code is."""
+    return (int(label[4:12], 16) - func) // 4
+
+
 def relative(lines):
     """pgr4-nx (2026-12-13): the 32-bit words that become an address when a register is added to them, in the same straight stretch:
     lwz rI,..; (rlwinm rI,rI,s,0,31-s;) add rX,rB,rI; an access d(rX). {the word's address: (the access's address, d, s, rB as
@@ -355,6 +360,8 @@ def relative(lines):
             continue
         if l.startswith('loc_'):
             seen = []
+            if func is not None:
+                k = after(func, l)
             continue
         m = INSN.match(l) if func is not None else None
         if not m:
@@ -428,6 +435,10 @@ def one(text, rules, done, off):
         m = FUNC.match(l)
         if m:
             func, k = int(m.group(1), 16), 0
+        elif l == '}':
+            func = None     # else the count runs on into a function FUNC does not know (ieee_sub_...)
+        elif func is not None and l.startswith('loc_'):
+            k = after(func, l)
         elif func is not None and NOTE.match(l):
             k += 1
         out.append(l)

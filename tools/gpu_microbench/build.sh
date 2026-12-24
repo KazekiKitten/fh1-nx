@@ -17,6 +17,16 @@ ps n1194_w7 $NEW/ps_4E1DE3C16B190559.glsl
 python3 extract.py build/glsl romfs "${PICTURE:?a 1280x720 screenshot of the game}"   # the renderer's own shaders and SMAA's textures
 sed '1a #define SPIRV_CROSS_CONSTANT_ID_909 1u' build/glsl/n1194_w7.frag > build/glsl/n1194_ez.frag
 for f in n1194_ez smaa_r2 smaa_r0 copia_color copia_z smaa_a0 smaa_1 smaa_a2 smaa_b0 smaa_b2; do $UAM -s frag -o romfs/$f.dksh build/glsl/$f.frag; done
+cat > build/glsl/plano.frag <<'V'
+#version 460
+layout(location = 0) out vec4 o;
+void main() { o = vec4(0.0); }
+V
+cat > build/glsl/rampa_z.frag <<'V'
+#version 460
+void main() { gl_FragDepth = float((uint(gl_FragCoord.y) * 1280u + uint(gl_FragCoord.x)) * 18u + 215u) / 16777215.0; }
+V
+for f in plano rampa_z; do $UAM -s frag -o romfs/$f.dksh build/glsl/$f.frag; done
 cat > build/glsl/full.vert <<'V'
 #version 460
 layout(location = 0) out vec4 o0; layout(location = 1) out vec4 o1; layout(location = 2) out vec4 o2; layout(location = 3) out vec4 o3;

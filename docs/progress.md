@@ -3809,3 +3809,106 @@ app grafted (every FH1 source passes -fsyntax-only), post-codegen and the Switch
 - Checked: 7 renderer files compile for the console (syntax only), 10 host tests pass. **Not built, not seen on the console.**
 - PR #5's early release starts below 128 MB of room; the capture drive peaked at 379 of 736 MB, so it stays idle there.
 - Next build: `ninja -C out/switch/uam` first, then nx-wave3 with shaders_w9 + dksh_w9.
+
+### 2026-12-24: wave 9, everything before the build (no console number yet)
+
+W8 against W5 at equal draws: 3500-4000 draws 41.1 -> 38.4 ms, 4000-4500 42.7 -> 40.9, 4500-5100 44.4 -> 41.1; heavy
+windows still have p99 50-69 ms. The CPU limit is core contention: cores 0-2 are full, so only less work helps.
+
+Merged, each checked against the old code (host tests 42 of 42, command-stream golden, IR comparison of the shaders):
+
+- **Code generation:** functions with an indirect call get their PGO counts back (an empty asm where the instrumented
+  build called the census); D-form accesses split (`tools/dform.py`); one compare per indirect call; `FH1_PLAIN_STACK=ON`
+  for both builds (12 hot units: -4.95 % instructions, render functions -5.9 %).
+- **Natives:** ten functions in `app/src/fh1_marco_nativo.*` (`fh1_nativo_marco`).
+- **Decoder, recorder:** D3D list layout and prefetch (L2 misses 34,520 -> about 4,000 a frame in the cache model),
+  `RenderDk`'s per-draw members together (L1 misses 32.6 -> 17.3 a draw).
+- **GPU:** depth copies to R32F (`fh1_dk_copias_z_r32f`), the XDK's clear rectangles as clears
+  (`fh1_dk_borrados_dibujados`), no restore before a whole clear: about -2.1 ms expected.
+- **Shaders:** glsl_w10 (`switchif`, `faceabs`, `fltmaxcb`), uam patches 20 to 26 (the FCMP half of 21 off: whether the GPU
+  passes integer arms unchanged is not proven). About 1-2 % of the shader time expected.
+- **Audio, SDK:** eight open XMA codecs, exp10 table, the decoder stores only the context fields it changed, one count
+  per lwarx section, first-touch commit, NtReadFile order.
+- **LSFG:** the upstream version, a third less GPU work.
+- The render thread stays on cores 0-2 (`mask7`): the SDK fix would have let it onto core 3.
+
+`tools/codegen_post.sh` run twice changes about 50 functions: this tree was made by restoring the late passes, then
+`indirect_calls`, `direct_calls --redo`, `inline_leaves`, the late passes, `loop_barriers`, `dform`.
+
+The console must confirm: the picture (text, vertices and textures: the plain stack; shadows, headlights, motion blur: the
+depth copies), the R32F hashes of `tools/gpu_microbench`, audio, frame times against W8. `Dibujar` and `D3dListExecute`
+changed: their profile is stale until a new capture.
+
+- 2026-12-24, renut-ultimate's memory predictor (its docs/memory-predictor.md), checked for FH1; nothing built. We have had the
+  tool since Port 756, but with 17 hand-written rules and never a recording, so never the search that gave Katamari its gain.
+  **Ceiling, from the console** (veinte39/41 profiles + NROs, final builds, 1020/460/1331, the heavy reports): loads through
+  base+register (guest memory) are 36-42 % of the render and main threads' samples against 6 % of the code nearby (ratio 6.2);
+  stack loads, the control, have a ratio of about 1. So about a third of both threads waits for guest memory, spread thin
+  (8-12 % of samples on loads seen three times or more): expect something like PGR4 (-2 to -6 % a thread), not Katamari.
+  **Ready:** the recorder syntax-checks on the PC with today's tree (10 files, sdk-fh1nx), the float macros reach it on the PC,
+  the search's own test passes on Linux. **Left:** a PC build of Pinyon Shift's host with -DRENUT_MISS_CENSUS (like
+  out/pc-fh1sdk, building.md), on a copy of generated/default with dform, inline_leaves and prefetch_ahead restored; three
+  recordings; tools/prefetch_tune.py with --model "--memory 200". Before the capture build: the rules change the code.
+  **Not taken:** the trail (its helper takes 8-18 % of a core we do not have, and made PGR3 2.4 % slower) and fans.
+- 2026-12-24, pull requests 8 and 9 merged on GitHub (main 5d2c685) and merged back here; not built. When staging the next build,
+  the staged fh1nx.toml needs two changes, or it overrides the new defaults: `fh1_nativo_frontal_perezoso = true` -> false (PR 9:
+  no legal text when the map opens; costs about 0.33 ms of GPU) and the render thread's entry `825A6320:2E:all:pref2` -> `mask7`.
+- 2026-12-24, the memory predictor's recording and search (go-ahead for these two only; the Switch builds still wait for one).
+  Recorder: Pinyon Shift 0.6.0 (9331e453) + sdk-pinyon 79d3e6f + its own codegen, in `out/census` (pinyon/ clone, build/, run.sh,
+  drive.fh1test); the census goes in through cmake/PinyonShiftRexGlue.cmake there. Runs the opening drive at 10-20 fps with the
+  real picture, 2,500-3,300 draws. `merge.py` joins recordings of several runs (sites by file:line, threads by what they run):
+  out/census/set/t1-t6.bin. The model has the busy threads waiting 29-46 % of their time, the console said about a third.
+  `tune.sh OUT` searches (t1-t3 learn, t4 is the test: another run, another place; t5 and t6 for a second judgement).
+  prefetch_tune.py `--natives`: no rule in a function our natives replace (natives_all.txt, 1,350).
+- 2026-12-24, the search's result: 24 rules in `app/src/cpu/hot/prefetch_ahead.txt` (instead of the 17 by hand) and in
+  `generated/default`; not built, not on the console. PC model, on t4/t5/t6, which the search did not learn from: 4.30 / 4.37 /
+  4.25 % of all cycles gone; main thread -11.6 / -11.7 / -12.0 %, render thread -4.9 / -4.5 / -4.6 %, FMOD's mixer about 0,
+  4 % more lines from memory. The rules by hand: 0.02 % (t4, t5). A second search (`--earlier 250`) gave 0.2 points more than
+  the first; two of its rules were worth nothing and are left out. The model is not the console (PGR4 +5 %), and the
+  recordings are the opening road, lighter than the heavy route: only the before/after against W8 counts.
+  **Exchanging the rules of a finished tree:** `out/census/apply_rules.sh GEN RULES` (takes the late steps back, sets the rules,
+  does the steps again in codegen_post.sh's order). Only prefetch lines differ in the 24 changed files; they compile with the
+  Switch flags and REX_PLAIN_STACK. **Tool fixed on the way (d8df130):** its address count skipped jump tables and ran on past
+  the end of a function; tools/silent_stores.py counts the same way (not used here).
+- 2026-12-24 09:50, **W10 capture build** (instrumented, no LTO, `FH1_PLAIN_STACK=ON`, 32 min, no errors, the same 22 self-loops in
+  game code as the W7b capture build): all of wave 9 + the prefetch rules. Staged in `.local/sd/switch/fh1-nx` with shaders_w10 +
+  dksh_w10; toml = W8's with the two changes above and, for this drive, `switch_profile_stacks`, `switch_log_waits`,
+  `fh1_dk_perfil_gpu_s = 20` (the play build uses `out/tmp/fh1nx-w10.toml`, those three off). ELF `.local/elf/fh1nx-w10-pgogen.elf.zst`.
+  W8 (NRO, toml, shaders) is kept in `.local/old-builds/w8`. Not on the console yet: it was offline.
+- 2026-12-24 10:40, **the capture drive and its broken picture.** The drive (9 min, no crash, `.local/sessions/2026-12-24-w10-capture`) gave
+  the profile: `fh1_pgo_2.stream` only (stream 1 on the console is W7b's), merged into `pgo/` (625 files; the old profile is
+  `.local/pgo-old-2026-12-24`). The picture was broken: a black world with the W10 shader files, coloured shapes at the festival with
+  W8's files and shaders compiled on the console. Tested on the console one uam patch at a time (sets of the 79 shaders made there,
+  put into `cache/fh1_dksh.bin`): off, 20, 22 and 23 draw correctly, 24 does not; of 24, the round trip does, the level from RZ
+  does not. **A TXQ must not read its level from RZ** (21bda2e). None of the PC checks could see it (IR equivalence, hazards):
+  a new instruction form needs the console. Next: `out/switch/shaders_w10b` (W10 GLSL + the fixed uam), then the final build.
+- 2026-12-24 11:20, **shaders_w10b draws correctly** on the console (night festival, driving, then 26 min of races by the user; no crash,
+  0 shaders compiled there). GPU a frame at equal draws, W8 -> W10 shaders (`tools/fh1_bins.py LOG...`; the W10 log is the capture build,
+  with a GPU profile every 20 s): 2500-3000 draws 33.3 -> 28.0 ms, 3000 33.4 -> 29.7, 3500 33.9 -> 30.8, 4000 36.0 -> 33.3,
+  4500 35.6 -> 33.5 (3 reports only; other roads, so a guide). Its CPU times say nothing (instrumented).
+  **What limits W8 now is the CPU as a whole:** in its 29 heavy windows (25.6 fps) the four cores are at 331 of 400 %, about 124 ms of
+  thread time a frame: recorder 23.9, guest render thread 20.9, main thread 19.7, decoder 18.6, 82FB4AF8 8.7, 82BAF5C8 7.3. At that load
+  30 fps has room for about 110 ms, so work removed from any thread counts, not only from the slowest one.
+  The races' profile (stream 6) was compared with the drive's (stream 2) used by the final build: 0.17 % of its counts are in
+  functions the drive never ran and 0.01 % in other new arcs; not worth merging.
+- 2026-12-24 11:30, **W10 final build on the console** (`.local/build_w10.sh`: LTO, the W10 profile, plain stack; 29 min, no errors or profile
+  mismatches, 21 self-loops in game code like W8; NRO 94.3 MB against 101.1). With shaders_w10b and the play toml (stacks, waits and GPU
+  profile off). First look, nine screenshots of a daylight race start, read from the overlay: 26.8 fps at 4,944 draws (GPU 35.6 ms,
+  recorder 29.9), 28.5 at 4,558 (35.0 / 28.5), 30.0 at 4,142 (32.8 / 26.5); picture correct. W8 averaged 41.1 ms (24.3 fps) at 4,500+.
+  Above about 4,200 draws the GPU is now over 33 ms by itself. The drive's log decides; W10 capture NRO is in `.local/old-builds/w10-capture`.
+- 2026-12-24 11:55, **the square shadow under the car** (known from Xenia, https://github.com/xenia-project/game-compatibility/issues/509):
+  it is the game's own Cars/DropShadow effect, not a wrong sun shadow. In frame 1560 of 2026-11-15 each car gets a 64x64 map drawn from
+  above and blurred, then two stencil boxes and a black alpha-blended fan on the ground; the fan covers the car's box and darkens the sun
+  shadow a second time. State, stencil values and blend looked consistent with the game's commands; there is no picture of a real 360 to
+  compare with, so whether the console shows it as strongly is not known. Skipping the two vertex shaders on the console removed it (the
+  user confirmed, `.local/sessions/2026-12-24-w10-final/contact_shadow_off.jpg`): now the default of `fh1_dk_saltar_vs`, "" brings it back.
+  Limit: cars standing in shade, and far cars past the sun shadow's reach (the game fades the fan up from 76 to 84 m), have no
+  shadow under them. The 64x64 maps are still drawn (small, could be skipped too).
+- 2026-12-24, **milestone merge: the Switch 2 build (PR 10, HDErick) and Switch Frame Tap (PR 11) into waves 9 and 10.** Conflicts: the
+  settings menu's row count (frame generation's four rows are the Switch 1's only) and the shader cache's compiler id (one per console).
+  Audited for the Switch 1; changed on the way: SMAA was merged into the output pass even with NEAREST upscaling, which lost the
+  NEAREST; the host tests that include `fh1_mem_invitado.h` lacked its folder; `build.py` never finished an interrupted submodule
+  download; **`fh1_crt_nativo.h` added 0x1000 to addresses from 0xE0000000 on the Switch 1 too**, where the generated code adds 0
+  (older than the merge; no symptom known). New for the Switch 1 from PR 10: the route to the festival after resuming a save made in the
+  opening's drive (`sub_828D8AB0`), and an output pass that uses the source's and the output's sizes (its shaders compile once
+  on the console). Checked on the PC only: host tests, syntax with the release flags; no NRO of the merged tree has been built or run yet.

@@ -153,6 +153,19 @@ booleans default to 2 (read at run time from `SharedConstants`), the alpha funct
 (read at run time), the output trim, blend skip and early Z to off. Specializing them is speed only, except 908,
 which picks between the size buffer (1, default) and texture queries (0).
 
+## Passes added 2026-12-24 (glsl_w10)
+
+`tools/deko3d_glsl_opt.py --passes switchif,dowhile,faceabs,fltmaxcb` on glsl_w9. `switchif` (and `dowhile`, now for nested exits)
+makes the bound vertex fetch's format decode if / else, so it folds on the variant's type; `faceabs` drops the sign of the face under
+an `abs`; `fltmaxcb` reads v[83].w again (undoing that part of `constwords`): the renderer must go on writing it as FLT_MAX before
+the first draw. `tools/tests/w10_glsl_opt_test.py` tests them; `tools/tests/glsl_ir_diff.py OLD NEW VARIANT_LIST` runs uam's
+final code of two versions of each shader over the same random inputs and compares the outputs bit by bit. Use it for any new pass.
+
+```sh
+for d in deko3d2 wrapped_out; do python3 tools/deko3d_glsl_opt.py --in .local/shaders/$d/glsl_w9 --out .local/shaders/$d/glsl_w10 \
+    --passes switchif,dowhile,faceabs,fltmaxcb --check --jobs 8; done
+```
+
 ## Passes added 2026-11-23 (glsl_p4)
 
 `tools/deko3d_glsl_opt.py --passes fetchspec,vsepi,fetchendian,constwords` on glsl_p2. `constwords` folds the shared constant

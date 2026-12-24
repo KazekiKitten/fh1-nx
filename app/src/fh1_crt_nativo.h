@@ -9,6 +9,7 @@
 
 #include <rex/ppc/context.h>
 #include <rex/ppc/diet_ops.h>
+#include <rex/system/xmemory.h>
 
 #include <cmath>
 #include <cstdint>
@@ -18,20 +19,22 @@ namespace fh1::crt_nativo {
 
 namespace detail {
 
-[[gnu::always_inline]] inline uint32_t PhysOff(uint32_t ea) noexcept {
-  return ea >= 0xE0000000u ? 0x1000u : 0u;
+// The offset the generated code uses: 0 on the Switch, whose map has the 0xE0000000 view at its exact place (a fixed
+// 0x1000 here put this file's copies one page away from the game's own loads).
+[[gnu::always_inline]] inline uint64_t PhysOff(uint32_t ea) noexcept {
+  return rex::memory::detail::PhysicalHostOffset(ea);
 }
 
 [[gnu::always_inline]] inline uint8_t* Raw(uint8_t* base, uint32_t ea) noexcept {
   return base + ea + PhysOff(ea);
 }
 
-// True when [ea, ea + len) does not wrap 4 GB and stays on one side of the 0xE0000000 physical-view boundary.
+// True when [ea, ea + len) does not wrap 4 GB and stays in one view (one host offset).
 [[gnu::always_inline]] inline bool Straight(uint32_t ea, uint32_t len) noexcept {
   if (len == 0) return true;
   const uint32_t end = ea + len - 1u;
   if (end < ea) return false;
-  return (ea < 0xE0000000u) == (end < 0xE0000000u);
+  return PhysOff(ea) == PhysOff(end);
 }
 
 [[gnu::always_inline]] inline uint32_t Ld32(const uint8_t* p) noexcept {

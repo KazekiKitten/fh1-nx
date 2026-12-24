@@ -1,0 +1,68 @@
+// FH1-nx: the XDK's clears. Direct3D 9's Clear on the Xbox 360 is a rectangle list whose vertices are pixel positions and a
+// colour (7 floats: x y z r g b a); RenderDk::BorradoPorRectangulos gives the GPU the clear it stands for. Only what a
+// clear reproduces bit by bit is taken: whole pixels, and values every target format holds without rounding.
+#pragma once
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+
+namespace fh1::nativo {
+
+constexpr uint64_t kHuellaVsBorrado = 0x9082EF4063102B45ull;  // position = the vertex, TEXCOORD0 = its colour
+constexpr uint64_t kHuellaPsBorrado = 0xE728304D16E40D7Cull;  // colour 0 = TEXCOORD0
+
+struct RectanguloBorrado {
+  int32_t x0, y0, x1, y1;  // host pixels, right and bottom out
+  float z;
+  float color[4];
+};
+
+// +0.0 or 1.0: the same in every unorm and float format, whoever converts it (output merger or clear).
+inline bool CeroOUno(float f) {
+  const uint32_t b = std::bit_cast<uint32_t>(f);
+  return b == 0u || b == 0x3F800000u;
+}
+
+// `v`: the three vertices as the shader reads them. The host pixel of a vertex is (v * escala + desplazamiento) * pase.
+// `con_color`: the colour is written, so it has to be exact too.
+inline bool LeerRectanguloBorrado(const float v[3][7], const float escala[2], const float desplazamiento[2], float pase,
+                                  bool con_color, RectanguloBorrado& s) {
+  for (int k = 2; k < 7; ++k) {
+    const uint32_t b = std::bit_cast<uint32_t>(v[0][k]);
+    if (b != std::bit_cast<uint32_t>(v[1][k]) || b != std::bit_cast<uint32_t>(v[2][k]) ||
+        ((k == 2 || con_color) && !CeroOUno(v[0][k]))) {
+      return false;
+    }
+  }
+  int32_t p[3][2];
+  for (int i = 0; i < 3; ++i) {
+    for (int e = 0; e < 2; ++e) {
+      const float f = (v[i][e] * escala[e] + desplazamiento[e]) * pase;
+      if (!(std::fabs(f) <= 16384.0f) || f != std::floor(f)) {
+        return false;
+      }
+      p[i][e] = int32_t(f);
+    }
+  }
+  // Three corners of a rectangle with sides along the axes: one vertex shares its column with one of the others and its row
+  // with the other.
+  bool recto = false;
+  for (int c = 0; c < 3 && !recto; ++c) {
+    const int a = (c + 1) % 3, b = (c + 2) % 3;
+    recto = (p[c][0] == p[a][0] && p[c][1] == p[b][1]) || (p[c][0] == p[b][0] && p[c][1] == p[a][1]);
+    if (recto) {
+      s.x0 = p[a][0] < p[b][0] ? p[a][0] : p[b][0];
+      s.x1 = p[a][0] < p[b][0] ? p[b][0] : p[a][0];
+      s.y0 = p[a][1] < p[b][1] ? p[a][1] : p[b][1];
+      s.y1 = p[a][1] < p[b][1] ? p[b][1] : p[a][1];
+    }
+  }
+  s.z = v[0][2];
+  for (int k = 0; k < 4; ++k) {
+    s.color[k] = v[0][3 + k];
+  }
+  return recto && s.x1 > s.x0 && s.y1 > s.y0;
+}
+
+}  // namespace fh1::nativo

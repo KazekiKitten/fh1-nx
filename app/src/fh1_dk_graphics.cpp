@@ -45,6 +45,7 @@
 
 extern "C" bool RexSwitchPinCurrentThreadToCore(int core);  // the SDK's core/threading_switch.h
 extern "C" void RexSwitchSystemCoreDescribe(char* out, size_t out_len);
+extern "C" void RexSwitchSampleCoreIdle(void);
 extern "C" bool RexSwitchCoreIdleSample(int core, unsigned long long* idle_ticks, unsigned long long* at_ticks);
 extern "C" uint32_t RexSwitchCaptureButtonPresses();  // the SDK's windowed_app_context_switch.cpp
 extern "C" bool RexSwitchWantCaptureButton(bool want);
@@ -136,8 +137,10 @@ void AlSwap(uint64_t ultimo_gpu_ns);  // fh1_video_nativo.cpp
 }
 #endif
 REXCVAR_DECLARE(int32_t, fh1_untile_height);
-// The FPS cap (src/renderer/fh1_ajustes_graficos.cpp): "30", "60" or "unlimited".
+// The FPS cap (src/renderer/fh1_ajustes_graficos.cpp): "30", "60", "120" or "unlimited".
 REXCVAR_DECLARE(std::string, fh1_limite_fps);
+// The rate the guest's vblanks allow, in frames a second (two vblanks each; the SDK's graphics_system.cpp).
+REXCVAR_DECLARE(uint32_t, pinyon_shift_fh1_render_fps_limit);
 // 2026-11-21, from blur-nx's display-sync round (docs/cpu-threads-breakdown-1118.md and display_sync.cpp there): its
 // limiter's own 33.3 ms timer slid against the display's refresh, so a frame finished just after a refresh waited
 // almost a refresh more and now and then one was shown three refreshes and the next one. The same shape shows in FH1's
@@ -2856,6 +2859,15 @@ void Deko3dCommandProcessor::VolcadoDeDibujo(IndexBufferInfo* index_buffer_info)
 void Deko3dCommandProcessor::LimitarRitmo() {
   const std::string limite = REXCVAR_GET(fh1_limite_fps);
   const int user_fps = limite == "30" ? 30 : limite == "60" ? 60 : 0;
+#if defined(__SWITCH2__)
+  // "120" and "unlimited" follow the screen. FH1 makes one frame every two guest vblanks, so the vblanks are what lets it
+  // past 60; more frames than the screen shows would only queue up.
+  const uint32_t ritmo = user_fps ? 60u : fh1::deko::HzDePantalla();
+  if (REXCVAR_GET(pinyon_shift_fh1_render_fps_limit) != ritmo) {
+    REXLOG_INFO("[fh1-dk] FPS cap {}: the game may make {} frames a second", limite, user_fps ? uint32_t(user_fps) : ritmo);
+    REXCVAR_SET(pinyon_shift_fh1_render_fps_limit, ritmo);
+  }
+#endif
   // Ports 742 + 750: when LSFG is actively running, hold real frames at 30 / 25 / 20 FPS on the game's own
   // limiter so no extra frame queues up behind the one on screen (low latency).
   const int lsfg_fps = fh1::deko::lsfg::HoldFps();
@@ -2912,6 +2924,7 @@ void Deko3dCommandProcessor::LimitarRitmo() {
 void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                                        uint32_t frontbuffer_height) {
   Fase("swap (present)");
+  RexSwitchSampleCoreIdle();  // the recorder's core, for the "cores idle" line
   g_compiled_chunks_enabled = REXCVAR_GET(fh1_dk_compiled_chunks);
   SetWantsRecordRefFast(g_compiled_chunks_enabled);
   alto_destilado_ = untile_tiling_ ? uint32_t(std::max(0, REXCVAR_GET(fh1_untile_height))) : 0;
@@ -3143,15 +3156,20 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
   if (cuentas_.swaps - informe_swaps_ >= 600) {
     informe_swaps_ = cuentas_.swaps;
     // Four-core mode: what the system and the audio threads leave of core 3 (renut-nx saw audio stutter at 1-2 %).
-    static unsigned long long idle_antes = 0, en_antes = 0;
-    unsigned long long idle = 0, en = 0;
-    if (RexSwitchCoreIdleSample(3, &idle, &en)) {
-      if (en_antes && en > en_antes) {
-        REXLOG_INFO("[fh1-dk] core 3 idle: {:.0f} %", 100.0 * double(idle - idle_antes) / double(en - en_antes));
+    // Cores 0-2 too: near 0 % in slow windows = the CPU is full (only less work helps), 10 % and more = threads wait.
+    static unsigned long long idle_antes[4] = {}, en_antes[4] = {};
+    std::string libres;
+    for (int nucleo = 0; nucleo < 4; ++nucleo) {
+      unsigned long long idle = 0, en = 0;
+      if (!RexSwitchCoreIdleSample(nucleo, &idle, &en)) continue;
+      if (en_antes[nucleo] && en > en_antes[nucleo]) {
+        libres += fmt::format(" {}: {:.1f} %", nucleo,
+                              100.0 * double(idle - idle_antes[nucleo]) / double(en - en_antes[nucleo]));
       }
-      idle_antes = idle;
-      en_antes = en;
+      idle_antes[nucleo] = idle;
+      en_antes[nucleo] = en;
     }
+    if (!libres.empty()) REXLOG_INFO("[fh1-dk] cores idle:{}", libres);
     REXLOG_INFO("[fh1-dk] {} swaps: {} draws, {} copies, {} later-tile draws skipped, {} without VS, {} without "
                 "PS, {} without renderer; {} shaders loaded, {} not in the library",
                 cuentas_.swaps, cuentas_.dibujos, cuentas_.copias, untile_skipped_draws_, cuentas_.sin_vs,

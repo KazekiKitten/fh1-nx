@@ -18,7 +18,7 @@ REXCVAR_DEFINE_BOOL(pinyon_shift_music, false, "Audio",
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_STRING(pinyon_shift_music_folder, "", "Audio",
                       "The folder (and its subfolders) your music plays from; empty: the music "
-                      "folder (Switch: next to fh1nx.nro; PC: the state folder)")
+                      "folder (Switch: next to the NRO; PC: the state folder)")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 REXCVAR_DEFINE_BOOL(pinyon_shift_music_shuffle, false, "Audio",
                     "Play your music in a random order")

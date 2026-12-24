@@ -1,0 +1,3 @@
+# Applied and run as they are, whatever core.autocrlf says.
+*.patch -text
+*.sh text eol=lf

@@ -1,4 +1,4 @@
-// FH1-nx: LSFG 2x frame generation at presentation over lsfg-deko3d (Ports 731-733, 742, 750 from renut-ultimate).
+// FH1-nx: LSFG 2x frame generation at presentation over lsfg-deko3d (Ports 731-733, 742, 750, 902, 903 of renut-ultimate).
 // Runs on dedicated deko3d compute + present queues with a libnx Thread PresentWorker (never std::thread::detach).
 // Soft-fails cleanly to normal real-frame presentation if shader cache is missing or Switch RAM headroom is low.
 #pragma once
@@ -9,6 +9,7 @@
 
 namespace fh1::deko {
 
+class Dispositivo;
 class Presentacion;
 
 namespace lsfg {
@@ -33,11 +34,13 @@ double EstimatedGpuOverheadMs();
 // frame history. Safe to call when inactive.
 void Drain();
 
-// Submit one real frame rendered into `real_img` (ready when `real_ready_fence` signals on the graphics queue).
-// Signals `*real_consumed_fence_out` (if non-null) once LSFG's queue has finished reading `real_img`.
-// Returns false only if LSFG queues/thread could not be initialized.
-bool SubmitFrame(DkDevice dev, Presentacion& cadena, const DkImage& real_img, DkFence& real_ready_fence,
-                 DkFence* real_consumed_fence_out);
+// One real frame, on the painting thread: BeginFrame gives the image to draw it into (the swapchain's size, RGBA8), or
+// null when LSFG cannot run (Planned is false from then on: present as usual). BeginDraw goes before the draws into it
+// (the GPU waits for what still reads that image), EndDraw after them; SubmitFrame once `cmd` has been submitted.
+DkImage* BeginFrame(Dispositivo& disp, const Presentacion& cadena);
+void BeginDraw(DkCmdBuf cmd);
+void EndDraw(DkCmdBuf cmd);
+void SubmitFrame(Dispositivo& disp, Presentacion& cadena);
 
 // Stop PresentWorker and release all LSFG queues, buffers, and images (called on presenter teardown).
 void Shutdown();

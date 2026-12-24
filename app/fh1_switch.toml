@@ -53,6 +53,8 @@
 #   "off" (default), "30x2" (30->60), "25x2" (25->50), "20x2" (20->40)
 #fh1_lsfg = "off"
 #fh1_lsfg_quality = "performance"   # "performance" (default) or "quality"
+#fh1_lsfg_flow = 4             # motion detail: 4 (a quarter, default), 2, 1 (full: much more GPU time)
+#fh1_lsfg_max_height = 720     # the generated frame's lines (540, 720, 1080; scaled to the screen)
 #fh1_lsfg_folder = "sdmc:/config/lsfg"
 
 # ---- Frame pipeline (veinte22, 2026-11-18) ------------------------------------------------------------------------
@@ -166,11 +168,9 @@
 # held together, with the system's screenshots as usual. Each dump is about 75 MB; 8 a session.
 #fh1_volcado_disparo = "captura"
 
-# Skips every draw of these vertex shaders (container hashes, comma separated). The first skipped draw of each is logged.
-# The black lines under the AI cars (2026-11-17) are the spinning-tire blur's draws (shaders_v16: tireRotation,
-# tireDeformation): skipping 6E099F7CC5089164 removes them (its wheels are then not drawn while blurred). On in the
-# the default; "" skips nothing (the lines come back).
-#fh1_dk_saltar_vs = "6E099F7CC5089164"
+# Vertex shaders whose draws are skipped. Default: the soft contact shadow the game blends under every car, over the real sun
+# shadow (Xenia's "Square Shadow"). "" draws everything.
+#fh1_dk_saltar_vs = ""
 
 # ---- Online (Forza Live — configurable in Settings > ONLINE with Server Browser & Switch keyboard) ---------------
 # Server address host[:port]. Defaults to the public Forza Live server so Multiplayer & Xbox LIVE Gold features

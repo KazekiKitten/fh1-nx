@@ -53,9 +53,9 @@ REXCVAR_DEFINE_BOOL(fh1_dk_alfa_constante, true, "FH1",
                     "deko3d: la funcion de la prueba de alfa como constante 903 de los pixel shaders (sin ella la leen "
                     "en marcha y conservan su discard)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-// Default: "" (skip nothing). Previously defaulted to 6E099F7CC5089164 before CorregirVfetchMiniSobrescrito
-// fixed the XenosRecomp vfetch_mini overwritten-index bug in all 24 tire morph/blur vertex shaders.
-REXCVAR_DEFINE_STRING(fh1_dk_saltar_vs, "", "FH1",
+// Default: Cars/DropShadow, the soft contact shadow the game blends over the real sun shadow (Xenia's "Square Shadow").
+// (6E099F7CC5089164, a tire vertex shader, was the default until CorregirVfetchMiniSobrescrito fixed those shaders.)
+REXCVAR_DEFINE_STRING(fh1_dk_saltar_vs, "05334518A789E132,B0CD06EAA9E53F77", "FH1",
                       "deko3d: hashes de VS (hex, separados por comas) cuyos dibujos no se emiten; el primero de cada "
                       "uno vuelca al registro su primitiva, cuenta y constantes compartidas. \"\" = ninguno")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
@@ -1372,6 +1372,11 @@ bool RenderDk::EmpezarPase(const uint64_t claves[5], uint32_t pitch, const DkRes
   for (ImagenDk* imagen : imagenes) {
     if (imagen) {
       AntesDeCambiarDestino(imagen);  // the front buffer still painted from it gets its copy first
+      if ((borrado_entero_ancho_ >= imagen->ancho_h && borrado_entero_alto_ >= imagen->alto_h &&
+           (imagen->profundidad ? borrado_entero_z_ : borrado_entero_color_)) ||
+          (imagen->borrado_pendiente && AltoDeBorrado(*imagen) >= imagen->alto)) {
+        imagen->contenido_invalido = false;  // overwritten whole by this draw or by its pending clear
+      }
       RestaurarContenido(*imagen, false);
       series_pase[n_series_pase++] = imagen->serie;
     }
@@ -1878,6 +1883,8 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
           datos.scratch = programa[5];
           // Port 519/sasrt-nx (vsInputMask): extract SPH imap_generic_vector (words 6-9, 4 bits/attr) for vertex
           // shaders so unread vertex attributes can be bound as fixed zero (zero vertex fetch DRAM reads).
+          // Not on the Switch 2: its programs' header is another one, and every attribute counts as read (the default).
+#if !defined(__SWITCH2__)
           if (entrada.vertices && programa[0] == 0) {
             const uint64_t sph = uint64_t(cabecera[2]) + programa[1];
             uint32_t w[10] = {};
@@ -1892,6 +1899,7 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
               }
             }
           }
+#endif
         }
       }
       datos_shaders_[puntero] = datos;
@@ -2332,13 +2340,13 @@ void RenderDk::RefrescarCalientes() {
   exigir_frescas_ = ((r[gr::XE_GPU_REG_RB_COLOR_INFO] >> 16) & 0xF) == 10;
   const bool es_hud = exigir_frescas_;
   if (es_hud) AnotarDibujoHud();
-  if (__builtin_expect(captura_chunk_.activo, 0) && es_hud) {
+  if (__builtin_expect(captura_chunk_activa_, 0) && es_hud) {
     captura_chunk_.abortado = true;
     captura_chunk_.motivo = 1;  // hud
   }
   // Xenos PA_SC_VIZ_QUERY.kill_pix_post_hi_z (bit 7): pixels never reach PS or render targets (FH1RE 0013).
   if (r[gr::XE_GPU_REG_PA_SC_VIZ_QUERY] & 0x80u) [[unlikely]] {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SC_VIZ_QUERY, r);
       CompiledDraw sk{};
       sk.flags = kCDSkipped;
@@ -2384,12 +2392,12 @@ void RenderDk::RefrescarCalientes() {
   const bool indices32 = (iniciador >> 11) & 0x1;
   const uint32_t cuenta = iniciador >> 16;
   const bool en_oclusion = oclusion_.Abierta();
-  if (en_oclusion && __builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+  if (en_oclusion && __builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
     captura_chunk_.abortado = true;
     captura_chunk_.motivo = 2;  // occlusion
   }
   if (!cuenta) {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       CompiledDraw sk{};
       sk.flags = kCDSkipped;
       sk.fw_begin = captura_chunk_.fw_begin;
@@ -2453,7 +2461,7 @@ void RenderDk::RefrescarCalientes() {
   // Rectangles (tipo == 8) force DkFace_None in the rasterizer state, and points/lines are never face-culled;
   // occlusion queries keep their draws so query results match.
   if (hot_.omitir_cull_ambos && (modo_sc & 0x3u) == 0x3u && EsPoligono(tipo) && !oclusion_.Abierta()) [[unlikely]] {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       RegistrarExtRegChunk(gr::XE_GPU_REG_PA_SU_SC_MODE_CNTL, r);
       CompiledDraw sk{};
       sk.flags = kCDSkipped;
@@ -2583,7 +2591,7 @@ void RenderDk::RefrescarCalientes() {
           !alfa_nunca && ((((control_profundidad >> 1) & 0x1) && ((control_profundidad >> 2) & 0x1)) ||
                           (control_profundidad & 0x1));
       if (!deja_rastro && (!en_oclusion || alfa_nunca)) {
-        if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+        if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
           RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLORCONTROL, r);
           RegistrarExtRegChunk(gr::XE_GPU_REG_RB_DEPTHCONTROL, r);
           RegistrarExtRegChunk(gr::XE_GPU_REG_RB_COLOR_MASK, r);
@@ -2977,7 +2985,7 @@ void RenderDk::RefrescarCalientes() {
         conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 58)];
         for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
           EntradaTexturasPs& cand = conjunto->vias[via];
-          if (cand.ps != ps || cand.clave_fetch != clave_fetch ||
+          if (conjunto->claves[via] != clave_fetch || cand.ps != ps ||
               !FetchPsIgual(cand.mascara_ranuras, cand.fetch, r, mascara_ps_info)) {
             continue;
           }
@@ -3023,7 +3031,7 @@ void RenderDk::RefrescarCalientes() {
           (!tiene_resuelta_ps || generacion_resueltas_ == gen_res_antes)) {
         if (!tp) {
           for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->vias[via].ps == nullptr) {
+            if (conjunto->trabajos[via] == UINT64_MAX) {  // never used
               tp = &conjunto->vias[via];
               break;
             }
@@ -3031,7 +3039,7 @@ void RenderDk::RefrescarCalientes() {
         }
         if (!tp) {
           for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->vias[via].trabajo != trabajo_) {
+            if (conjunto->trabajos[via] != trabajo_) {
               tp = &conjunto->vias[via];
               break;
             }
@@ -3042,7 +3050,9 @@ void RenderDk::RefrescarCalientes() {
           conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
         }
         tp->ps = ps;
-        tp->clave_fetch = clave_fetch;
+        const size_t via_tp = size_t(tp - conjunto->vias.data());
+        conjunto->claves[via_tp] = clave_fetch;
+        conjunto->trabajos[via_tp] = trabajo_;
         tp->trabajo = trabajo_;
         tp->generacion = generacion_texturas_;
         tp->generacion_resueltas = generacion_resueltas_;
@@ -3067,6 +3077,7 @@ void RenderDk::RefrescarCalientes() {
         tp_ps = tp;
       } else if (tp) {
         tp->ps = nullptr;
+        conjunto->trabajos[size_t(tp - conjunto->vias.data())] = UINT64_MAX;
       }
     }
     if (tp_ps != ultimo_tp_ps_) {
@@ -3236,7 +3247,12 @@ void RenderDk::RefrescarCalientes() {
   // A change of scale is a new pass too: the framing cache keys on the pass.
   // Check !g_.pase_valido too in case CambiarDeRanura/CortarTrabajoSiToca/EnviarParcialSiToca reset g_.
   if (!es_cubo_mip_directo && (!g_.pase_valido || cambio_pase)) {
-    if (!EmpezarPase(claves, pitch, texturas_ptr, n_texturas, texturas_vs.data(), n_texturas_vs)) {
+    if (tipo == 8 && !con_indices && desplazamiento == 0 && muestras_pase == 1 && !info_vs.saltar_vs) {
+      PreverBorradoEntero(p, ps ? ps->shader->huella : 0, claves, mascaras, cuenta, escala_muestras);
+    }
+    const bool empezado = EmpezarPase(claves, pitch, texturas_ptr, n_texturas, texturas_vs.data(), n_texturas_vs);
+    borrado_entero_ancho_ = borrado_entero_alto_ = 0;
+    if (!empezado) {
       if (es_hud) ++hud_saltados_[7];
       return false;
     }
@@ -3277,7 +3293,7 @@ void RenderDk::RefrescarCalientes() {
     encuadre_pase_serie_ = g_.pase_serie;
   }
   if (encuadre_vacio_) {
-    if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+    if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
       captura_chunk_.abortado = true;
       captura_chunk_.motivo = 3;  // empty viewport/scissor
     }
@@ -4468,7 +4484,7 @@ void RenderDk::RefrescarCalientes() {
     const Origen& origen = origenes[b];
     // Consecutive-draw same-geometry fast path (within the same work & geometry epoch):
     // skips AlmacenGeometria::BuscarConClave, Usar, dedupe, and dkCmdBufBindVtxBuffers.
-    if (!captura_chunk_.activo && geometria_activa && ((g_.vtx_mascara >> b) & 0x1u) &&
+    if (!captura_chunk_activa_ && geometria_activa && ((g_.vtx_mascara >> b) & 0x1u) &&
         g_.vtx_epoca[b] == geo_epoca && g_.vtx_datos[b] == origen.datos &&
         g_.vtx_bytes[b] == origen.bytes && g_.vtx_orden[b] == uint32_t(origen.orden)) [[likely]] {
       bufers[b] = g_.vtx[b];
@@ -4489,7 +4505,7 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     all_vtx_in_geo = false;
-    if (captura_chunk_.activo) {
+    if (captura_chunk_activa_) {
       vtx_geo_cap[b] = nullptr;
     }
     // The same guest range in the same order already copied in this work slot: bound again, not copied.
@@ -4998,6 +5014,10 @@ void RenderDk::RefrescarCalientes() {
     cielo_pendiente_ = true;
     cielo_.hud = es_hud;
     ++cielo_aplazados_;
+  } else if (tipo == 8 && !con_indices && !con_sesgo && !en_oclusion && muestras_pase == 1 && desplazamiento == 0 &&
+             !info_vs.saltar_vs && !es_cubo_mip_directo &&
+             BorradoPorRectangulos(p, huella_ps, claves, mascaras, cuenta, viewport, renut, tijera)) [[unlikely]] {
+    ++dibujos_en_pase_;
   } else if (!perfilando_ && !info_vs.saltar_vs && !progreso_bloque_) [[likely]] {
     MarcarPasoBarrera(18);
     if (con_indices) {
@@ -5209,7 +5229,7 @@ void RenderDk::RefrescarCalientes() {
     ++dibujos_medidos_;
     ++dibujos_medidos_cat_[std::min<uint32_t>(categoria_pase_, kGpuCategorias - 1)];  // vinte66: per-category counts
   }
-  if (__builtin_expect(captura_chunk_.activo && !captura_chunk_.abortado, 0)) {
+  if (__builtin_expect(captura_chunk_activa_ && !captura_chunk_.abortado, 0)) {
     const bool faro = hot_.recorte_faros && ps && ps->shader->huella == kHuellaFaroProyectado;
     if (g_.pase_serie != captura_chunk_.pase_serie_inicial || trabajo_ != captura_chunk_.trabajo_inicial ||
         envios_parciales_ != captura_chunk_.envios_inicial) {
@@ -5407,7 +5427,7 @@ bool RenderDk::EmpezarCapturaChunk(const uint32_t* slice, uint32_t word_count, i
       !hot_.por_diferencias || !hot_.por_sucias) {
     return false;
   }
-  captura_chunk_.activo = true;
+  captura_chunk_activa_ = true;
   captura_chunk_.abortado = false;
   captura_chunk_.motivo = 0;
   captura_chunk_.fw_begin = 0;
@@ -5866,10 +5886,10 @@ RenderDk::ChunkSlot* RenderDk::AllocChunkSlot(const uint32_t* slice, uint32_t wo
 }
 
 bool RenderDk::FinalizarCapturaChunk(ChunkEndDesc&& desc) {
-  if (!captura_chunk_.activo) {
+  if (!captura_chunk_activa_) {
     return false;
   }
-  captura_chunk_.activo = false;
+  captura_chunk_activa_ = false;
   CompiledChunk& t = captura_chunk_.temp;
   if (captura_chunk_.abortado || t.draws.empty() || t.draws.size() != desc.draw_count) {
     const uint32_t m = captura_chunk_.abortado ? captura_chunk_.motivo : 14u;
@@ -5936,7 +5956,7 @@ bool RenderDk::FinalizarCapturaChunk(ChunkEndDesc&& desc) {
 
 void RenderDk::AbortarCapturaChunk(const uint32_t* slice, uint32_t word_count, int32_t tiling_override,
                                    uint32_t motivo) {
-  captura_chunk_.activo = false;
+  captura_chunk_activa_ = false;
   captura_chunk_.abortado = false;
   if (chunks_retirados_pendientes_.load(std::memory_order_acquire) != 0) [[unlikely]] {
     DrainRetiredChunks();
