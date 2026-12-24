@@ -2160,6 +2160,41 @@ void RenderDk::RefrescarCalientes() {
   rf.validado_entero = cache.validado_entero;
 }
 
+// The entry's resolved textures looked up again (their images swap several times a frame and hold for one frame at
+// most); its memory textures and samplers stay as they are. False: one of them is no resolved texture any more.
+[[gnu::noinline, gnu::hot]] bool RenderDk::RefrescarResueltasPs(EntradaTexturasPs& e, const uint32_t* r,
+                                                               const InfoShader& info) {
+  const uint64_t generacion = generacion_resueltas_;  // a lookup may move it: then this draw's answer is not kept
+  for (uint32_t m = e.resuelta_mask; m; m &= m - 1) {
+    const uint32_t k = uint32_t(__builtin_ctz(m));
+    const InfoShader::TexturaPre t = info.texturas_pre[k];
+    CacheRanuraFetch& rf = cache_ranura_fetch_[t.registro];
+    const uint64_t sgen = fetch_slot_gen_[t.registro];
+    if (!(rf.slot_gen == sgen && rf.generacion == generacion_texturas_ &&
+          (!rf.es_resuelta || rf.generacion_resueltas == generacion_resueltas_) && fotograma_ <= rf.valido_hasta &&
+          rf.tipo == t.tipo && FrescuraSuficiente(rf.validado_entero, fotograma_, exigir_frescas_))) {
+      ResolverRanuraFetchLento(r + kRegFetch + t.registro * 6, t.tipo, sgen, rf, exigir_frescas_);
+    }
+    if (!rf.es_resuelta || !rf.ancho) [[unlikely]] {
+      return false;
+    }
+    const uint32_t sampler = t.registro_sampler == t.registro ? rf.sampler : e.texturas[k] >> 20;
+    const DkResHandle handle = dkMakeTextureHandle(rf.ranura, sampler);
+    if (handle != e.texturas[k]) {
+      e.texturas[k] = handle;
+      e.version = ++texturas_ps_version_;
+      e.peligro_ok_escritura = e.peligro_ok_ranuras = e.peligro_reg_barrera = e.peligro_reg_ranuras = 0;
+    }
+    e.tex_slot_ids[k] = rf.tex_slot_id;
+    if (k == 0) {
+      e.tex0 = {rf.ancho, rf.alto, rf.formato, sampler};
+    }
+  }
+  e.generacion_resueltas = generacion;
+  e.fotograma_resueltas = fotograma_;
+  return true;
+}
+
 [[gnu::noinline, gnu::hot]] void RenderDk::EnlazarTexturas(const uint32_t* r, const InfoShader& info,
                                                  std::array<DkResHandle, 32>& handles, uint32_t& n,
                                                  uint64_t* valido_hasta_out, uint32_t* mascara_out,
@@ -2243,7 +2278,7 @@ void RenderDk::RefrescarCalientes() {
     if (tex_slot_ids_out) {
       tex_slot_ids_out[k] = tex_slot_id;
     }
-    if (valido_tex < valido_min) {
+    if (valido_tex < valido_min && !((resuelta_mask >> k) & 1u)) {
       valido_min = valido_tex;
     }
     if (registro_sampler != registro) {
@@ -2945,42 +2980,50 @@ void RenderDk::RefrescarCalientes() {
     ConjuntoTexturasPs* conjunto = nullptr;
     EntradaTexturasPs* tp = nullptr;
     if (cacheable_ps) {
+      // The entry's fetch words are this draw's: are its textures too? Its memory textures hold across frames, its
+      // resolved ones are looked up again alone when one of them may have moved.
+      const auto usar = [&](EntradaTexturasPs& e) -> bool {
+        if (e.generacion != generacion_texturas_ || fotograma_ > e.valido_hasta ||
+            !FrescuraSuficiente(e.validado_entero, fotograma_, exigir_frescas_)) {
+          return false;
+        }
+        if (e.trabajo != trabajo_) {
+          e.trabajo = trabajo_;
+          e.peligro_ok_escritura = e.peligro_ok_ranuras = e.peligro_reg_barrera = e.peligro_reg_ranuras = 0;
+        }
+        if (e.tiene_resuelta && (e.generacion_resueltas != generacion_resueltas_ || e.fotograma_resueltas != fotograma_) &&
+            !RefrescarResueltasPs(e, r, *info_ps)) {
+          return false;
+        }
+        e.epoca_guardada = fetch_epoca_;
+        texturas_ptr = e.texturas.data();
+        tex_slot_ids_ptr = e.tex_slot_ids.data();
+        draw_resuelta_mask = e.resuelta_mask;
+        n_texturas = e.n_texturas;
+        tex0_ancho = e.tex0[0];
+        tex0_alto = e.tex0[1];
+        tex0_formato = e.tex0[2];
+        tex0_sampler = e.tex0[3];
+        tp_ps = &e;
+        draw_tiene_resuelta = e.tiene_resuelta;
+        draw_tex_valido_hasta = e.tiene_resuelta ? fotograma_ : e.valido_hasta;
+        ++texturas_reusadas_;
+        return true;
+      };
       // 2-entry MRU fast path (ultimo_tp_ps_ + previo_tp_ps_): consecutive draws or A/B material
       // alternation with unchanged active fetch slots skip ClaveFetchPs, the 4-way probe and FetchPsIgual.
       const auto probar_mru = [&](EntradaTexturasPs* const mru) -> bool {
-        if (mru && mru->ps == ps && mru->mascara_ranuras == mascara_ps_info && mru->trabajo == trabajo_ &&
-            mru->generacion == generacion_texturas_ &&
-            (!mru->tiene_resuelta || mru->generacion_resueltas == generacion_resueltas_) &&
-            fotograma_ <= mru->valido_hasta &&
-            FrescuraSuficiente(mru->validado_entero, fotograma_, exigir_frescas_)) {
-          bool fetch_fresco = true;
-          if (fetch_epoca_ != mru->epoca_guardada) {
-            for (uint32_t m = mascara_ps_info; m; m &= m - 1) {
-              const uint32_t s = uint32_t(__builtin_ctz(m));
-              if (fetch_slot_gen_[s] > mru->epoca_guardada) {
-                fetch_fresco = false;
-                break;
-              }
+        if (!mru || mru->ps != ps || mru->mascara_ranuras != mascara_ps_info) {
+          return false;
+        }
+        if (fetch_epoca_ != mru->epoca_guardada) {
+          for (uint32_t m = mascara_ps_info; m; m &= m - 1) {
+            if (fetch_slot_gen_[uint32_t(__builtin_ctz(m))] > mru->epoca_guardada) {
+              return false;
             }
           }
-          if (fetch_fresco) {
-            mru->epoca_guardada = fetch_epoca_;
-            texturas_ptr = mru->texturas.data();
-            tex_slot_ids_ptr = mru->tex_slot_ids.data();
-            draw_resuelta_mask = mru->resuelta_mask;
-            n_texturas = mru->n_texturas;
-            tex0_ancho = mru->tex0[0];
-            tex0_alto = mru->tex0[1];
-            tex0_formato = mru->tex0[2];
-            tex0_sampler = mru->tex0[3];
-            tp_ps = mru;
-            draw_tex_valido_hasta = mru->valido_hasta;
-            draw_tiene_resuelta = mru->tiene_resuelta;
-            ++texturas_reusadas_;
-            return true;
-          }
         }
-        return false;
+        return usar(*mru);
       };
       if (!probar_mru(ultimo_tp_ps_) && previo_tp_ps_ != ultimo_tp_ps_) {
         probar_mru(previo_tp_ps_);
@@ -2989,34 +3032,17 @@ void RenderDk::RefrescarCalientes() {
         clave_fetch = ClaveFetchPs(r, mascara_ps_info);
         const uint64_t mezcla = uint64_t(uintptr_t(ps)) * 0x9E3779B97F4A7C15ull ^
                                 clave_fetch * 0xBF58476D1CE4E5B9ull;
-        conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 58)];
+        conjunto = &cache_texturas_ps_[uint32_t(mezcla >> 56)];
         for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
           EntradaTexturasPs& cand = conjunto->vias[via];
           if (conjunto->claves[via] != clave_fetch || cand.ps != ps ||
               !FetchPsIgual(cand.mascara_ranuras, cand.fetch, r, mascara_ps_info)) {
             continue;
           }
+          // FetchPsIgual already verified all active 24-byte fetch words match bit-for-bit, so A/B material
+          // alternation across ways reuses without being rejected by fetch_slot_gen_.
           tp = &cand;
-          if (cand.trabajo == trabajo_ && cand.generacion == generacion_texturas_ &&
-              (!cand.tiene_resuelta || cand.generacion_resueltas == generacion_resueltas_) &&
-              fotograma_ <= cand.valido_hasta &&
-              FrescuraSuficiente(cand.validado_entero, fotograma_, exigir_frescas_)) {
-            // FetchPsIgual already verified all active 24-byte fetch words match bit-for-bit, so A/B material
-            // alternation across ways reuses without being rejected by fetch_slot_gen_.
-            cand.epoca_guardada = fetch_epoca_;
-            texturas_ptr = cand.texturas.data();
-            tex_slot_ids_ptr = cand.tex_slot_ids.data();
-            draw_resuelta_mask = cand.resuelta_mask;
-            n_texturas = cand.n_texturas;
-            tex0_ancho = cand.tex0[0];
-            tex0_alto = cand.tex0[1];
-            tex0_formato = cand.tex0[2];
-            tex0_sampler = cand.tex0[3];
-            tp_ps = &cand;
-            draw_tex_valido_hasta = cand.valido_hasta;
-            draw_tiene_resuelta = cand.tiene_resuelta;
-            ++texturas_reusadas_;
-          }
+          usar(cand);
           break;
         }
       }
@@ -3031,38 +3057,28 @@ void RenderDk::RefrescarCalientes() {
       EnlazarTexturas(r, *info_ps, texturas_local, n_texturas, &valido_hasta_ps, &mascara_ps, &tiene_resuelta_ps,
                       usar_txq_guest ? txq_dims_local : nullptr, tex0_ancho, tex0_alto, tex0_formato, tex0_sampler,
                       exigir_frescas_, &frescas_ps, &draw_resuelta_mask, tex_slot_ids_local.data());
-      draw_tex_valido_hasta = valido_hasta_ps;
+      draw_tex_valido_hasta = tiene_resuelta_ps ? fotograma_ : valido_hasta_ps;
       draw_tiene_resuelta = tiene_resuelta_ps;
       if (cacheable_ps && uint32_t(__builtin_popcount(mascara_ps)) <= kMaxFetchPsCache &&
           generacion_texturas_ == gen_antes &&
           (!tiene_resuelta_ps || generacion_resueltas_ == gen_res_antes)) {
         if (!tp) {
-          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->trabajos[via] == UINT64_MAX) {  // never used
-              tp = &conjunto->vias[via];
-              break;
-            }
+          // The way longest without use (a free one's trabajo + 1 is 0); all used in this work: in turns.
+          tp = std::min_element(conjunto->vias.data(), conjunto->vias.data() + kViasTexturasPs,
+                                [](const EntradaTexturasPs& a, const EntradaTexturasPs& b) {
+                                  return a.trabajo + 1 < b.trabajo + 1;
+                                });
+          if (tp->trabajo == trabajo_) {
+            tp = &conjunto->vias[conjunto->victima];
+            conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
           }
-        }
-        if (!tp) {
-          for (uint32_t via = 0; via < kViasTexturasPs; ++via) {
-            if (conjunto->trabajos[via] != trabajo_) {
-              tp = &conjunto->vias[via];
-              break;
-            }
-          }
-        }
-        if (!tp) {
-          tp = &conjunto->vias[conjunto->victima];
-          conjunto->victima = uint8_t((conjunto->victima + 1) % kViasTexturasPs);
         }
         tp->ps = ps;
-        const size_t via_tp = size_t(tp - conjunto->vias.data());
-        conjunto->claves[via_tp] = clave_fetch;
-        conjunto->trabajos[via_tp] = trabajo_;
+        conjunto->claves[size_t(tp - conjunto->vias.data())] = clave_fetch;
         tp->trabajo = trabajo_;
         tp->generacion = generacion_texturas_;
         tp->generacion_resueltas = generacion_resueltas_;
+        tp->fotograma_resueltas = fotograma_;
         tp->tiene_resuelta = tiene_resuelta_ps;
         tp->valido_hasta = valido_hasta_ps;
         tp->validado_entero = PruebaDeFrescura(frescas_ps, fotograma_);
@@ -3084,7 +3100,7 @@ void RenderDk::RefrescarCalientes() {
         tp_ps = tp;
       } else if (tp) {
         tp->ps = nullptr;
-        conjunto->trabajos[size_t(tp - conjunto->vias.data())] = UINT64_MAX;
+        tp->trabajo = UINT64_MAX;
       }
     }
     if (tp_ps != ultimo_tp_ps_) {

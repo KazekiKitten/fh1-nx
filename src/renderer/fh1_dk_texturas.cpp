@@ -1008,6 +1008,11 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
                          : std::string("not resolved"));
       }
     }
+    if (!resueltas) {
+      for (uint32_t c = 0; c < 6; ++c) {
+        caras_cubo_memoria_.insert(uint32_t((dir_base + c * zancada_cara) & 0x1FFFFFFF));
+      }
+    }
     if (resueltas) {
       es_resuelta_out = true;
       // FH1-nx: its mip levels too, when all six faces of each are resolved where the fetch's mip address lays them

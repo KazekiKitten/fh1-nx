@@ -670,6 +670,9 @@ class RenderDk final : public DestinosNativos {
   };
   std::unordered_map<uint32_t, DestinoCaraCubo> caras_cubo_directo_;
   std::unordered_set<uint32_t> caras_cubo_bloqueadas_;
+  // Base-level face addresses of the cubes that could be made of resolved faces and were read from memory: only a
+  // resolve at one of them can turn a cached cube of memory into one of resolved faces (ObtenerResuelta).
+  std::unordered_set<uint32_t> caras_cubo_memoria_;
   // W3-4: spare backing images for cubemap scratch render targets so consecutive direct-slice resolves ping-pong
   // and avoid WAR fragment barriers between CopiarCarasCubo3D's read and the next slice's clear/draw.
   struct CuboPingPong {
@@ -865,6 +868,9 @@ class RenderDk final : public DestinosNativos {
                                          bool forzar, bool* frescas_out,
                                          uint32_t* resuelta_mask_out = nullptr,
                                          uint32_t* tex_slot_ids_out = nullptr);
+
+  struct EntradaTexturasPs;
+  [[gnu::noinline]] bool RefrescarResueltasPs(EntradaTexturasPs& e, const uint32_t* r, const InfoShader& info);
 
   // ---- Textures, samplers and descriptors (fh1_dk_texturas.cpp)
   struct FormatoDk {
@@ -1605,14 +1611,17 @@ class RenderDk final : public DestinosNativos {
   };
   static constexpr uint32_t kCacheAtribEnmascarados = 32;
   std::array<CacheAtribEnmascarados, kCacheAtribEnmascarados> cache_atrib_enmascarados_{};
-  // Two-level PS texture cache: 4-way set-associative (64 sets x 4 ways) per-PS + active-fetch handle table
+  // Two-level PS texture cache: 4-way set-associative (256 sets x 4 ways) per-PS + active-fetch handle table
   // validated by per-slot fetch_slot_gen_[32] (driven by PeticionDibujo::fetch_sucias_mask), backed by a 32-slot
   // L1-hot per-slot texture/sampler cache so changing 1 diffuse slot never re-hashes the other 5 slots. Keyed by
   // the PS pointer and a hash of its active fetch constants, with the exact fetch words stored and compared.
   static constexpr uint32_t kMaxFetchPsCache = 16;
   struct alignas(64) EntradaTexturasPs {
     const EntradaShader* ps = nullptr;
-    uint64_t trabajo = UINT64_MAX, generacion = 0, generacion_resueltas = 0, valido_hasta = 0;
+    uint64_t trabajo = UINT64_MAX;  // work of its last use (UINT64_MAX: free way)
+    // The memory textures hold until valido_hasta; the resolved ones only for fotograma_resueltas and
+    // generacion_resueltas (RefrescarResueltasPs looks those up again, alone).
+    uint64_t generacion = 0, generacion_resueltas = 0, valido_hasta = 0, fotograma_resueltas = 0;
     uint64_t epoca_guardada = 0;
     uint64_t validado_entero = 0;  // frame in which every bound texture passed whole validation (HUD reuse proof)
     uint32_t mascara_ranuras = 0;  // bit r: texture/sampler fetch slot r (0..31) read by ps
@@ -1629,12 +1638,12 @@ class RenderDk final : public DestinosNativos {
     std::array<std::array<uint32_t, 6>, kMaxFetchPsCache> fetch{};  // exact fetch words of active slots, compacted
     std::array<uint32_t, 32> tex_slot_ids{};
   };
-  static constexpr uint32_t kSetsTexturasPs = 64;
+  // FH1-nx: 1024 entries, kept across frames (a race frame has several hundred materials).
+  static constexpr uint32_t kSetsTexturasPs = 256;  // the top 8 bits of the hash
   static constexpr uint32_t kViasTexturasPs = 4;
   struct ConjuntoTexturasPs {
     // The probe reads only this line: each way is 11 lines away from the next.
     std::array<uint64_t, kViasTexturasPs> claves{};  // hash of the way's fetch constants (`fetch` has the exact words)
-    std::array<uint64_t, kViasTexturasPs> trabajos{UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX};  // its `trabajo`
     uint8_t victima = 0;
     std::array<EntradaTexturasPs, kViasTexturasPs> vias{};
   };

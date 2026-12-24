@@ -3011,8 +3011,13 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   ImagenDk imagen_previa{};
   bool destruir_previa = false;
   int32_t sesgo_previo = 0;
-  bool ya_era_resuelta_escrita = false;
-  bool sigue_z = false;  // depth before and now: never a cube face, so no memory texture changes
+  bool ya_era_resuelta_escrita = false;  // and not `pisada`: the fetches of that address already read a resolve
+  // Whether a texture cached as read from memory may be read from this resolve now: a 2D fetch of an address without one
+  // until now, or a cube of memory that this one could complete (a square color face at one of its six addresses).
+  // The square alone was the test: 1CA95000 and 1CAD1000 change size every frame and flushed every texture twice.
+  const auto cambia_memoria = [&] {
+    return !ya_era_resuelta_escrita || (ancho == alto && !profundidad && caras_cubo_memoria_.count(base));
+  };
   auto anotar = [&](Resuelta& r) {  // for ResueltaPisada
     if (r.pisada) {
       r.pisada = false;
@@ -3025,8 +3030,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   };
   if (auto it = resueltas_.find(base); it != resueltas_.end()) {
     Resuelta& r = it->second;
-    ya_era_resuelta_escrita = r.escrita;
-    sigue_z = profundidad && r.imagen.EsZ();
+    ya_era_resuelta_escrita = r.escrita && !r.pisada;
     if (r.imagen.ancho == ancho && r.imagen.alto == alto && r.imagen.formato == formato_host &&
         r.imagen.escala == escala && r.imagen.z_en_color == z_en_color) {
       if (r.formato_guest != formato || r.imagen.intercambio_rb != intercambio_rb) {
@@ -3106,9 +3110,9 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
       r.formato_guest = formato;
       r.imagen.intercambio_rb = intercambio_rb;
       // If base was already a written non-square resolved texture (e.g. 1CA95000 / 1DAC5000 alternating two sizes
-      // every frame), every fetch to it is already tagged es_resuelta=true and no square cubemap face can match it;
+      // every frame), every fetch to it is already tagged es_resuelta=true and no cube read from memory has a face there;
       // bumping generacion_resueltas_ alone invalidates all resolved fetches without flushing 8,300 static textures.
-      if (!ya_era_resuelta_escrita || (ancho == alto && !sigue_z)) {
+      if (cambia_memoria()) {
         ++generacion_texturas_;
       }
       ++generacion_resueltas_;
@@ -3138,7 +3142,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   REXLOG_INFO("[deko3d] resolved texture at {:08X}, {}x{}, format {}{}{}", base, ancho, alto, formato,
               z_en_color ? " (depth, as R32F)" : profundidad ? " (depth)" : "",
               escala != 1.0f ? fmt::format(", at {:.4f} of it (dynamic resolution)", escala) : std::string());
-  if (!ya_era_resuelta_escrita || (ancho == alto && !sigue_z)) {
+  if (cambia_memoria()) {
     ++generacion_texturas_;  // that address is now sampled from the resolved texture
   }
   ++generacion_resueltas_;

@@ -15,6 +15,8 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
+#include <unordered_map>
 #include <vector>
 
 #include "volcado.h"
@@ -47,8 +49,26 @@ class Anillo {
 
   // One run of the frame from the dump's starting state (registers, shaders, bin mask and select).
   CuentasAnillo Reproducir();
+  // The vertex shaders seen, with what the renderer keeps in each (PeticionDibujo::vs_entrada_cache): to be forgotten
+  // when a renderer is destroyed.
+  static void OlvidarShaders() {
+    vertices_.clear();
+    vistos_.clear();
+    azar_ = semilla;
+  }
+  // The bench's --fuzz: before one draw in four, a state register, a fetch constant, a boolean word or the
+  // primitive becomes another value seen there (or that value with a bit changed). The same seed makes the same draws,
+  // so two versions of the renderer can be compared on orders of state the captures do not have. 0: off.
+  static inline uint32_t semilla = 0;
 
  private:
+  // The front end's shader object (ShaderDk): one per microcode, kept for the whole run.
+  struct ShaderVertices {
+    const fh1::nativo::EntradaShader* entrada = nullptr;
+    const void* cache = nullptr;
+    const void* dueno = nullptr;
+  };
+  static inline std::map<std::vector<uint32_t>, ShaderVertices> vertices_;
   void Escribir(uint32_t indice, uint32_t valor);
   void Tipo3(uint32_t cabecera, const uint32_t* cuerpo, uint32_t palabras);
   void CargarShader(uint32_t tipo, std::vector<uint32_t> microcodigo);
@@ -68,10 +88,17 @@ class Anillo {
   uint64_t bin_mask_ = ~0ull, bin_select_ = ~0ull;
   const fh1::nativo::EntradaShader* vs_ = nullptr;
   const fh1::nativo::EntradaShader* ps_ = nullptr;
-  std::vector<uint32_t> vs_microcodigo_;
-  uint64_t generacion_vs_ = 0, generacion_constantes_vs_ = 0, generacion_constantes_ps_ = 0;
+  std::pair<const std::vector<uint32_t>, ShaderVertices>* vs_objeto_ = nullptr;
+  // The generations go on from frame to frame, as the console's: a renderer that lives through several replays must
+  // not see an old number again with other contents.
+  static inline uint64_t generacion_vs_ = 0, generacion_constantes_vs_ = 0, generacion_constantes_ps_ = 0;
   std::array<uint64_t, 8> constantes_sucias_{};  // PeticionDibujo::constantes_sucias
-  uint64_t generacion_fetch_ = 0, generacion_encuadre_ = 0;
+  static inline uint64_t generacion_fetch_ = 0, generacion_encuadre_ = 0;
+  static inline uint64_t generacion_bucles_ = 0, generacion_booleanos_ = 0;
+  void Azar();
+  static inline uint32_t azar_ = 0;
+  static inline std::unordered_map<uint32_t, std::vector<std::array<uint32_t, 6>>> vistos_;  // Azar: by first register
+  uint32_t fetch_sucias_ = 0, estado_sucio_ = 0;  // PeticionDibujo::fetch_sucias_mask, estado_sucio_mask
   CuentasAnillo cuentas_;
 };
 

@@ -4,6 +4,7 @@
 #include "fh1_dk_compilador.h"
 
 #include <cstring>
+#include <functional>
 
 namespace fh1::deko {
 
@@ -11,7 +12,7 @@ struct Compilador::Datos {};
 
 namespace {
 
-std::vector<uint8_t> MakeStubDksh(bool vertices, uint32_t vs_inputs = ~0u) {
+std::vector<uint8_t> MakeStubDksh(bool vertices, const std::string& glsl, uint32_t vs_inputs = ~0u) {
   // Layout:
   //   0..23:  DkshHeader (magic, header_sz, control_sz, code_sz, programs_off, num_programs)
   //  24..47:  Program header (stage, sph_off_in_control, num_gprs, ..., per_warp_scratch_sz)
@@ -41,6 +42,9 @@ std::vector<uint8_t> MakeStubDksh(bool vertices, uint32_t vs_inputs = ~0u) {
     }
   }
   std::memcpy(out.data() + kSphOff, sph, sizeof(sph));
+  // The text's hash in the control block: the command digest tells one variant of a shader from another by it.
+  const uint64_t texto = std::hash<std::string>{}(glsl);
+  std::memcpy(out.data() + kControlSz - sizeof(texto), &texto, sizeof(texto));
   return out;
 }
 
@@ -49,10 +53,10 @@ std::vector<uint8_t> MakeStubDksh(bool vertices, uint32_t vs_inputs = ~0u) {
 Compilador::Compilador() : datos_(std::make_unique<Datos>()) {}
 Compilador::~Compilador() = default;
 
-Compilador::Resultado Compilador::Compilar(bool vertices, std::string /*glsl*/) {
+Compilador::Resultado Compilador::Compilar(bool vertices, std::string glsl) {
   Resultado r;
   r.ok = true;
-  r.dksh = MakeStubDksh(vertices);
+  r.dksh = MakeStubDksh(vertices, glsl);
   return r;
 }
 
@@ -60,10 +64,10 @@ void Compilador::Encolar(bool vertices, std::string glsl, Hecho hecho, bool /*ur
   if (hecho) hecho(Compilar(vertices, std::move(glsl)));
 }
 
-Compilador::Resultado Compilador::CompilarGeometria(std::string /*glsl*/) {
+Compilador::Resultado Compilador::CompilarGeometria(std::string glsl) {
   Resultado r;
   r.ok = true;
-  r.dksh = MakeStubDksh(false);
+  r.dksh = MakeStubDksh(false, glsl);
   return r;
 }
 
