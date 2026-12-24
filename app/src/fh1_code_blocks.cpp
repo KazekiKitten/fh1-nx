@@ -273,6 +273,12 @@ const char* Note() { return g_note; }
 
 void* TakeOldCopy(size_t bytes) {
   if (g_moved.old_copy_taken || g_moved.seg.size < bytes) return nullptr;
+  MemoryInfo now = {};  // the kernel gave it back as plain heap memory
+  u32 page_info = 0;
+  if (R_FAILED(svcQueryMemory(&now, &page_info, g_moved.seg.old_src)) || (now.perm & Perm_Rw) != Perm_Rw ||
+      (now.attr & MemAttr_IsBorrowed) || now.addr + now.size < g_moved.seg.old_src + bytes) {
+    return nullptr;
+  }
   g_moved.old_copy_taken = true;
   return reinterpret_cast<void*>(g_moved.seg.old_src);
 }
