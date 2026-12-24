@@ -33,6 +33,7 @@
 #include "fh1_tu4_addresses.h"
 #include "fh1_dk_estado_sucio.h"
 #include "fh1_dk_lsfg.h"
+#include "fh1_dlc.h"
 #include "fh1_dk_oclusion.h"
 #include "fh1_dk_shaders.h"
 #include "fh1_dk_presentador.h"
@@ -3113,6 +3114,9 @@ void Deko3dCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontb
     }
   }
   ++cuentas_.swaps;
+#if FH1_IS_TITLE_UPDATE_V4
+  if (cuentas_.swaps == 600) fh1nx::dlc::TitleUpdateRuns();
+#endif
   swaps_atomicos_.store(cuentas_.swaps);
   dibujos_atomicos_.store(cuentas_.dibujos);
   copias_atomicas_.store(cuentas_.copias);

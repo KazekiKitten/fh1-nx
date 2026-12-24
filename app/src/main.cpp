@@ -96,7 +96,7 @@ class Fh1NxApp : public rex::ReXApp {
         paths.game_data_root = folder / "game_root";
       }
     }
-    // Configure Title Update 4 update_data_root (xex_apply_patches + pre-v4 save backup on TU4 builds).
+    // Configure Title Update 4 update_data_root (xex_apply_patches + own save folder on TU4 builds).
     fh1nx::dlc::ConfigurePaths(paths, folder);
   }
 
@@ -142,6 +142,7 @@ class Fh1NxApp : public rex::ReXApp {
     }
   }
   void OnShutdown() override {
+    fh1nx::dlc::TitleUpdateRuns();  // closed by the player, however early
     pinyon_shift::music::Shutdown();  // stops the player thread before the audio system and cvar registry go
     forza::LiveShutdown();
     fh1::fps_overlay::Apagar();
@@ -151,6 +152,7 @@ class Fh1NxApp : public rex::ReXApp {
   }
 
   void OnPostInitLogging() override {
+    fh1nx::dlc::LogProgram();
     fh1::ajustes::PedirPerfilGpu();
     if (claves_migradas_) {
       REXLOG_INFO("config: {} setting(s) renamed from nfsmw_ to fh1_ in {}", claves_migradas_,

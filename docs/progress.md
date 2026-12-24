@@ -3912,6 +3912,11 @@ changed: their profile is stale until a new capture.
   (older than the merge; no symptom known). New for the Switch 1 from PR 10: the route to the festival after resuming a save made in the
   opening's drive (`sub_828D8AB0`), and an output pass that uses the source's and the output's sizes (its shaders compile once
   on the console). Checked on the PC only: host tests, syntax with the release flags; no NRO of the merged tree has been built or run yet.
+- 2026-12-24, **one NRO for the base game and Title Update 4: designs compared, nothing implemented** (`docs/single-nro-tu4.md`, from the
+  hbloader, libnx and Sphaira sources). Linking both costs base players 77 MB of RAM or more (lowest room logged: 67 MB). Recommended:
+  the TU4 program compressed in `fh1nx.nro`'s RomFS (+29 MB), unpacked once to the SD card (102 MB) and started with `envSetNextLoad`
+  before the C++ constructors, with its own save folder. Waits for the user's yes to the download and the SD write. No session log shows
+  TU4 ever running on a console.
 - 2026-12-24, **controls and VSync** (branch `controls-vsync`, with the SDK branch of the same name). Nothing of it has run on a console.
   **An external controller got NO GAMER PROFILES** because the handheld's Joy-Cons were user 0 and the next pad user 1, who is not signed
   in: `Fh1NxApp` never asked for the SDK's `SharedAssignment`, as Pinyon Shift's own app does. Now every pad is user 0 and only the one
@@ -3921,3 +3926,12 @@ changed: their profile is stale until a new capture.
   triggers (`input_right_stick_triggers`, CONTROLS page and L + R + right stick click) and VSYNC on the PERFORMANCE page (`fh1_vsync`,
   Switch 1: swap interval 1 instead of 0; frame generation keeps its own). Both off by default. Checked on the PC: host tests, and the
   changed files' syntax with the release flags of both consoles; no NRO.
+- 2026-12-24, **one NRO for the base game and Title Update 4: implemented** (design B, branch `single-nro-tu4`,
+  [single-nro-tu4.md](single-nro-tu4.md)). `fh1nx.nro` carries the TU4 program compressed (123.6 MB against 94.3) and starts it when
+  `title-update-v4/` is complete and `fh1_title_update` allows it; TU4 has its own saves, copied once. Anything wrong starts the
+  base game, and two failed TU4 starts in a row do too. **Found on the way:** TU4 ships the car shaders with other file ids inside
+  the microcode, so the renderer recognised 0 of 2,530 (every car invisible); it now ignores the id when nothing else matches and
+  finds 2,499. The other 31, lights and glass, need the shader chain run on TU4's files. `generated-v4/` has none of
+  `codegen_post.sh`'s passes; running them needs a mode without the base game's address lists. Checked on the PC only: host tests,
+  all TU4 files and the changed base files with the release flags (TU4's symbols compared too: none missing), the packing with the two existing builds (the unpacked program is
+  identical), a small NRO link of the launcher. No NRO of it has been built or run; TU4 has never run on a console.

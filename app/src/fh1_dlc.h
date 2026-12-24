@@ -41,8 +41,15 @@ struct RuntimeStatus {
 };
 
 // Called during OnConfigurePaths: configures Title Update 4 update_data_root (auto-extracting a raw STFS TU4
-// package if placed in title-update-v4/), enables xex_apply_patches on TU4 builds, and snapshots pre-v4 saves once.
+// package if placed in title-update-v4/) and, on TU4 builds, enables xex_apply_patches and moves the saves to their own
+// folder, fh1nx-tu4/, copied once from the base game's.
 void ConfigurePaths(rex::PathConfig& paths, const std::filesystem::path& app_folder);
+
+// Logs which program runs (the base game or Title Update 4: each has its own ELF for crash reports) and why.
+void LogProgram();
+
+// Title Update 4 program: this start got to a running game, so it does not count as a failed one (fh1_tu4_launch_core.h).
+void TitleUpdateRuns();
 
 // Called during OnPostSetup: resolves the shared Switch DLC root (sdmc:/switch/fh1-nx/dlc or user_data_root fallback),
 // auto-imports any raw Xbox 360 STFS DLC packages dropped into dlc/ or dlc/import/, sets ContentManager's marketplace

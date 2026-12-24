@@ -77,6 +77,23 @@ bool IgualSalvoNops(std::span<const uint32_t> cargado, std::span<const uint32_t>
   return std::equal(cargado.begin() + completas, cargado.end(), biblioteca.begin() + completas);
 }
 
+// FH1-nx: most of FH1's microcodes end in 4E4Axxxx (the shader's number in its .fxobj) and 8 bytes naming the file's
+// debug information (UPDBs/<id>.updb). Title Update 4 ships the car shader files again: 2,499 of its 2,530 shaders are
+// the library's with other ids there, so a program that is not found is compared again without them.
+bool TieneArchivo(std::span<const uint32_t> microcodigo) {
+  return microcodigo.size() >= 3 && microcodigo.size() % 3 == 0 &&
+         (microcodigo[microcodigo.size() - 3] >> 16) == 0x4E4A;
+}
+
+// Puts the library shader's file id into the loaded microcode; false if it has none.
+bool CambiarArchivo(std::vector<uint32_t>& cargado, std::span<const uint32_t> biblioteca) {
+  if (cargado.size() != biblioteca.size() || !TieneArchivo(biblioteca)) {
+    return false;
+  }
+  std::copy(biblioteca.end() - 2, biblioteca.end(), cargado.end() - 2);
+  return true;
+}
+
 // FH1-nx: the loaded microcode with its fetches put back in the container's order: at each element's position, the
 // loaded fetch (among the elements' positions) whose kept dword 0 (opcode, source and destination registers) is the
 // container's there. false if one has none; salida is only written when every element has its fetch.
@@ -465,11 +482,19 @@ const EntradaShader* ShadersNativos::Identificar(bool vertices,
 
   const EntradaShader* elegido = nullptr;
   uint32_t coincidencias = 0;
-  if (auto c = d.candidatos.find({vertices, uint32_t(microcodigo.size())});
-      c != d.candidatos.end()) {
+  std::vector<uint32_t> propio;  // the loaded microcode with a candidate's file id
+  auto buscar = [&](bool sin_archivo) {
+    const auto c = d.candidatos.find({vertices, uint32_t(microcodigo.size())});
+    if (c == d.candidatos.end()) {
+      return;
+    }
     for (uint32_t indice : c->second) {
       const EntradaShader& e = d.entradas[indice];
-      d.temporal.assign(microcodigo.begin(), microcodigo.end());
+      if (sin_archivo && !CambiarArchivo(propio, e.microcodigo)) {
+        continue;
+      }
+      const std::span<const uint32_t> cargado = sin_archivo ? std::span<const uint32_t>(propio) : microcodigo;
+      d.temporal.assign(cargado.begin(), cargado.end());
       for (const ElementoVertice& elemento : e.elementos) {
         for (size_t j = 0; j < 3; ++j) {
           d.temporal[size_t(elemento.instruccion) * 3 + j] &= Conserva(e)[j];
@@ -482,7 +507,7 @@ const EntradaShader* ShadersNativos::Identificar(bool vertices,
         // fetches are put back where the container has the one writing the same register and compared again.
         // fh1_dk_entrada.cpp's Describir already finds each element's patched fetch by its register.
         bool reordenado = false;
-        if (vertices && e.elementos.size() > 1 && EnOrdenDelContenedor(e, microcodigo, d.temporal)) {
+        if (vertices && e.elementos.size() > 1 && EnOrdenDelContenedor(e, cargado, d.temporal)) {
           for (const ElementoVertice& elemento : e.elementos) {
             for (size_t j = 0; j < 3; ++j) {
               d.temporal[size_t(elemento.instruccion) * 3 + j] &= Conserva(e)[j];
@@ -503,6 +528,11 @@ const EntradaShader* ShadersNativos::Identificar(bool vertices,
       }
       ++coincidencias;
     }
+  };
+  buscar(false);
+  if (!elegido && TieneArchivo(microcodigo)) {
+    propio.assign(microcodigo.begin(), microcodigo.end());
+    buscar(true);
   }
 
   // Vertex shaders arrive patched: a mismatch is normal.

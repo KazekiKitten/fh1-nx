@@ -66,6 +66,33 @@ Replace `fh1nx.nro` and the three shader files with the new release's (each is a
 own). They go together: an NRO only works right with the shader files of its own release. `game_root` stays as it
 is. Extracting the whole release zip also replaces your `fh1nx.toml`; to keep yours, leave that file out.
 
+### Title Update 4
+
+From the first release after v0.3.0, the same `fh1nx.nro` can also play the game with Title Update 4, which Rally and the
+1000 Club Expansion Pack need. **It is new and has not been played through on a console.** Without the update's files nothing changes: you play the base game.
+
+1. Put the update's four files (`default.xexp`, `media.zip`, `SpeechFacade_default.xexp`, `XMediaFacade_default.xexp`) in
+   `sdmc:/switch/fh1-nx/title-update-v4/`. The installer page makes that folder. The update's original Xbox 360 package works
+   too: put it there as it is, start the game once, close it and start it again.
+2. Choose with `fh1_title_update` in `fh1nx.toml`, or TITLE UPDATE 4 in the settings menu's DLC page, and restart:
+   `"auto"` plays Title Update 4 when its files are complete, `"off"` always plays the base game, `"on"` is `"auto"` and
+   also tries again after failed starts. The menu shows your release's default.
+3. The first start unpacks the Title Update 4 program to `tu4/` on the SD card. It takes 102 MB and some 10 to 20 seconds
+   (an estimate) with a black screen. Each new release does it once again and removes the old one.
+
+**Your saves:** Title Update 4 has its own, in `fh1nx-tu4/`, copied from the base game's the first time. The base game's
+saves in `fh1nx/` are never changed by it, and progress does not travel between the two afterwards. To start again from
+the base game's progress, delete `fh1nx-tu4/`.
+
+**If Title Update 4 does not start:** after two starts in a row that never got to a running game, `"auto"` stays with the
+base game by itself. Set `"off"` to go back at once; `"off"` and then `"auto"`, or `"on"`, tries it again. The log's
+`[tu4] program:` line says which one runs and why. If anything is missing or damaged, or the SD card is full, the base
+game starts. To remove it all, delete `title-update-v4/` and `tu4/`.
+
+If you played with a separate `fh1nx_v4.nro` before: that one saved into the base game's folder, and the base game can stay
+on PRESS START with such a save. Your earlier saves are in `backups/pre-v4/`: start Title Update 4 once (it copies the
+newer saves), then replace what is in `fh1nx/` with them.
+
 ## Settings
 
 `fh1nx.toml` next to the NRO lists every setting with what it does. Remove the `#` in front of one to change it. The

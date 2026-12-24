@@ -57,4 +57,14 @@ files, `fh1nx.toml` and `game_root/PUT_YOUR_GAME_FILES_HERE.txt`), the same file
 v0.2.0 the banjo-nx passes package `out/switch/shaders_p2/deko3d_glsl.bin`, its cache
 `out/switch/dksh_p2/shadercache_dksh.bin`, and `out/switch/shaders/fh1_shaders.nfsspv`). `fh1nx.toml` is
 `cat app/fh1_switch.toml app/fh1_release.toml`: what the game writes on its first start, plus the settings the release
-was tested with. The installer page needs nothing for a release; only a new supported disc changes its manifest.
+was tested with. The installer page already writes `title-update-v4/`. It needs nothing for a release; only a new supported disc changes its manifest.
+
+**Title Update 4 in the release's NRO** ([single-nro-tu4.md](single-nro-tu4.md)), two things to do:
+
+1. **The default.** Until Title Update 4 has passed a drive on a real console, a public release ships with it off: set
+   `kTitleUpdateDefault` to `"off"` in `app/src/fh1_tu4_launch_core.h`. That one line is the only place the default is set
+   (the repository has `"auto"`, for the console test). Everything reads it: the start, the setting and the menu.
+2. The NRO is `out/single/fh1nx.nro` from `tools/switch/build_single_nro.sh`, not the one in the base build folder. Keep
+   **both** ELFs of the build for crash reports (`fh1nx` and `fh1nx_v4`).
+
+NOTES.md says that Title Update 4 players get a 102 MB file on the SD card once per release.
