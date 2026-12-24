@@ -13,14 +13,14 @@ if [[ ! -f "$OUT/fmod_nativo.o" ]]; then
       sub_8302A1B8
   g++ -std=gnu++23 -O3 -march=native -ffp-contract=off -fno-strict-aliasing \
       -DREX_GUEST_VOLATILE=volatile -DFMT_HEADER_ONLY \
-      -I"$ROOT/generated/default" -I"$ROOT/app/src" -I"$ROOT/tools/reverb_test" \
+      -I"$ROOT/generated/default" -I"$ROOT/app/src" -I"$ROOT/src/renderer" -I"$ROOT/tools/reverb_test" \
       -I"$SDK/include" -I"$SDK/thirdparty/simde" -I"$SDK/thirdparty/fmt/include" -I"$SDK/thirdparty/spdlog/include" \
       -include "$ROOT/generated/default/pinyon_shift_pch.h" \
       -c -x c++ "$OUT/fmod_nativo.inc" -o "$OUT/fmod_nativo.o"
 fi
 g++ -std=gnu++23 -O3 -march=native -ffp-contract=off -fno-strict-aliasing \
     -DREX_GUEST_VOLATILE=volatile -DFMT_HEADER_ONLY \
-    -I"$ROOT/generated/default" -I"$ROOT/app/src" -I"$ROOT/tools/reverb_test" \
+    -I"$ROOT/generated/default" -I"$ROOT/app/src" -I"$ROOT/src/renderer" -I"$ROOT/tools/reverb_test" \
     -I"$SDK/include" -I"$SDK/thirdparty/simde" -I"$SDK/thirdparty/fmt/include" -I"$SDK/thirdparty/spdlog/include" \
     -include "$ROOT/generated/default/pinyon_shift_pch.h" \
     "$ROOT/tools/tests/fmod_nativo_test.cpp" "$OUT/fmod_nativo.o" -o "$OUT/fmod_nativo_test"

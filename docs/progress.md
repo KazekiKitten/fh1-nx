@@ -3904,3 +3904,11 @@ changed: their profile is stale until a new capture.
   user confirmed, `.local/sessions/2026-12-24-w10-final/contact_shadow_off.jpg`): now the default of `fh1_dk_saltar_vs`, "" brings it back.
   Limit: cars standing in shade, and far cars past the sun shadow's reach (the game fades the fan up from 76 to 84 m), have no
   shadow under them. The 64x64 maps are still drawn (small, could be skipped too).
+- 2026-12-24, **milestone merge: the Switch 2 build (PR 10, HDErick) and Switch Frame Tap (PR 11) into waves 9 and 10.** Conflicts: the
+  settings menu's row count (frame generation's four rows are the Switch 1's only) and the shader cache's compiler id (one per console).
+  Audited for the Switch 1; changed on the way: SMAA was merged into the output pass even with NEAREST upscaling, which lost the
+  NEAREST; the host tests that include `fh1_mem_invitado.h` lacked its folder; `build.py` never finished an interrupted submodule
+  download; **`fh1_crt_nativo.h` added 0x1000 to addresses from 0xE0000000 on the Switch 1 too**, where the generated code adds 0
+  (older than the merge; no symptom known). New for the Switch 1 from PR 10: the route to the festival after resuming a save made in the
+  opening's drive (`sub_828D8AB0`), and an output pass that uses the source's and the output's sizes (its shaders compile once
+  on the console). Checked on the PC only: host tests, syntax with the release flags; no NRO of the merged tree has been built or run yet.

@@ -19,12 +19,10 @@ namespace fh1::crt_nativo {
 
 namespace detail {
 
+// The offset the generated code uses: 0 on the Switch, whose map has the 0xE0000000 view at its exact place (a fixed
+// 0x1000 here put this file's copies one page away from the game's own loads).
 [[gnu::always_inline]] inline uint64_t PhysOff(uint32_t ea) noexcept {
-#if defined(__SWITCH2__)
   return rex::memory::detail::PhysicalHostOffset(ea);
-#else
-  return ea >= 0xE0000000u ? 0x1000u : 0u;
-#endif
 }
 
 [[gnu::always_inline]] inline uint8_t* Raw(uint8_t* base, uint32_t ea) noexcept {

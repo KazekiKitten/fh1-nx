@@ -15,7 +15,7 @@ sed -i -e "1i void PinyonShiftThrottleRenderJobs(PPCRegister& r1);" \
     -e "1i #define simde_mm_fmsub_ps(a, b, c) simde_mm_sub_ps(simde_mm_mul_ps(a, b), c)" "$OUT/marco_nativo.inc"
 g++ -std=gnu++23 -O2 -march=native -ffp-contract=off -fno-strict-aliasing \
     -DREX_GUEST_VOLATILE=volatile -DFMT_HEADER_ONLY -DSIMDE_ENABLE_NATIVE_ALIASES \
-    -I"$GEN" -I"$ROOT/app/src" -I"$ROOT/tools/reverb_test" \
+    -I"$GEN" -I"$ROOT/app/src" -I"$ROOT/src/renderer" -I"$ROOT/tools/reverb_test" \
     -I"$SDK/include" -I"$SDK/thirdparty/simde" -I"$SDK/thirdparty/fmt/include" -I"$SDK/thirdparty/spdlog/include" \
     -include "$GEN/pinyon_shift_pch.h" \
     "$ROOT/tools/tests/marco_nativo_test.cpp" -x c++ "$OUT/marco_nativo.inc" -o "$OUT/marco_nativo_test"

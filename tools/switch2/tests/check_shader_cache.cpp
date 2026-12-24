@@ -28,14 +28,17 @@ int main(int argc, char** argv) {
     return 1;
   }
   uint32_t count = 0, missing = 0, wrong = 0;
+  if (tasks.size() < 16) return 2;
   std::memcpy(&count, tasks.data() + 8, 4);
   size_t at = 16;
   for (uint32_t i = 0; i < count; ++i) {
     uint64_t key;
     uint32_t stage, bytes;
+    if (tasks.size() - at < 16) return std::printf("the task list is cut short\n"), 1;
     std::memcpy(&key, &tasks[at], 8);
     std::memcpy(&stage, &tasks[at + 8], 4);
     std::memcpy(&bytes, &tasks[at + 12], 4);
+    if (tasks.size() - at < size_t(16) + bytes + 1) return std::printf("the task list is cut short\n"), 1;
     at += 16 + bytes + 1;
     const std::vector<uint8_t>* const found = cache.Buscar({key, 0, 0});
     if (!found) {
@@ -46,7 +49,15 @@ int main(int argc, char** argv) {
     // DkshHeader: magic, header size, control size, code size, programs offset, programs. DkshProgramHeader: the type
     // (0 vertex, 1 fragment) first.
     uint32_t h[6], type;
+    if (dksh.size() < sizeof(h)) {
+      ++wrong;
+      continue;
+    }
     std::memcpy(h, dksh.data(), sizeof(h));
+    if (h[4] > dksh.size() - 4) {
+      ++wrong;
+      continue;
+    }
     std::memcpy(&type, dksh.data() + h[4], 4);
     if (h[0] != 0x48534B44u || h[5] != 1 || size_t(h[2]) + h[3] > dksh.size() || type != (stage ? 1u : 0u)) ++wrong;
   }

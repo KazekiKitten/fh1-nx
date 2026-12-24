@@ -936,15 +936,19 @@ void Presentacion::Crear(Dispositivo& disp, uint32_t ancho, uint32_t alto, uint3
   // joins neighbouring GPU memory into one entry, so the block has memory the GPU never gets on both sides.
   constexpr uint32_t kMargen = 64u << 10;
   const uint32_t total = Alinear(kImagenes * bytes, DK_MEMBLOCK_ALIGNMENT);
+#if !defined(__SWITCH2__)  // the tool is the Switch 1's
   respaldo_ = memalign(kMargen, total + 2 * kMargen);
+#endif
   void* const memoria = respaldo_ ? static_cast<uint8_t*>(respaldo_) + kMargen : nullptr;  // null: deko3d's own
   memoria_ = disp.CrearBloque(total, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "swapchain images", memoria);
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // not in the PC benchmark either, which has no system calls
   MemoryInfo info{};
   u32 pagina = 0;
   if (memoria && R_SUCCEEDED(svcQueryMemory(&info, &pagina, reinterpret_cast<u64>(memoria)))) {
     Registro("[dk] swapchain block: %u bytes, memory map entry %llu bytes (equal: Switch Frame Tap can find it)", total,
              static_cast<unsigned long long>(info.size));
   }
+#endif
   const DkImage* imagenes[kImagenes];
   for (uint32_t i = 0; i < kImagenes; ++i) {
     dkImageInitialize(&imagenes_[i], &disposicion, memoria_, i * bytes);

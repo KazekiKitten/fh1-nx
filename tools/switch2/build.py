@@ -77,7 +77,8 @@ def step_sdk(a):
     sdk = pathlib.Path(a.sdk)
     if not sdk.exists():
         run(['git', 'clone', '--branch', SDK_BRANCH, SDK_URL, sdk])
-        run(['git', '-C', sdk, 'submodule', 'update', '--init', '--depth', '1', '--jobs', '8'])
+    # Outside the clone's `if`: a download that was interrupted is finished; what is there stays as it is.
+    run(['git', '-C', sdk, 'submodule', 'update', '--init', '--depth', '1', '--jobs', '8'])
     need(sdk / 'src/core/memory_switch2.cpp', 'the SDK\'s Switch 2 platform code (update the checkout)')
     run([sys.executable, HERE / 'materialize_symlinks.py', sdk])
     if not (sdk / 'thirdparty/FFmpeg/config_switch_aarch64.h').exists():
@@ -107,7 +108,11 @@ def step_codegen(a):
     config = ROOT / 'config' / 'rexglue'
     text = (config / 'fh1_manifest.toml').read_text(encoding='utf-8')
     local = config / 'fh1_manifest.local.toml'
-    local.write_text(text.replace('../../../game_root', pathlib.Path(os.path.relpath(game, config)).as_posix()),
+    try:
+        game_path = pathlib.Path(os.path.relpath(game, config))
+    except ValueError:  # on another drive
+        game_path = game
+    local.write_text(text.replace('../../../game_root', game_path.as_posix()),
                      encoding='utf-8', newline='\n')
     for folder in (ROOT / 'generated', ROOT / 'out' / 'r1_proofs'):
         if folder.exists():

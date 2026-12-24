@@ -6750,7 +6750,7 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
   if (smaa) {
     const uint32_t ancho_in = origen.H(ancho), alto_in = origen.H(alto);
     const bool tamano_exacto_origen = ancho_in == origen.ancho_h && alto_in == origen.alto_h;
-    const bool fusionar = !graduacion_ && !fxaa && !usa_fsr && (exacta || tamano_exacto_origen);
+    const bool fusionar = !graduacion_ && !fxaa && !usa_fsr && nitidez >= 0.0f && (exacta || tamano_exacto_origen);
     AplicarSmaa(origen, ancho_in, alto_in, fuente, fusionar ? &salida : nullptr, ancho_salida, alto_salida, usa_rampa,
                 nitidez > 0.0f ? nitidez : 0.0f);
     if (!fuente) {

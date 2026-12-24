@@ -31,7 +31,8 @@ FH1-nx also builds as a native Nintendo Switch 2 program, on Windows without WSL
 **Settings.** The two consoles share no settings file. Each has its built-in values and its template of the player's
 `fh1nx.toml`, both complete by themselves, so a change to one console's never reaches the other. A setting that is added to
 `fh1_switch_defaults.toml` needs its Switch 2 value in `fh1_switch2_defaults.toml` too: configuring the Switch 2 build warns
-about each one that is missing. The settings menu's rows are one table (`app/src/fh1_menu_filas.h`), where the Switch 2 has a
+about each one that is missing. An `fh1nx.toml` already on the card is kept, whichever console wrote it: give each console its
+own folder, or move the file aside, when one card serves both. The settings menu's rows are one table (`app/src/fh1_menu_filas.h`), where the Switch 2 has a
 120 FPS choice and no frame generation. There are no Switch 2 settings for Title Update 4 yet, and configuring it stops.
 
 **Guest memory.** Homebrew on the Switch 2 can't map the same memory twice, nor resume after a CPU fault. The Xbox 360's
@@ -161,7 +162,7 @@ It fails if the program has something the console would refuse. The other checks
 to the output pass's shaders:
 
 ```powershell
-python tools/switch2/tests/run_ppc_forms_test.py --sdk $env:FH1_SW2_SDK
+python tools/switch2/tests/run_ppc_forms_test.py --sdk $env:FH1_SW2_SDK   # and --devkitpro, if it is elsewhere
 python tools/switch2/tests/check_output_shaders.py --elf out/switch2/uam2emu/uam2emu.elf
 ```
 
@@ -173,7 +174,7 @@ The package is in `out/switch2/sdmc/switch/fh1-nx`: see [Installing](#installing
 | --- | --- |
 | `app/`, `src/`, or the settings (`app/fh1_switch2_defaults.toml`, `app/fh1_switch2.toml`) | `build package` |
 | `config/rexglue/`, `tools/codegen_post.sh` or the scripts it runs | `codegen configure build package` |
-| the shader package, or uam2rt | `shaders build package` |
+| the shader package, uam2rt, or `kRevisionGlsl` | `shaders build package` |
 | the SDK's sources | `build package`, and first `generator codegen configure` if the code generator changed |
 
 The `sdk` step does not update a checkout that exists: pull its branch, and run `generator codegen configure build package`.
@@ -222,6 +223,13 @@ The route to the festival appears after resuming a save made during the opening'
 - glitches and long sessions, which nobody has looked at closely.
 
 The newest `logs/fh1nx_NNN.log` has the frame times and any error.
+
+**Since then: performance waves 9 and 10** (2026-12-24: new GLSL for the draw shaders, depth copies to R32F, clears, native
+functions, prefetches). They were merged without a Switch 2 at hand: the hand-written C++ passes the compiler's syntax check with
+this build's flags and the public libounce and drako3d headers (all but `fh1_dk_uam2.cpp`, whose `uam2rt.h` was not at hand),
+but nothing was linked or run. The shaders have to be made
+again (step "shaders" of `build.py`; an older `shadercache_dksh_sw2.bin` does not match). If a picture breaks that `5d2c685` draws,
+look there first.
 
 **Not in this build:** frame generation (its shaders are Maxwell's), the tiled cache (its sizes were measured for Maxwell),
 the Switch 1's clock and SaltyNX handling, and link-time and profile-guided optimisation (`-D FH1_LTO=ON` is there, not
