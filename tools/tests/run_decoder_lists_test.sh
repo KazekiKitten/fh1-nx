@@ -4,7 +4,7 @@
 # Builds the GPU pipeline bench first (JOBS=2 for two compiles at once).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-export SDK_DIR="${SDK_DIR:-$ROOT/../sdk-fh1nx}"
+export SDK_DIR="$(realpath "${SDK_DIR:-$ROOT/../sdk-fh1nx}")"  # one spelling: it names the object files
 BENCH="$ROOT/tools/bench/gpu_pipeline_bench"
 OUT="$ROOT/out/bench/gpu_pipeline_bench"
 BUILD_ONLY=1 "$BENCH/run_bench.sh" >&2
