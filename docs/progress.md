@@ -3963,3 +3963,7 @@ changed: their profile is stale until a new capture.
   are in no zip of the pack, the game or TU4. The old installer read 64 entries of the list and dropped folders it had no file for.
   The installer's catalog settles it: the pack has 452 files, the card 47.
   Remedy: import the original package again with the fixed installer. Not yet confirmed by a run with a complete pack.
+- 2026-12-24 18:24, **NRO "single2"** (sha256 18d767ac..., 128,148,885 bytes, 38 min): the base game with the thread address
+  translation, TU4 with the whole speed chain, LTO and profile for the first time. TU4's 20 self-branches are the base game's; all 138
+  replaced functions are in the program. ELFs `.local/elf/fh1nx-single2{,-tu4}.elf.zst`. Not run yet.
+  All 21 DLC packs on the card were compared with the installer's catalog: 19 complete, Rally 47 of 452 files, 1000 Club 58 of 501.
