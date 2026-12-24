@@ -726,7 +726,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
     if (!caras_cubo_directo_.empty()) {
       if (const auto it_cubo = caras_cubo_directo_.find(base_phys); it_cubo != caras_cubo_directo_.end()) [[unlikely]] {
         const auto it_res = resueltas_.find(base_phys);
-        if (it_res != resueltas_.end() && it_res->second.en_cubo_directo) {
+        if (it_res != resueltas_.end() && it_res->second.en_cubo_directo && !ResueltaPisada(base_phys, f)) {
           const DestinoCaraCubo dc = it_cubo->second;
           const uint32_t ancho_fetch = unidimensional ? dc.ancho : (f[2] & 0x1FFF) + 1;
           const uint32_t alto_fetch = unidimensional ? 1 : ((f[2] >> 13) & 0x1FFF) + 1;
@@ -752,7 +752,7 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
         }
       }
     }
-    if (const ImagenDk* resuelta = TexturaResuelta(base_phys)) {
+    if (const ImagenDk* resuelta = TexturaResuelta(base_phys); resuelta && !ResueltaPisada(base_phys, f)) {
       es_resuelta_out = true;
 #ifndef FH1_REPLAY
       // FH1-nx: shadows off (pinyon_shift_fh1_shadows): the game stopped resolving its mask, whose last contents would

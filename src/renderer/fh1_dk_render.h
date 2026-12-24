@@ -404,7 +404,14 @@ class RenderDk final : public DestinosNativos {
     bool escrita = false;
     bool sin_r32 = false;  // read as bytes once: its copies stay Z24S8 (the stencil)
     bool en_cubo_directo = false;  // latest content resolved directly into cubemap slice (caras_cubo_directo_)
+    bool pisada = false;           // the game loaded something else there since (ResueltaPisada)
+    uint64_t ultima_resolucion = 0;  // frame of its last resolve
+    uint64_t muestra_memoria = 0;    // MuestraBajoResuelta when its last run of resolves began
   };
+  // Resolves are not written into guest memory (but for the read-backs, MemoriaEscrita): it changes when the game writes there.
+  uint64_t MuestraBajoResuelta(uint32_t base, const Resuelta& r) const;
+  void MemoriaEscrita(uint32_t base);
+  bool ResueltaPisada(uint32_t base, const uint32_t* fetch);
   Resuelta* ObtenerResuelta(uint32_t base, uint32_t ancho, uint32_t alto, uint32_t formato, bool intercambio_rb,
                             bool profundidad, int32_t sesgo = 0, float escala = 1.0f, bool z_en_color = false);
   const ImagenDk* DevolverProfundidad(uint32_t base);
@@ -1762,6 +1769,7 @@ class RenderDk final : public DestinosNativos {
   alignas(64) uint64_t trabajo_ = 0;
   uint64_t fotograma_ = 1;
   uint64_t generacion_texturas_ = 1;  // goes up when a new resolved address appears or memory textures are evicted
+  uint32_t pisadas_ = 0;  // ResueltaPisada: how many, for its log lines
   uint64_t generacion_resueltas_ = 1;  // goes up when an existing resolved texture swaps image or changes swizzle
   EntradaTexturasPs* ultimo_tp_ps_ = nullptr;  // 1-entry MRU fast path before the 4-way probe
   EntradaTexturasPs* previo_tp_ps_ = nullptr;  // 2nd MRU slot for A/B material alternation

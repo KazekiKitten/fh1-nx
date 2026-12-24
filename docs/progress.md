@@ -3935,3 +3935,9 @@ changed: their profile is stale until a new capture.
   `codegen_post.sh`'s passes; running them needs a mode without the base game's address lists. Checked on the PC only: host tests,
   all TU4 files and the changed base files with the release flags (TU4's symbols compared too: none missing), the packing with the two existing builds (the unpacked program is
   identical), a small NRO link of the launcher. No NRO of it has been built or run; TU4 has never run on a console.
+- 2026-12-24, **the Autoshow's car pictures showed blurred lights** (user, on the W10 build; three of four cards and the big one). The game's
+  files are whole (`Textures.zip`, `Thumbnails/Thumbnail_<car>.xds`: 768x288, format 6, tiled, no mips; the broken Lancia's and the good
+  Mercedes' have the same header). A tiled uncompressed fetch takes any texture once resolved at its address, however old, so a picture
+  loaded where the game had rendered showed the old render. Now a resolved texture not written for 60 frames gives way when the memory
+  under it changed since (64 words compared) or the fetch is larger than it (`RenderDk::ResueltaPisada`). From reading the code and the
+  picture: the log line "the game loaded another there" has to confirm it on the console. Host tests and syntax checked, not run yet.

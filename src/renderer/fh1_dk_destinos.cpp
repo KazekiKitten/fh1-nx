@@ -3013,6 +3013,16 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   int32_t sesgo_previo = 0;
   bool ya_era_resuelta_escrita = false;
   bool sigue_z = false;  // depth before and now: never a cube face, so no memory texture changes
+  auto anotar = [&](Resuelta& r) {  // for ResueltaPisada
+    if (r.pisada) {
+      r.pisada = false;
+      ++generacion_texturas_;  // that address is sampled from the resolved texture again
+    }
+    if (r.ultima_resolucion + 60 < fotograma_ || !r.ultima_resolucion) {
+      r.muestra_memoria = MuestraBajoResuelta(base, r);
+    }
+    r.ultima_resolucion = fotograma_;
+  };
   if (auto it = resueltas_.find(base); it != resueltas_.end()) {
     Resuelta& r = it->second;
     ya_era_resuelta_escrita = r.escrita;
@@ -3024,6 +3034,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
       }
       r.formato_guest = formato;
       r.imagen.intercambio_rb = intercambio_rb;
+      anotar(r);
       return &r;
     }
     // Another size or format at the same address. Its memory and descriptors are only reused after the fence of
@@ -3066,6 +3077,7 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
     SombraMinimoResueltaEscrita(base);
   }
   auto finalizar = [&](Resuelta& destino, bool creada_nueva) -> Resuelta* {
+    anotar(destino);
     bool arrastrada = false;
     if (origen_escala) {
       arrastrada = Copiar3D(*origen_escala, 0, 0, ancho, alto, destino.imagen, 0, 0, 1.0f);
@@ -3132,6 +3144,66 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
   ++generacion_resueltas_;
   InvalidarResueltasRapida();
   return finalizar(resueltas_.emplace(base, std::move(r)).first->second, true);
+}
+
+// FH1-nx: 64 words spread over the guest memory a resolved texture covers.
+uint64_t RenderDk::MuestraBajoResuelta(uint32_t base, const Resuelta& r) const {
+  FormatoDk f;
+  const uint32_t bytes = FormatoDe(r.formato_guest, f) ? f.bytes : 4;
+  const uint64_t extension = uint64_t((r.imagen.ancho + 31) & ~31u) * ((r.imagen.alto + 31) & ~31u) * bytes;
+  if (base + extension > kMemoriaFisica) {
+    return 0;
+  }
+  const uint8_t* const memoria = memoria_->TranslatePhysical(base);
+  if (!memoria) {
+    return 0;
+  }
+  std::array<uint64_t, 64> palabras;
+  const uint64_t paso = (extension / palabras.size()) & ~uint64_t(7);
+  for (size_t i = 0; i < palabras.size(); ++i) {
+    std::memcpy(&palabras[i], memoria + i * paso, sizeof(uint64_t));
+  }
+  return HuellaCorta(palabras.data(), sizeof(palabras));
+}
+
+// A read-back wrote the resolve itself there: that is not another texture.
+void RenderDk::MemoriaEscrita(uint32_t base) {
+  if (const auto it = resueltas_.find(base & 0x1FFFFFFF); it != resueltas_.end() && !it->second.pisada) {
+    it->second.muestra_memoria = MuestraBajoResuelta(it->first, it->second);
+  }
+}
+
+// FH1-nx: true when the memory of an old resolve holds a texture the game loaded there since: the resolved texture outlives
+// the game's memory, and a tiled uncompressed fetch does not tell the two apart. The car pictures of the Autoshow
+// (768x288, format 6) showed blurred lights instead (2026-12-24). Only for one not resolved in the last 60 frames, when the
+// memory under it changed or the fetch asks for more than it has.
+bool RenderDk::ResueltaPisada(uint32_t base, const uint32_t* fetch) {
+  const auto it = resueltas_.find(base);
+  if (it == resueltas_.end()) {
+    return false;
+  }
+  Resuelta& r = it->second;
+  if (r.pisada) {
+    return true;
+  }
+  if (r.ultima_resolucion + 60 >= fotograma_) {
+    return false;
+  }
+  const uint32_t ancho = (fetch[2] & 0x1FFF) + 1, alto = ((fetch[2] >> 13) & 0x1FFF) + 1;
+  const bool no_cabe = ((fetch[5] >> 9) & 0x3) == uint32_t(xenos::DataDimension::k2DOrStacked) &&
+                       (ancho > r.imagen.ancho || alto > r.imagen.alto) &&
+                       !ResueltaCompuesta(base, ancho, alto, ((fetch[0] >> 22) & 0x1FF) << 5, (fetch[0] >> 31) & 0x1);
+  if (!no_cabe && MuestraBajoResuelta(base, r) == r.muestra_memoria) {
+    return false;
+  }
+  r.pisada = true;
+  ++generacion_resueltas_;
+  if (++pisadas_ <= 64) {
+    REXLOG_INFO("[deko3d] resolved texture at {:08X} {}x{}, {} frames old: the game loaded another there ({}x{} format {}{}), "
+                "read from memory",
+                base, r.imagen.ancho, r.imagen.alto, fotograma_ - r.ultima_resolucion, ancho, alto, fetch[1] & 0x3F, no_cabe ? ", larger" : "");
+  }
+  return true;
 }
 
 // FH1-nx: one texture made of resolved pieces stacked down its rows. FH1 resolves its shadow cascades (1024x1024
@@ -5586,6 +5658,7 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
     fh1::readback::WriteTiledRGBA8ToGuest(cpu, rect.width * 4u, fisica, 0x20000000u, base_resuelta, dx, dy, copy_w,
                                           copy_h, pitch_destino, alto_destino, reg.rb_copy_dest_info, tabla.data());
   }
+  MemoriaEscrita(base_resuelta);
   if (++lecturas_sincronas_ <= 16) {
     REXLOG_INFO("[deko3d] sync color read-back #{}: base {:08X} ({},{}) {}x{} pitch {} fmt {}",
                 lecturas_sincronas_, base_resuelta, dx, dy, copy_w, copy_h, pitch_destino, uint32_t(imagen.formato));
@@ -5625,6 +5698,7 @@ void RenderDk::LeerProfundidadSincrona(const RegistrosCopia& reg, const ImagenDk
   fh1::readback::WriteTiledDepth24S8ToGuest(cpu, rect.width, rect.height, rect.width * 4u, fisica, 0x20000000u,
                                             base_resuelta, dx, dy, ancho, alto, pitch_destino, alto_destino,
                                             reg.rb_copy_dest_info, profundidad_flotante, tabla.data());
+  MemoriaEscrita(base_resuelta);
   if (++lecturas_sincronas_ <= 16) {
     REXLOG_INFO("[deko3d] sync depth read-back #{}: base {:08X} ({},{}) {}x{} (gpu {}x{}) pitch {} float={}",
                 lecturas_sincronas_, base_resuelta, dx, dy, ancho, alto, rect.width, rect.height, pitch_destino,
@@ -5741,6 +5815,7 @@ void RenderDk::EscribirLecturas(uint32_t ranura) {
       });
     }
     ++lecturas_escritas_;
+    MemoriaEscrita(uint32_t(base));
   }
   l.pendientes.clear();
   l.usados = 0;
