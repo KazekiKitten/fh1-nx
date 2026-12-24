@@ -84,8 +84,10 @@ exact twin, the same code apart from relocated addresses. Only those carry a lis
 prefetch rule, which changes no result, may also follow its load into a changed function. After a change of the
 base's lists: `tu4_map.py map`, then `lists`.
 
-**Natives.** The 15 native files serve both programs (`app/src/fh1_tu4_natives.h`); nine functions stay base only because TU4
-changed the wheel and car structs they read. **A function the host replaces has to be in two lists**, the route list in
+**Natives.** The 15 native files serve both programs (`app/src/fh1_tu4_natives.h`). TU4 changed the wheel and car structs the car
+physics reads: those natives and the AI physics hook take their offsets from `app/src/fh1_fisica_nativo_campos.h`, and
+`tools/reverb_test/run.sh --tu4` and `tools/tests/run_fisica_nativo2_test.sh --tu4` compare them with TU4's own code (`--mal`: with one
+offset wrong, which must fail). **A function the host replaces has to be in two lists**, the route list in
 `app/CMakeLists.txt` and `host_overridden_functions` in `fh1-nx-codegen.toml`, or generated code calls it directly and the
 replacement never runs. `tools/check_overrides.py` finds those: the plain build of 2026-12-24 had 5 (`pow` among them).
 

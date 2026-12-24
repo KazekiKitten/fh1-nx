@@ -6,6 +6,10 @@
 // then (the vrsqrtefp guard), the game data's curve table (0x834AA384) and constant (0x82000D28) random too. Each case
 // runs the copy, then the native on the same memory, and compares every byte either can write: the whole wheel, the
 // two output vectors and the caller's parameter words (r1+20..+40).
+//
+// Every test of a native that reads the wheel or car struct compares the whole guest pages it works in, and that the
+// copy gives back the registers it must, FPSCR included; a third of the cases carry edge values (fisica_comun.h).
+// run.sh --tu4 builds the same test against Title Update 4's copies: the offsets come from fh1_fisica_nativo_campos.h.
 
 #include "pinyon_shift_pch.h"
 
@@ -20,6 +24,7 @@
 
 #include "fh1_fisica_nativo.h"
 
+#include "fisica_comun.h"
 #include "stubs.h"
 
 extern "C" REX_FUNC(__imp__sub_82D21DB0);
@@ -44,9 +49,9 @@ PPCFunc* rex::runtime::ResolveIndirectFunction(uint32_t destino) {
 
 namespace {
 
-constexpr uint32_t kO = 0x40002000, kTam = 10512 + 16;
+constexpr uint32_t kO = 0x40002000, kTam = fh1::fisica::Coche(10512) + 16;
 constexpr uint32_t kPila = 0x70100000, kA = kPila + 144, kB = kPila + 160;
-constexpr uint32_t kTabla = 0x834AA384, kK = 0x82000D28;
+constexpr uint32_t kTabla = FH1_ADDR(0x834AA384u), kK = 0x82000D28;
 
 uint8_t* g_base;
 std::mt19937 rng(4242);
@@ -60,7 +65,14 @@ void Ef(uint32_t dir, float f) {
   fh1::fisica::Store32(g_base + dir, u);
 }
 
+uint32_t g_extremos = 0;  // one value in this many is an edge value; 0: none
+void Extremos() {
+  static constexpr uint32_t kUno[] = {0, 0, 0, 0, 512, 6};
+  g_extremos = kUno[Ent(6)];
+}
+
 float Valor() {
+  if (g_extremos && Ent(g_extremos) == 0) return prueba::ValorExtremo(rng());
   switch (Ent(8)) {
     case 0: return 0.0f;
     case 1: return Uni(-1.0f, 1.0f);
@@ -91,26 +103,43 @@ void Preparar() {
   for (uint32_t k = 0; k < 1024; k += 4) fh1::fisica::Store32(g_base + kPila - 1024 + k, rng());
 }
 
+using fh1::fisica::Coche;
+using fh1::fisica::kPasoRueda;
+using fh1::fisica::Rueda;
+using prueba::EsNaN;
+
+// Calls the copy as the game does and checks what it gives back.
+template <class F>
+bool LlamarCopia(F* copia, PPCContext& ctx, const char* nombre, int caso, double& ns) {
+  prueba::MarcarNoVolatiles(ctx);
+  const prueba::NoVolatiles antes(ctx);
+  const uint32_t modo = prueba::ModoFP();
+  const auto t0 = std::chrono::steady_clock::now();
+  copia(ctx, g_base);
+  ns += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+  const prueba::NoVolatiles despues(ctx);
+  if (antes == despues && modo == prueba::ModoFP()) return true;
+  std::printf("%s case %d: the copy changed a register (byte %zu of the saved ones) or the FP mode\n", nombre, caso,
+              antes.Distinto(despues));
+  return false;
+}
+
 struct Region {
   uint32_t dir, bytes;
   const char* nombre;
 };
-const Region kRegiones[] = {{kO, kTam, "wheel"}, {kA, 16, "force"}, {kB, 16, "torque"}, {kPila + 16, 32, "caller area"}};
-
-bool EsNaN(uint32_t palabra_guest) {
-  const uint32_t v = __builtin_bswap32(palabra_guest);
-  return (v & 0x7F800000u) == 0x7F800000u && (v & 0x007FFFFFu) != 0;
-}
+const Region kRegiones[] = {{kO, 0x3000, "car"}, {kA, 16, "force"}, {kB, 16, "torque"}, {kPila + 16, 32, "caller area"}};
 
 }  // namespace
 
 // sub_82D2B168, the moving averages: random cars and samples, the index byte 0-3; every byte of the car compared.
 int ProbarMedias(int casos) {
-  constexpr uint32_t kCoche = 0x40020000, kTamCoche = 10496, kMuestras = 0x40050008;  // r4 8 bytes past 16
+  constexpr uint32_t kCoche = 0x40020000, kTamCoche = 0x3000, kMuestras = 0x40050008;  // r4 8 bytes past 16
   auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   int fallos = 0;
   double ns_copia = 0, ns_nativo = 0;
   for (int caso = 0; caso < casos; ++caso) {
+    Extremos();
     for (uint32_t k = 0; k < kTamCoche; k += 4) Ef(kCoche + k, Valor());
     for (uint32_t k = 0; k < 288; k += 4) Ef((kMuestras & ~0xFu) + k, Valor());
     g_base[kCoche + 5820] = uint8_t(Ent(4));
@@ -119,9 +148,7 @@ int ProbarMedias(int casos) {
     ctx->r1.u64 = kPila;
     ctx->r3.u64 = kCoche;
     ctx->r4.u64 = kMuestras;
-    auto t0 = std::chrono::steady_clock::now();
-    __imp__sub_82D2B168(*ctx, g_base);
-    ns_copia += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    if (!LlamarCopia(__imp__sub_82D2B168, *ctx, "averages", caso, ns_copia)) return 1;
     std::vector<uint8_t> copia(g_base + kCoche, g_base + kCoche + kTamCoche);
     std::memcpy(g_base + kCoche, antes.data(), kTamCoche);
     fh1::fisica::Regiones2B168 m;
@@ -129,7 +156,7 @@ int ProbarMedias(int casos) {
       std::fprintf(stderr, "averages: the native declined a valid case\n");
       return 1;
     }
-    t0 = std::chrono::steady_clock::now();
+    auto t0 = std::chrono::steady_clock::now();
     fh1::fisica::MediasRuedas(m, kMuestras);
     ns_nativo += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
     for (uint32_t k = 0; k < kTamCoche; k += 4) {
@@ -152,13 +179,13 @@ int ProbarMedias(int casos) {
 // sub_82D2F070, the impulse between two bodies: random contacts and bodies (sometimes the same body twice), the
 // flags on and off; the contact, the record and both bodies compared.
 int ProbarImpulso(int casos) {
-  constexpr uint32_t kC = 0x40060000, kTamC = 5808, kRec = kC + 5424, kCuerpo0 = 0x40080000, kCuerpo1 = 0x40090008;
+  constexpr uint32_t kC = 0x40060000, kRec = kC + 5424, kCuerpo0 = 0x40080000, kCuerpo1 = 0x40090008;
   auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   int fallos = 0;
   double ns_copia = 0, ns_nativo = 0;
-  const Region regiones[] = {{kC, kTamC, "contact"}, {kRec, 16, "record"}, {kCuerpo0, 816, "body 0"},
-                             {kCuerpo1, 816, "body 1"}};
+  const Region regiones[] = {{kC, 0x2000, "contact"}, {kCuerpo0, 0x1000, "body 0"}, {kCuerpo1 & ~0xFFFu, 0x1000, "body 1"}};
   for (int caso = 0; caso < casos; ++caso) {
+    Extremos();
     for (const Region& r : regiones) {
       for (uint32_t k = 0; k < r.bytes; k += 4) Ef(r.dir + k, Valor());
     }
@@ -166,8 +193,8 @@ int ProbarImpulso(int casos) {
     fh1::fisica::Store32(g_base + kRec, kCuerpo0);
     fh1::fisica::Store32(g_base + kRec + 4, c1);
     g_base[kC + 5803] = Ent(2) ? 0 : 1;
-    g_base[kCuerpo0 + 796] = Ent(2) ? 0 : 1;
-    g_base[kCuerpo1 + 796] = Ent(2) ? 0 : 1;
+    g_base[kCuerpo0 + Rueda(796)] = Ent(2) ? 0 : 1;
+    g_base[kCuerpo1 + Rueda(796)] = Ent(2) ? 0 : 1;
     Ef(0x82000E40, Ent(2) ? 0.0f : Valor());
     std::vector<std::vector<uint8_t>> antes, copia;
     for (const Region& r : regiones) antes.emplace_back(g_base + r.dir, g_base + r.dir + r.bytes);
@@ -175,9 +202,7 @@ int ProbarImpulso(int casos) {
     ctx->r1.u64 = kPila;
     ctx->r3.u64 = kC;
     ctx->r4.u64 = kRec;
-    auto t0 = std::chrono::steady_clock::now();
-    __imp__sub_82D2F070(*ctx, g_base);
-    ns_copia += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    if (!LlamarCopia(__imp__sub_82D2F070, *ctx, "impulse", caso, ns_copia)) return 1;
     for (const Region& r : regiones) copia.emplace_back(g_base + r.dir, g_base + r.dir + r.bytes);
     for (size_t i = 0; i < std::size(regiones); ++i) std::memcpy(g_base + regiones[i].dir, antes[i].data(), regiones[i].bytes);
     fh1::fisica::Regiones2F070 m;
@@ -185,7 +210,7 @@ int ProbarImpulso(int casos) {
       std::fprintf(stderr, "impulse: the native declined a valid case\n");
       return 1;
     }
-    t0 = std::chrono::steady_clock::now();
+    auto t0 = std::chrono::steady_clock::now();
     fh1::fisica::ImpulsoCuerpos(m);
     ns_nativo += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
     bool bien = true;
@@ -215,25 +240,27 @@ int ProbarSeparacion(int casos) {
   int fallos = 0;
   double ns_copia = 0, ns_nativo = 0;
   for (int caso = 0; caso < casos; ++caso) {
+    Extremos();
     for (uint32_t k = 0; k < 208; k += 4) Ef(kR3 - 2752 + k, Valor());
     const uint32_t r4 = Ent(4);
-    for (uint32_t k = 0; k < 1008; k += 4) Ef(kR3 + (r4 << 10) + 3936 + k, Valor());
+    for (uint32_t k = 0; k < Rueda(1008); k += 4) Ef(kR3 + r4 * kPasoRueda + 3936 + k, Valor());
     std::memset(ctx, 0, sizeof(*ctx));
     ctx->r1.u64 = kPila;
     ctx->r3.u64 = kR3;
     ctx->r4.u64 = r4;
-    auto t0 = std::chrono::steady_clock::now();
-    __imp__sub_82D1D4E8(*ctx, g_base);
-    ns_copia += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    const prueba::Memoria memoria{{{kR3 - 0x1000, 0x4000}}};
+    const std::vector<uint8_t> antes = memoria.Foto(g_base);
+    if (!LlamarCopia(__imp__sub_82D1D4E8, *ctx, "separation", caso, ns_copia)) return 1;
     const double copia = ctx->f1.f64;
     fh1::fisica::Regiones1D4E8 m;
     if (!fh1::fisica::Resolver1D4E8(g_base, kR3, r4, m)) {
       std::fprintf(stderr, "separation: the native declined a valid case\n");
       return 1;
     }
-    t0 = std::chrono::steady_clock::now();
+    auto t0 = std::chrono::steady_clock::now();
     const double nativo = fh1::fisica::SeparacionMarco(m);
     ns_nativo += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    if (!memoria.Igual(g_base, antes, "separation", caso)) return 1;  // neither writes any
     if (std::memcmp(&copia, &nativo, 8) != 0 && !(std::isnan(copia) && std::isnan(nativo))) {
       std::printf("separation case %d: copy %.9g native %.9g\n", caso, copia, nativo);
       if (++fallos >= 10) break;
@@ -295,6 +322,10 @@ int ProbarPlanos(int casos) {
 // that vector, flips the car's byte at +5803 and changes the car's +192. The car, the wheel, both outputs, the
 // records, the frame the callee saw and the registers the copy hands back are compared.
 constexpr uint32_t kDestinoFalso = 0x82D30000;
+PPCFunc** Ranura(uint32_t destino) {
+  return reinterpret_cast<PPCFunc**>(g_base + fh1::fisica::kImagenBase + fh1::fisica::kImagenTam +
+                                     (uint64_t(destino - uint32_t(fh1::fisica::kCodigoBase)) * 2));
+}
 extern "C" void CalleeFalso(PPCContext& ctx, uint8_t* base) {
   uint8_t* v = base + ctx.r6.u32;
   const double x = fh1::fisica::LoadF(v + 4), y = fh1::fisica::LoadF(base + ctx.r5.u32 + 8);
@@ -310,27 +341,34 @@ extern "C" void CalleeFalso(PPCContext& ctx, uint8_t* base) {
 int ProbarCarga(int casos) {
   constexpr uint32_t kCoche = 0x400B0000, kRueda = 0x400C0000, kA2 = 0x400D0004, kB2 = 0x400D0108,
                      kRegistros = 0x400E0000, kObjeto = 0x400F0000, kVtabla = 0x400F1000, kSp = 0x70200000;
-  *reinterpret_cast<PPCFunc**>(g_base + 0x82000000ull + 0x1620000ull + (uint64_t(kDestinoFalso - 0x823E0000u) * 2)) =
-      CalleeFalso;
+  *Ranura(kDestinoFalso) = CalleeFalso;
   auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   auto* ctx2 = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   int fallos = 0;
   double ns_copia = 0, ns_nativo = 0;
-  const Region regiones[] = {{kCoche, 5808, "car"},           {kRueda, 1008, "wheel"},
-                             {kA2 & ~0xFu, 16, "force"},      {kB2 & ~0xFu, 16, "torque"},
-                             {kRegistros, 4 * 56, "records"}, {kSp - 288 + 112, 64, "frame"}};
+  const Region regiones[] = {{kCoche, 0x3000, "car"},
+                             {kRueda, 0x1000, "wheel"},
+                             {kA2 & ~0xFFFu, 0x1000, "force and torque"},
+                             {kRegistros, 0x1000, "records"},
+                             {kSp - 288 + 112, 64, "frame"}};
   for (int caso = 0; caso < casos; ++caso) {
+    Extremos();
     for (const Region& r : regiones) {
       for (uint32_t k = 0; k < r.bytes; k += 4) Ef(r.dir + k, Valor());
     }
     fh1::fisica::Store32(g_base + kCoche + 2768, kObjeto);
     fh1::fisica::Store32(g_base + kObjeto + 576, kDestinoFalso);
-    fh1::fisica::Store32(g_base + kRueda + 800, Ent(4));
+    fh1::fisica::Store32(g_base + kRueda + Rueda(800), Ent(4));
     g_base[kCoche + 5803] = Ent(2) ? 0 : 1;
-    g_base[kRueda + 796] = Ent(4) ? 1 : 0;
+    g_base[kRueda + Rueda(796)] = Ent(4) ? 1 : 0;
     g_base[kRueda + 432] = Ent(2) ? 0 : 1;
     if (Ent(2)) Ef(kRueda + 724, Uni(0.0f, 0.01f));
-    Ef(0x834AA248 + 732, Valor());
+    Ef(FH1_ADDR(0x834AA248u) + 732, Valor());
+    if (caso % 16 == 0) {  // at rest: the last fnmsubs is exactly zero, and which zero is up to how the compiler fuses it
+      for (uint32_t k = 0; k < Rueda(1008); k += 4) Ef(kRueda + k, 0.0f);
+      Ef(kRueda + Rueda(880), 1.0f);
+      for (uint32_t k = 0; k < 2768; k += 4) Ef(kCoche + k, 0.0f);
+    }
     std::vector<std::vector<uint8_t>> antes, copia;
     for (const Region& r : regiones) antes.emplace_back(g_base + r.dir, g_base + r.dir + r.bytes);
     std::memset(ctx, 0, sizeof(*ctx));
@@ -346,7 +384,9 @@ int ProbarCarga(int casos) {
     ctx->v126.u32[0] = 0x126;
     ctx->v127.u32[1] = 0x127;
     ctx->lr = 0x82D2E000;
+    prueba::MarcarNoVolatiles(*ctx);
     std::memcpy(ctx2, ctx, sizeof(*ctx));
+    const uint32_t modo_fp = prueba::ModoFP();
     auto t0 = std::chrono::steady_clock::now();
     __imp__sub_82D2EC70(*ctx, g_base);
     ns_copia += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
@@ -361,7 +401,8 @@ int ProbarCarga(int casos) {
     double fin[6];
     fh1::fisica::CargaContacto(*ctx2, g_base, m, fin);
     ns_nativo += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
-    bool bien = true;
+    bool bien = prueba::NoVolatiles(*ctx) == prueba::NoVolatiles(*ctx2) && modo_fp == prueba::ModoFP();
+    if (!bien) std::printf("contact load case %d: the saved registers or the FP mode differ\n", caso);
     for (size_t i = 0; i < std::size(regiones) && bien; ++i) {
       for (uint32_t k = 0; k < regiones[i].bytes; k += 4) {
         uint32_t x, y;
@@ -410,11 +451,8 @@ extern "C" void Miembro8(PPCContext& ctx, uint8_t*) { ++g_llamadas_8; ctx.r3.u64
 int ProbarChoque(int casos) {
   constexpr uint32_t kCaja = 0x40200000, kPunto = 0x40210000, kColector = 0x40220000, kVtabla = 0x40221000,
                      kSp = 0x70300000;
-  const auto ranura = [](uint32_t destino) {
-    return reinterpret_cast<PPCFunc**>(g_base + 0x82000000ull + 0x1620000ull + (uint64_t(destino - 0x823E0000u) * 2));
-  };
-  *ranura(kMiembro4) = Miembro4;
-  *ranura(kMiembro8) = Miembro8;
+  *Ranura(kMiembro4) = Miembro4;
+  *Ranura(kMiembro8) = Miembro8;
   auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   int fallos = 0, contactos = 0, lados[4] = {};
   double ns_copia = 0, ns_nativo = 0;
@@ -442,7 +480,7 @@ int ProbarChoque(int casos) {
     fh1::fisica::Store32(g_base + kVtabla + 8, kMiembro8);
     for (uint32_t k = 0; k < 16; k += 4) {
       Ef(0x834A9900u + k, Valor());
-      Ef(0x834A9930u + k, Ent(2) ? 0.01f : Valor());
+      Ef(FH1_ADDR(0x834A9930u) + k, Ent(2) ? 0.01f : Valor());
     }
     for (uint32_t k = 0; k < 512; k += 4) fh1::fisica::Store32(g_base + kSp - 512 + k, rng());
     fh1::fisica::Regiones145B8 m;
@@ -485,11 +523,13 @@ int main(int argc, char** argv) {
   void* p = mmap(nullptr, 1ull << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
   if (p == MAP_FAILED) return 1;
   g_base = static_cast<uint8_t*>(p);
+  madvise(p, 1ull << 32, MADV_NOHUGEPAGE);  // for PaginasDeMas
   auto* ctx = static_cast<PPCContext*>(std::aligned_alloc(64, sizeof(PPCContext)));
   int fallos = 0;
   double ns_copia = 0, ns_nativo = 0;
   uint64_t ramas[4] = {};
   for (int caso = 0; caso < casos; ++caso) {
+    Extremos();
     Preparar();
     std::vector<std::vector<uint8_t>> antes, copia;
     for (const Region& r : kRegiones) antes.emplace_back(g_base + r.dir, g_base + r.dir + r.bytes);
@@ -499,9 +539,7 @@ int main(int argc, char** argv) {
     ctx->r4.u64 = kA;
     ctx->r5.u64 = kB;
     ctx->lr = 0x82D2E000;
-    auto t0 = std::chrono::steady_clock::now();
-    __imp__sub_82D21DB0(*ctx, g_base);
-    ns_copia += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t0).count();
+    if (!LlamarCopia(__imp__sub_82D21DB0, *ctx, "tyre forces", caso, ns_copia)) return 1;
     for (const Region& r : kRegiones) copia.emplace_back(g_base + r.dir, g_base + r.dir + r.bytes);
     for (size_t i = 0; i < std::size(kRegiones); ++i) {
       std::memcpy(g_base + kRegiones[i].dir, antes[i].data(), kRegiones[i].bytes);
@@ -511,7 +549,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "the native declined a valid case\n");
       return 1;
     }
-    t0 = std::chrono::steady_clock::now();
+    auto t0 = std::chrono::steady_clock::now();
     double fin[13];
     const double fin_copia[] = {ctx->f0.f64, ctx->f1.f64, ctx->f2.f64, ctx->f3.f64, ctx->f4.f64, ctx->f5.f64,
                                 ctx->f6.f64, ctx->f7.f64, ctx->f8.f64, ctx->f9.f64, ctx->f10.f64, ctx->f11.f64,
@@ -550,7 +588,16 @@ int main(int argc, char** argv) {
   const int fallos_impulso = ProbarImpulso(casos);
   const int fallos_separacion = ProbarSeparacion(casos);
   const int fallos_carga = ProbarCarga(casos);
+  g_extremos = 0;
   const int fallos_planos = ProbarPlanos(casos);
   const int fallos_choque = ProbarChoque(casos);
-  return (fallos || fallos_medias || fallos_impulso || fallos_separacion || fallos_carga || fallos_planos || fallos_choque) ? 1 : 0;
+  const int de_mas = prueba::PaginasDeMas(
+      g_base, {{kO, 0x3000},          {0x40020000, 0x3000},  {0x40050000, 0x1000},   {0x40060000, 0x2000},
+               {0x40080000, 0x1000},  {0x40090000, 0x1000},  {0x4009F000, 0x4000},   {0x400B0000, 0x3000},
+               {0x400C0000, 0x1000},  {0x400D0000, 0x1000},  {0x400E0000, 0x1000},   {0x400F0000, 0x2000},
+               {0x40200000, 0x1000},  {0x40210000, 0x1000},  {0x40220000, 0x2000},   {kPila - 0x1000, 0x2000},
+               {0x701FF000, 0x2000},  {0x702FF000, 0x2000},  {0x82000000, 0x1000},   {0x834A9000, 0x2000},
+               {FH1_ADDR(0x834A9930u) & ~0xFFFu, 0x1000},    {FH1_ADDR(0x834AA248u) & ~0xFFFu, 0x1000},
+               {uint32_t(fh1::fisica::kImagenBase + fh1::fisica::kImagenTam), 0x2000000}});
+  return (fallos || fallos_medias || fallos_impulso || fallos_separacion || fallos_carga || fallos_planos || fallos_choque || de_mas) ? 1 : 0;
 }

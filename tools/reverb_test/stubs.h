@@ -21,7 +21,8 @@ void rex::syscount::CensusSite(unsigned) {}
 rex::LogCategoryId rex::RegisterLogCategory(const char*) { return rex::LogCategoryId(0); }
 spdlog::logger* rex::GetLoggerRaw(rex::LogCategoryId) { return nullptr; }
 
-#define FH1_IEEE_STUB(n)                                                      \
+#define FH1_IEEE_STUB(n) FH1_IEEE_STUB_(n)  // the name may be a macro (fh1_tu4_natives.h)
+#define FH1_IEEE_STUB_(n)                                                     \
   extern "C" REX_FUNC(ieee_##n) {                                              \
     std::fprintf(stderr, "ieee_" #n " reached: fixed FP mode is off\n");        \
     std::abort();                                                              \

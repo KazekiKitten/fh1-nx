@@ -32,6 +32,7 @@
 #endif
 
 #include "fh1_mem_invitado.h"
+#include "fh1_fisica_nativo_campos.h"
 #include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_823F3DF0);
@@ -60,6 +61,10 @@ extern "C" REX_FUNC(sub_82CB6308);
 extern "C" REX_FUNC(sub_82CB7A88);
 
 namespace fh1::fisica2 {
+
+using fisica::kPasoRueda;
+using fisica::kRuedas;
+using fisica::Rueda;
 
 constexpr uint64_t kImagenBase = 0x82000000ull;
 constexpr uint64_t kImagenTam = FH1_ADDR(0x1620000ull);
@@ -364,7 +369,6 @@ inline void ActualizarEstadoHorario(PPCContext& ctx, uint8_t* base) {
   }
 }
 
-#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs the rest reads: base game only
 // ---------------------------------------------------------------------------
 // 3. Forza tire lookup & slip/camber force evaluator (sub_82D2F348)
 //    Generated: generated/default/pinyon_shift_recomp.105.cpp:27388-28904
@@ -380,6 +384,22 @@ inline uint32_t BuscarSuperficie284(uint8_t* base, uint32_t mgr, uint32_t idx) {
   }
   return ini + cnt * 284u - 284u;
 }
+
+// fnmsubs, -(a * b - c), where the copy negates a double. GCC fuses the negation of a float into c - a * b, which gives +0
+// where the copy gets -0: TU4's native negates the bits. The base game's stays as it is, macros so that its code does not move.
+#if FH1_IS_TITLE_UPDATE_V4
+#define FH1_FNMSUBS(a, b, c) NegBitF(std::fmaf(a, b, -c))
+#else
+#define FH1_FNMSUBS(a, b, c) -std::fmaf(a, b, -c)
+#endif
+
+// The wheel turns the way it slides. The game skips on "below zero", so a NaN goes on; the base game's native skips a
+// NaN too, and stays as it is.
+#if FH1_IS_TITLE_UPDATE_V4
+#define FH1_GIRO_A_FAVOR(giro) !((giro) < 0.0f)
+#else
+#define FH1_GIRO_A_FAVOR(giro) (giro) >= 0.0f
+#endif
 
 inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   if (!PPCFPSCRRegister::FixedMode()) [[unlikely]] {
@@ -402,12 +422,12 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   E32(base, frame_r1, orig_r1);
   ctx.r1.u32 = frame_r1;
 
-  const uint32_t tabla_base = L32(base, r31 + 1008u);
+  const uint32_t tabla_base = L32(base, r31 + Rueda(1008u));
   const uint32_t r29 = tabla_base + 1700u;
   const uint32_t r30 = tabla_base + 36u;
 
   uint32_t r23 = 0u;
-  if (L8(base, r31 + 796u) != 0u && (r31 + 336u) != 0u) [[likely]] {
+  if (L8(base, r31 + Rueda(796u)) != 0u && (r31 + 336u) != 0u) [[likely]] {
     const uint32_t surf_idx = L8(base, r31 + 337u);
     const uint32_t mgr = L32(base, r28 + 368u);
     r23 = BuscarSuperficie284(base, mgr, surf_idx);
@@ -424,11 +444,11 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
 
   // Virtual call 1: vtable + 1192
   ctx.r3.u64 = r21;
-  ctx.lr = 0x82D2F418u;
+  ctx.lr = FH1_ADDR(0x82D2F418u);
   LlamarIndirecta(ctx, base, L32(base, vt0 + 1192u));
   const double vc1_f1 = ctx.f1.f64;
 
-  constexpr uint32_t kTuningAddr = 0x834AA248u;
+  constexpr uint32_t kTuningAddr = FH1_ADDR(0x834AA248u);
   float f10_val = float(double(float(vc1_f1 * double(Lf(base, r31 + 96u)))) * double(f27_scale));
   if (L8(base, r28 + 5807u) == 0u) {
     if (double(Lf(base, r31 + 728u)) > double(Lf(base, kTuningAddr + 344u))) {
@@ -462,7 +482,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   if (r27_idx >= r29_n2) r27_idx = r29_n2;
   const uint32_t r24_idx = r27_idx + 1u;
   const float r27_f = float(double(uint64_t(r27_idx)));
-  const float f25_frac = (-std::fmaf(Lf(base, r29 + 16u), r27_f, -delta1)) * r29_inv;
+  const float f25_frac = (FH1_FNMSUBS(Lf(base, r29 + 16u), r27_f, delta1)) * r29_inv;
 
   // Axis 0 lookup on r30 (lateral load)
   const float r30_lo = Lf(base, r30 + 0u);
@@ -480,7 +500,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   if (r26_idx >= r30_n2) r26_idx = r30_n2;
   const uint32_t r22_idx = r26_idx + 1u;
   const float r26_f = float(double(uint64_t(r26_idx)));
-  const float f24_frac = (-std::fmaf(Lf(base, r30 + 16u), r26_f, -delta2)) * r30_inv;
+  const float f24_frac = (FH1_FNMSUBS(Lf(base, r30 + 16u), r26_f, delta2)) * r30_inv;
 
   const uint32_t r20_ptr = r30 + r26_idx * 808u;
   const uint32_t r19_ptr = r30 + r22_idx * 808u;
@@ -513,7 +533,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   // Virtual call 2: vtable + 180
   const uint32_t vt1 = L32(base, r21);
   ctx.r3.u64 = r21;
-  ctx.lr = 0x82D2F634u;
+  ctx.lr = FH1_ADDR(0x82D2F634u);
   LlamarIndirecta(ctx, base, L32(base, vt1 + 180u));
   const uint32_t vc2_bool = ctx.r3.u32 & 0xFFu;
 
@@ -522,23 +542,23 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     float f12_w = (Lf(base, r28 + 5896u) - 5.0f) * F32Bits(0x3E2AAAABu);
     f12_w = ((f12_w - 1.0f) >= 0.0f) ? 1.0f : f12_w;
     if (f30_slip_x > k1p7) {
-      if ((Lf(base, r31 + 12u) * f21_sgn) >= 0.0f) {
+      if (FH1_GIRO_A_FAVOR(Lf(base, r31 + 12u) * f21_sgn)) {
         f12_w = (f12_w >= 0.0f) ? f12_w : 0.0f;
         const float f13_ex = f30_slip_x - k1p7;
         const float f11_r = 1.0f - AbsBitF(Lf(base, r28 + 2772u) / Lf(base, r28 + 2852u));
         f12_w = f11_r * f12_w;
-        f30_slip_x = -std::fmaf(f12_w, f13_ex, -f30_slip_x);
+        f30_slip_x = FH1_FNMSUBS(f12_w, f13_ex, f30_slip_x);
       }
     }
   }
 
   if (int32_t(L32(base, r28 + 6184u)) != 0 && f30_slip_x > 1.0f) {
     const float w12 = Lf(base, r31 + 12u);
-    if ((w12 * f21_sgn) >= 0.0f) {
+    if (FH1_GIRO_A_FAVOR(w12 * f21_sgn)) {
       const int32_t mode = int32_t(L32(base, r28 + 5288u));
       if (mode == 2 || r31 == L32(base, r28 + 5292u) || r31 == L32(base, r28 + 5296u)) {
         const float inv_s = 1.0f / f30_slip_x;
-        const float w820 = Lf(base, r31 + 820u);
+        const float w820 = Lf(base, r31 + Rueda(820u));
         f30_slip_x = 1.0f;
         const float d_inv = (inv_s - 1.0f) * f21_sgn;
         const float d_v = float(double(d_inv) * f20_abs);
@@ -547,7 +567,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
         Ef(base, r31 + 12u, w12 + corr);
         const uint32_t p6144 = L32(base, r28 + 6144u);
         if (p6144 != 0u) {
-          const uint32_t widx = L32(base, r31 + 800u);
+          const uint32_t widx = L32(base, r31 + Rueda(800u));
           const uint32_t dst = p6144 + widx * 20u + 132u;
           Ef(base, dst, Lf(base, dst) + corr);
         }
@@ -573,7 +593,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     f31_slip_y = std::fmaf(prod, F32Bits(0x40555555u), f16_lin);
   }
 
-  constexpr uint32_t kGravAddr = 0x8223689Cu;
+  constexpr uint32_t kGravAddr = FH1_ADDR(0x8223689Cu);
   const float grav = Lf(base, kGravAddr);
   const float mass_g0 = Lf(base, r28 + 352u) * grav;
   const float load4 = float(in_f1 * 4.0);
@@ -601,7 +621,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   uint32_t s1_idx = uint32_t(rex::ppc::fctidz(double(r29_s_inv * s1_delta)));
   if (s1_idx >= r29_s_n2) s1_idx = r29_s_n2;
   const float s1_idx_f = float(double(uint64_t(s1_idx)));
-  const float s1_frac = (-std::fmaf(Lf(base, r29 + 36u), s1_idx_f, -s1_delta)) * r29_s_inv;
+  const float s1_frac = (FH1_FNMSUBS(Lf(base, r29 + 36u), s1_idx_f, s1_delta)) * r29_s_inv;
 
   const float surf32 = Lf(base, r23 + 32u);
   const float w88 = Lf(base, r31 + 88u);
@@ -658,7 +678,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   uint32_t s2_idx = uint32_t(rex::ppc::fctidz(double(r30_s_inv * s2_delta)));
   if (s2_idx >= r30_s_n2) s2_idx = r30_s_n2;
   const float s2_idx_f = float(double(uint64_t(s2_idx)));
-  const float s2_frac = (-std::fmaf(Lf(base, r30 + 36u), s2_idx_f, -s2_delta)) * r30_s_inv;
+  const float s2_frac = (FH1_FNMSUBS(Lf(base, r30 + 36u), s2_idx_f, s2_delta)) * r30_s_inv;
 
   const float f11_lat_dir = inv_comb * f31_slip_y;
 
@@ -689,7 +709,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     Ef(base, r14, fy);
     Ef(base, r31 + 140u, mu_lat);
 
-    const int32_t widx1 = int32_t(L32(base, r31 + 800u));
+    const int32_t widx1 = int32_t(L32(base, r31 + Rueda(800u)));
     const float fy_re = Lf(base, r14);
     const float mass_g2 = Lf(base, r28 + 352u) * grav;
     Ef(base, r31 + 132u, (fy_re * 4.0f) / mass_g2);
@@ -722,7 +742,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     }
   }
 
-  if (int32_t(L32(base, r31 + 800u)) >= 2) {
+  if (int32_t(L32(base, r31 + Rueda(800u))) >= 2) {
     const float s28_a = Lf(base, r23 + 28u);
     Ef(base, r14, Lf(base, r14) * s28_a);
     const float fx_c = Lf(base, r16);
@@ -730,11 +750,11 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     Ef(base, r16, fx_c * s28_b);
   }
 
-  if (int32_t(L32(base, r31 + 808u)) != 0) {
+  if (int32_t(L32(base, r31 + Rueda(808u))) != 0) {
     const uint32_t vt2 = L32(base, r21);
     const float f16_surf = 1.0f - Lf(base, r23 + 36u);
     ctx.r3.u64 = r21;
-    ctx.lr = 0x82D2FC44u;
+    ctx.lr = FH1_ADDR(0x82D2FC44u);
     LlamarIndirecta(ctx, base, L32(base, vt2 + 344u));
     const double vc3_f1 = ctx.f1.f64;
 
@@ -744,7 +764,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     t3 = ((t3 - 1.0f) >= 0.0f) ? 1.0f : t3;
     t3 = (t3 >= 0.0f) ? t3 : 0.0f;
     t3 = t3 * f16_surf;
-    const float scale3 = -std::fmaf(t3, c6688, -1.0f);
+    const float scale3 = -std::fmaf(t3, c6688, -1.0f);  // written so in the copy too: fused in both
     Ef(base, r14, scale3 * fy_pre);
     Ef(base, r16, Lf(base, r16) * scale3);
   }
@@ -790,8 +810,8 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
 
   const uint32_t r28 = ctx.r3.u32;
   const uint32_t r14 = ctx.r4.u32;
-  const uint32_t r31 = r28 + ((r14 << 10) + 6704u);
-  const uint32_t r15 = r31 + 796u;
+  const uint32_t r31 = r28 + (r14 * kPasoRueda + kRuedas);
+  const uint32_t r15 = r31 + Rueda(796u);
 
   const uint32_t orig_r1 = ctx.r1.u32;
   const uint64_t orig_lr = ctx.lr;
@@ -819,9 +839,9 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
   const uint32_t r9 = r28 + 16u;
   const uint32_t r11_mat = r9 + 96u;
   const double f13_24 = double(Lf(base, r31 + 24u));
-  const double f12_956 = double(Lf(base, r31 + 956u));
-  const double f11_868 = double(Lf(base, r31 + 868u));
-  const double f0_816 = double(Lf(base, r31 + 816u));
+  const double f12_956 = double(Lf(base, r31 + Rueda(956u)));
+  const double f11_868 = double(Lf(base, r31 + Rueda(868u)));
+  const double f0_816 = double(Lf(base, r31 + Rueda(816u)));
   const double f28 = REX_FADDS(f11_868, f12_956);
   const double f0_rad = REX_FSUBS(f0_816, f13_24);
 
@@ -833,12 +853,12 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
   const V v60_128 = LoadV(base, r28 + 128u);
   const double f25 = double(Lf(base, r31 + 0u));
   const double f29 = double(Lf(base, r31 + 48u));
-  const double f10_824 = double(Lf(base, r31 + 824u));
+  const double f10_824 = double(Lf(base, r31 + Rueda(824u)));
   const double f13_off = REX_FSUBS(F64Bits(0x3FB9999980000000ull), f29);
   const double f8 = REX_FSUBS(f28, f0_rad);
   const double f9 = REX_FSUBS(f25, f0_rad);
-  const double f12_992 = double(Lf(base, r31 + 992u));
-  const double f11_1000 = double(Lf(base, r31 + 1000u));
+  const double f12_992 = double(Lf(base, r31 + Rueda(992u)));
+  const double f11_1000 = double(Lf(base, r31 + Rueda(1000u)));
   const float f13_mid = float(REX_FADDS(f8, f10_824));
 
   const uint32_t r3_hit = L32(base, r10 + 4u);
@@ -869,9 +889,9 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
   const V v9_splat = simde_mm_setzero_ps();
 
   const V v59_dot = rex::ppc::simde_mm_vmsum3fp128(v56_nrm, v60_128);
-  const V v62_thr = LoadV(base, 0x834A9AF0u);
-  const V v63_neg = simde_mm_xor_ps(LoadV(base, 0x834A9A10u), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000u))));
-  const V v2_miss = LoadV(base, 0x834A99D0u);
+  const V v62_thr = LoadV(base, FH1_ADDR(0x834A9AF0u));
+  const V v63_neg = simde_mm_xor_ps(LoadV(base, FH1_ADDR(0x834A9A10u)), simde_mm_castsi128_ps(simde_mm_set1_epi32(int(0x80000000u))));
+  const V v2_miss = LoadV(base, FH1_ADDR(0x834A99D0u));
   const V v1_one = simde_mm_set1_ps(1.0f);
   const V v55_zero = simde_mm_setzero_ps();
 
@@ -956,7 +976,7 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
   }
 
   const uint32_t r17_surf = BuscarSuperficie284(base, mgr, surf_idx);
-  const uint32_t r22_tun = 0x834AA248u;
+  const uint32_t r22_tun = FH1_ADDR(0x834AA248u);
   double f26_v = 0.0;
   double f27_v = 0.0;
   double f11_hit_d = f29;
@@ -966,7 +986,7 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
     ctx.r4.u64 = r17_surf + 164u;
     ctx.f1.f64 = double(Lf(base, frame_r1 + 112u));
     ctx.f2.f64 = double(Lf(base, frame_r1 + 120u));
-    ctx.lr = 0x82D2DB14u;
+    ctx.lr = FH1_ADDR(0x82D2DB14u);
     __imp__sub_82D4A208(ctx, base);
     const uint32_t p3 = ctx.r3.u32;
     const double d0 = REX_FMULS(double(Lf(base, p3 + 0u)), f31_w);
@@ -1034,14 +1054,14 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
     FromV(ctx.v1, v127_hit);
     ctx.r3.u64 = r29_nrm;
     ctx.r4.u64 = r18_obj;
-    ctx.lr = 0x82D2DC50u;
+    ctx.lr = FH1_ADDR(0x82D2DC50u);
     sub_82CB6308(ctx, base);
   } else {
     StoreV(base, r29_nrm, LoadV(base, r18_obj + 16u));
   }
 
   ctx.r3.u64 = r17_surf;
-  ctx.lr = 0x82D2DC64u;
+  ctx.lr = FH1_ADDR(0x82D2DC64u);
   __imp__sub_82D46AD0(ctx, base);
   if ((ctx.r3.u32 & 0xFFu) != 0u) {
     V v1_tilt;
@@ -1053,7 +1073,7 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
       StoreV(base, frame_r1 + 112u, LoadV(base, frame_r1 + 128u));
       ctx.r3.u64 = frame_r1 + 112u;
       ctx.f1.f64 = F64Bits(0x3FE3333340000000ull);
-      ctx.lr = 0x82D2DCB0u;
+      ctx.lr = FH1_ADDR(0x82D2DCB0u);
       sub_82CB7A88(ctx, base);
       v1_tilt = LoadV(base, frame_r1 + 112u);
       StoreV(base, r31 + 192u, v1_tilt);
@@ -1063,22 +1083,22 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
     }
     FromV(ctx.v1, v1_tilt);
     ctx.r3.u64 = frame_r1 + 144u;
-    ctx.lr = 0x82D2DCD4u;
+    ctx.lr = FH1_ADDR(0x82D2DCD4u);
     __imp__sub_82CB6EA0(ctx, base);
     ctx.r3.u64 = r29_nrm;
     ctx.r4.u64 = frame_r1 + 144u;
     FromV(ctx.v1, LoadV(base, r29_nrm));
-    ctx.lr = 0x82D2DCE4u;
+    ctx.lr = FH1_ADDR(0x82D2DCE4u);
     __imp__sub_82CB6AA0(ctx, base);
   }
 
   const double f0_24 = double(Lf(base, r31 + 24u));
-  const double f13_956 = double(Lf(base, r31 + 956u));
+  const double f13_956 = double(Lf(base, r31 + Rueda(956u)));
   if (f0_24 > f13_956) {
     const double f12_ex = REX_FSUBS(f0_24, f13_956);
     const double f11_0 = double(Lf(base, r31 + 0u));
     Ef(base, r31 + 24u, float(f13_956));
-    const double f0_868 = double(Lf(base, r31 + 868u));
+    const double f0_868 = double(Lf(base, r31 + Rueda(868u)));
     const double f13_0 = REX_FADDS(f12_ex, f11_0);
     Ef(base, r31 + 0u, float(f13_0));
     if (f13_0 > f0_868) {
@@ -1089,14 +1109,14 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = frame_r1 + 128u;
     ctx.r4.u64 = r21_vt;
     ctx.r5.u64 = r14;
-    ctx.lr = 0x82D2DD3Cu;
+    ctx.lr = FH1_ADDR(0x82D2DD3Cu);
     LlamarIndirecta(ctx, base, L32(base, L32(base, r21_vt) + 572u));
 
     const V v63_nrm = LoadV(base, r29_nrm);
     const V v62_dot = rex::ppc::simde_mm_vmsum3fp128(LoadV(base, frame_r1 + 128u), v63_nrm);
     StoreV(base, frame_r1 + 128u, v62_dot);
     const double f12_dot = double(Lane3(v62_dot));
-    if (f12_dot < F64Bits(0xBFE0000000000000ull) && f31_d1 < double(Lf(base, 0x822368D8u))) {
+    if (f12_dot < F64Bits(0xBFE0000000000000ull) && f31_d1 < double(Lf(base, FH1_ADDR(0x822368D8u)))) {
       const V v62_128 = LoadV(base, r28 + 128u);
       const V v63_d2 = rex::ppc::simde_mm_vmsum3fp128(v63_nrm, v62_128);
       StoreV(base, frame_r1 + 160u, v62_128);
@@ -1118,7 +1138,7 @@ inline void ActualizarContactoSuspension(PPCContext& ctx, uint8_t* base) {
   Ef(base, r31 + 724u, float(REX_FADDS(f0_pos, f13_724)));
   ctx.r3.u64 = r31 + 336u;
   ctx.r4.u64 = r18_obj;
-  ctx.lr = 0x82D2DE34u;
+  ctx.lr = FH1_ADDR(0x82D2DE34u);
   __imp__sub_82CB5B60(ctx, base);
 
   ctx.r1.u32 = orig_r1;
@@ -1152,9 +1172,9 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   E32(base, frame_r1, orig_r1);
   ctx.r1.u32 = frame_r1;
 
-  if (L8(base, r31 + 796u) == 0u) {
+  if (L8(base, r31 + Rueda(796u)) == 0u) {
     ctx.r3.u64 = r31;
-    ctx.lr = 0x82D36E5Cu;
+    ctx.lr = FH1_ADDR(0x82D36E5Cu);
     __imp__sub_82D2F278(ctx, base);
     Ef(base, r27 + 8u, 0.0f);
     Ef(base, r27 + 4u, 0.0f);
@@ -1162,11 +1182,17 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
     Ef(base, r26 + 8u, 0.0f);
     Ef(base, r26 + 4u, 0.0f);
     Ef(base, r26 + 0u, 0.0f);
+#if FH1_IS_TITLE_UPDATE_V4  // its new counter: calls with contact since the last one without
+    E32(base, r31 + 768u, 0u);
+#endif
     ctx.r1.u32 = orig_r1;
     ctx.lr = orig_lr;
     return;
   }
 
+#if FH1_IS_TITLE_UPDATE_V4
+  E32(base, r31 + 768u, L32(base, r31 + 768u) + 1u);
+#endif
   const V v127_nrm = LoadV(base, r31 + 176u);
   StoreV(base, frame_r1 + 192u, v127_nrm);
   const uint32_t r30_surf = BuscarSuperficie284(base, L32(base, r29 + 368u), L8(base, r31 + 337u));
@@ -1177,7 +1203,7 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   const double f0_sum = REX_FADDS(f0_700, f13_676);
   const double f28_load = (NegBit(f0_sum) >= 0.0) ? 0.0 : f0_sum;
 
-  const V v62_816 = LoadSplatF32(base, r31 + 816u);
+  const V v62_816 = LoadSplatF32(base, r31 + Rueda(816u));
   const V v61_256 = LoadV(base, r31 + 256u);
   const V v60_208 = LoadV(base, r31 + 208u);
   const V v59_208c = LoadV(base, r29 + 16u + 176u);
@@ -1194,7 +1220,7 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   FromV(ctx.v1, v1_vel);
   FromV(ctx.v2, v127_nrm);
   ctx.r3.u64 = frame_r1 + 272u;
-  ctx.lr = 0x82D36F58u;
+  ctx.lr = FH1_ADDR(0x82D36F58u);
   __imp__sub_82CB7AD8(ctx, base);
 
   ctx.r3.u64 = r29;
@@ -1202,11 +1228,11 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   ctx.r5.u64 = r31;
   ctx.r6.u64 = frame_r1 + 208u;
   ctx.r7.u64 = frame_r1 + 256u;
-  ctx.lr = 0x82D36F70u;
+  ctx.lr = FH1_ADDR(0x82D36F70u);
   __imp__sub_82D21BC8(ctx, base);
 
   const double f0_12 = double(Lf(base, r31 + 12u));
-  const double f13_816 = double(Lf(base, r31 + 816u));
+  const double f13_816 = double(Lf(base, r31 + Rueda(816u)));
   const V v62_ws = simde_mm_set1_ps(float(REX_FMULS(f0_12, f13_816)));
   const V v127_t = LoadV(base, frame_r1 + 208u);
   const V v63_pt = LoadV(base, frame_r1 + 272u);
@@ -1228,10 +1254,10 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   ctx.r3.u64 = r29;
   ctx.f0.f64 = REX_FMULS(f0_12, f29_vs);
   if (!(ctx.f0.f64 < 0.0)) {
-    ctx.lr = 0x82D36FE8u;
+    ctx.lr = FH1_ADDR(0x82D36FE8u);
     __imp__sub_82D24150(ctx, base);
   } else {
-    ctx.lr = 0x82D36FF0u;
+    ctx.lr = FH1_ADDR(0x82D36FF0u);
     __imp__sub_82D24208(ctx, base);
   }
   Ef(base, r31 + 104u, float(ctx.f1.f64));
@@ -1245,7 +1271,7 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   ctx.f2.f64 = f30_vl;
   ctx.f3.f64 = f31_va;
   ctx.f4.f64 = f29_vs;
-  ctx.lr = 0x82D37020u;
+  ctx.lr = FH1_ADDR(0x82D37020u);
   EvaluarFuerzasNeumatico(ctx, base);
 
   StoreV(base, r31 + 752u, v127_t);
@@ -1255,7 +1281,7 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   const double f29_80 = double(Lf(base, r31 + 80u));
   const double f28_76 = double(Lf(base, r31 + 76u));
   ctx.r3.u64 = r21_vt;
-  ctx.lr = 0x82D37054u;
+  ctx.lr = FH1_ADDR(0x82D37054u);
   LlamarIndirecta(ctx, base, L32(base, L32(base, r21_vt) + 1192u));
   const double vc_f1 = ctx.f1.f64;
 
@@ -1349,13 +1375,13 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   const double f24_t1 = REX_FMULS(f11_w1c, f12_c3);
   const double f27_t2 = REX_FMULS(f13_c5, REX_FMULS(f0_w2, f10_c4));
 
-  const double r28_356 = double(Lf(base, 0x834AA248u + 356u));
+  const double r28_356 = double(Lf(base, FH1_ADDR(0x834AA248u) + 356u));
   const double f16_160 = double(Lf(base, r31 + 160u));
 
   ctx.f1.f64 = f16_160;
   ctx.f2.f64 = f24_t1;
   ctx.f3.f64 = REX_FMULS(r28_356, in_f1_dt);
-  ctx.lr = 0x82D37388u;
+  ctx.lr = FH1_ADDR(0x82D37388u);
   __imp__sub_82CB7CF0(ctx, base);
 
   const double f0_step1 = ctx.f1.f64;
@@ -1365,7 +1391,7 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   ctx.f1.f64 = double(Lf(base, r31 + 156u));
   ctx.f2.f64 = f27_t2;
   ctx.f3.f64 = REX_FMULS(r28_356, in_f1_dt);
-  ctx.lr = 0x82D373ACu;
+  ctx.lr = FH1_ADDR(0x82D373ACu);
   __imp__sub_82CB7CF0(ctx, base);
 
   const double f1_step2 = ctx.f1.f64;
@@ -1417,7 +1443,5 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   ctx.r1.u32 = orig_r1;
   ctx.lr = orig_lr;
 }
-
-#endif  // !FH1_IS_TITLE_UPDATE_V4
 
 }  // namespace fh1::fisica2

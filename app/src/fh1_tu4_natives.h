@@ -1,8 +1,9 @@
 // FH1-nx: what the hand-written natives need to serve Title Update 4 as well: its names for the guest functions they
 // replace or call, and its values for the addresses in their code. For the base game this header changes nothing.
 //
-// Only functions whose code is the same in both versions (tools/switch/tu4_map.py: "exact") are listed; a native of a
-// changed function stays inside #if !FH1_IS_TITLE_UPDATE_V4. Macros only, and included before the first sub_ name.
+// Only functions whose code is the same in both versions (tools/switch/tu4_map.py: "exact") are listed, and the car
+// physics at the end; a native of another changed function stays inside #if !FH1_IS_TITLE_UPDATE_V4. Macros only, and
+// included before the first sub_ name.
 #pragma once
 
 #if defined(PINYON_SHIFT_TITLE_UPDATE_V4) && PINYON_SHIFT_TITLE_UPDATE_V4
@@ -252,6 +253,83 @@
 #define __imp__sub_83133430 __imp__sub_831F44C8
 #define sub_831335F0 sub_831F4688
 #define __imp__sub_831335F0 __imp__sub_831F4688
+
+// The car physics (fh1_fisica_nativo.h, fh1_fisica_nativo2.h): changed functions, but only in the wheel and car structs
+// (fh1_fisica_nativo_campos.h) and one counter. Checked by tools/reverb_test/run.sh --tu4 and
+// tools/tests/run_fisica_nativo2_test.sh --tu4 against TU4's own code.
+#define FH1_TU4_0x8223689Cu 0x822499DCu
+#define FH1_TU4_0x822368D8u 0x82249A18u
+#define FH1_TU4_0x82D2DB14u 0x82DEFC44u
+#define FH1_TU4_0x82D2DC50u 0x82DEFD80u
+#define FH1_TU4_0x82D2DC64u 0x82DEFD94u
+#define FH1_TU4_0x82D2DCB0u 0x82DEFDE0u
+#define FH1_TU4_0x82D2DCD4u 0x82DEFE04u
+#define FH1_TU4_0x82D2DCE4u 0x82DEFE14u
+#define FH1_TU4_0x82D2DD3Cu 0x82DEFE6Cu
+#define FH1_TU4_0x82D2DE34u 0x82DEFF64u
+#define FH1_TU4_0x82D2ED58u 0x82DF0E88u
+#define FH1_TU4_0x82D2F418u 0x82DF1548u
+#define FH1_TU4_0x82D2F634u 0x82DF1764u
+#define FH1_TU4_0x82D2FC44u 0x82DF1D74u
+#define FH1_TU4_0x82D36E5Cu 0x82DF8EE0u
+#define FH1_TU4_0x82D36F58u 0x82DF8FE4u
+#define FH1_TU4_0x82D36F70u 0x82DF8FFCu
+#define FH1_TU4_0x82D36FE8u 0x82DF9074u
+#define FH1_TU4_0x82D36FF0u 0x82DF907Cu
+#define FH1_TU4_0x82D37020u 0x82DF90ACu
+#define FH1_TU4_0x82D37054u 0x82DF90E0u
+#define FH1_TU4_0x82D37388u 0x82DF9414u
+#define FH1_TU4_0x82D373ACu 0x82DF9438u
+#define FH1_TU4_0x82D46F54 0x82E09054
+#define FH1_TU4_0x834A99D0u 0x8359F240u
+#define FH1_TU4_0x834A9A10u 0x8359F280u
+#define FH1_TU4_0x834A9AF0u 0x8359F380u
+#define FH1_TU4_0x834AA248u 0x8359FAD8u
+#define FH1_TU4_0x834AA384u 0x8359FC14u
+#define sub_82CB5B60 sub_82D77648
+#define __imp__sub_82CB5B60 __imp__sub_82D77648
+#define sub_82CB6308 sub_82D77DF0
+#define __imp__sub_82CB6308 __imp__sub_82D77DF0
+#define sub_82CB6AA0 sub_82D78588
+#define __imp__sub_82CB6AA0 __imp__sub_82D78588
+#define sub_82CB6EA0 sub_82D78988
+#define __imp__sub_82CB6EA0 __imp__sub_82D78988
+#define sub_82CB7A88 sub_82D79570
+#define __imp__sub_82CB7A88 __imp__sub_82D79570
+#define sub_82CB7AD8 sub_82D795C0
+#define __imp__sub_82CB7AD8 __imp__sub_82D795C0
+#define sub_82CB7CF0 sub_82D797D8
+#define __imp__sub_82CB7CF0 __imp__sub_82D797D8
+#define sub_82D1D4E8 sub_82DDF430
+#define __imp__sub_82D1D4E8 __imp__sub_82DDF430
+#define sub_82D21BC8 sub_82DE3B28
+#define __imp__sub_82D21BC8 __imp__sub_82DE3B28
+#define sub_82D21DB0 sub_82DE3D10
+#define __imp__sub_82D21DB0 __imp__sub_82DE3D10
+#define sub_82D24150 sub_82DE6050
+#define __imp__sub_82D24150 __imp__sub_82DE6050
+#define sub_82D24208 sub_82DE6108
+#define __imp__sub_82D24208 __imp__sub_82DE6108
+#define sub_82D2B168 sub_82DED298
+#define __imp__sub_82D2B168 __imp__sub_82DED298
+#define sub_82D2D730 sub_82DEF860
+#define __imp__sub_82D2D730 __imp__sub_82DEF860
+#define sub_82D2EC70 sub_82DF0DA0
+#define __imp__sub_82D2EC70 __imp__sub_82DF0DA0
+#define sub_82D2F070 sub_82DF11A0
+#define __imp__sub_82D2F070 __imp__sub_82DF11A0
+#define sub_82D2F278 sub_82DF13A8
+#define __imp__sub_82D2F278 __imp__sub_82DF13A8
+#define sub_82D2F348 sub_82DF1478
+#define __imp__sub_82D2F348 __imp__sub_82DF1478
+#define sub_82D36DF8 sub_82DF8E78
+#define __imp__sub_82D36DF8 __imp__sub_82DF8E78
+#define sub_82D3A528 sub_82DFC608
+#define __imp__sub_82D3A528 __imp__sub_82DFC608
+#define sub_82D46AD0 sub_82E08BD8
+#define __imp__sub_82D46AD0 __imp__sub_82E08BD8
+#define sub_82D4A208 sub_82E0C300
+#define __imp__sub_82D4A208 __imp__sub_82E0C300
 
 #else
 
