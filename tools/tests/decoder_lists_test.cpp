@@ -118,6 +118,7 @@ void Build(Stream& stream, const std::vector<uint32_t>& packets) {
   constexpr uint32_t kRingBytes = 1u << 20;
   stream.used = kRingBytes;
   std::vector<uint32_t> ring, pass, list;
+  uint32_t pieces = 0;
   bool sub_tile = false;  // the list has draws for part of a tile: the game has those in the pass's buffer
   auto close_list = [&] {
     if (list.empty()) return;
@@ -131,6 +132,11 @@ void Build(Stream& stream, const std::vector<uint32_t>& packets) {
     }
     list.clear();
     sub_tile = false;
+    // A pass is several buffers, so what a few lists leave behind is looked at (Decode).
+    if (++pieces % 6 == 0) {
+      Call(ring, stream.Place(pass, false), pass.size());
+      pass.clear();
+    }
   };
   auto close_pass = [&] {
     close_list();
@@ -365,14 +371,24 @@ Result Decode(uint8_t* memory, const std::vector<uint8_t>& start, const Stream& 
     }
     cp->read_ptr_index_ = 0;
     cp->write_ptr_index_.store(stream.ring_words, std::memory_order_release);
-    const uint64_t before = counter.Read();
-    cp->ExecutePrimaryBuffer(0, stream.ring_words);
-    if (f >= frames / 2) instructions += counter.Read() - before;
-    cp->RecordSync();
+    if (dump.registros[gr::XE_GPU_REG_SCRATCH_UMSK] == 0xFF) {
+      cp->PacketWriteRegister(gr::XE_GPU_REG_SCRATCH_UMSK, f % 3 ? 0x37 : 0xFF);
+    }
+    // A pass at a time: a skipped one draws nothing, so what it leaves in the registers is looked at here.
+    for (uint32_t at = 0; at < stream.ring_words;) {
+      const uint32_t next = at + PacketWords(__builtin_bswap32(reinterpret_cast<uint32_t*>(memory + stream.base)[at]));
+      const uint64_t before = counter.Read();
+      cp->ExecutePrimaryBuffer(at, next);
+      if (f >= frames / 2) instructions += counter.Read() - before;
+      cp->RecordSync();
+      at = next;
+      recorder.Add(8, at, recorder.State() ^ XXH3_64bits(&recorder.regs[gr::XE_GPU_REG_SCRATCH_REG0], 32));
+    }
     result.frame_ends.push_back(recorder.seen.size());
     result.tails.push_back(cp->bin_mask_);
     result.tails.push_back(cp->bin_select_);
     result.tails.push_back(cp->untile_skipped_draws_);
+    result.tails.push_back(cp->decode_time_writebacks_);
     // The elision rests on this.
     const uint32_t* const shadow = cp->decode_register_file_->values;
     for (uint32_t r = 0x2000; r < 0x5000; ++r) {
@@ -463,29 +479,35 @@ int main(int argc, char** argv) {
     std::fwrite(r.kept.data(), 4, r.kept.size(), out);
     return std::fclose(out) ? 2 : 0;
   }
-  const Result plain = Decode(memory, start, stream, dump, frames, 0, ~0u, true);
-  const Result compiled = Decode(memory, start, stream, dump, frames, 2, ~0u, true);
-  size_t draws = 0;
-  for (const Seen& s : plain.seen) draws += s.kind == 3;
-  const size_t n = std::min(plain.seen.size(), compiled.seen.size());
-  for (size_t i = 0; i < n; ++i) {
-    const Seen &a = plain.seen[i], &b = compiled.seen[i];
-    if (a.hash == b.hash && a.kind == b.kind && a.detail == b.detail) continue;
-    uint32_t frame = 0;
-    while (plain.frame_ends[frame] <= i) ++frame;
-    std::printf("entry %zu (frame %u): plain kind %u %08X, compiled kind %u %08X\n", i, frame, a.kind, a.detail, b.kind, b.detail);
-    const Result x = Decode(memory, start, stream, dump, frame + 1, 0, uint32_t(i), false);
-    const Result y = Decode(memory, start, stream, dump, frame + 1, 2, uint32_t(i), false);
-    for (uint32_t r = 0, shown = 0; !x.kept.empty() && !y.kept.empty() && r < 0x5000 && shown < 20; ++r) {
-      if (x.kept[r] != y.kept[r]) { std::printf("  %04X plain %08X compiled %08X\n", r, x.kept[r], y.kept[r]); ++shown; }
+  // Again with all scratch registers written back to memory in some frames: then every write counts.
+  for (const uint32_t mask : {dump.registros[gr::XE_GPU_REG_SCRATCH_UMSK], 0xFFu}) {
+    dump.registros[gr::XE_GPU_REG_SCRATCH_UMSK] = mask;
+    dump.registros[gr::XE_GPU_REG_SCRATCH_ADDR] = stream.base + kArena - 64;
+    std::printf("scratch registers %s\n", mask == 0xFF ? "written back at times" : "as dumped");
+    const Result plain = Decode(memory, start, stream, dump, frames, 0, ~0u, true);
+    const Result compiled = Decode(memory, start, stream, dump, frames, 2, ~0u, true);
+    size_t draws = 0;
+    for (const Seen& s : plain.seen) draws += s.kind == 3;
+    const size_t n = std::min(plain.seen.size(), compiled.seen.size());
+    for (size_t i = 0; i < n; ++i) {
+      const Seen &a = plain.seen[i], &b = compiled.seen[i];
+      if (a.hash == b.hash && a.kind == b.kind && a.detail == b.detail) continue;
+      uint32_t frame = 0;
+      while (plain.frame_ends[frame] <= i) ++frame;
+      std::printf("entry %zu (frame %u): plain kind %u %08X, compiled kind %u %08X\n", i, frame, a.kind, a.detail, b.kind, b.detail);
+      const Result x = Decode(memory, start, stream, dump, frame + 1, 0, uint32_t(i), false);
+      const Result y = Decode(memory, start, stream, dump, frame + 1, 2, uint32_t(i), false);
+      for (uint32_t r = 0, shown = 0; !x.kept.empty() && !y.kept.empty() && r < 0x5000 && shown < 20; ++r) {
+        if (x.kept[r] != y.kept[r]) { std::printf("  %04X plain %08X compiled %08X\n", r, x.kept[r], y.kept[r]); ++shown; }
+      }
+      return 1;
     }
-    return 1;
+    if (plain.seen.size() != compiled.seen.size() || plain.tails != compiled.tails) {
+      std::printf("plain %zu entries, compiled %zu; bin state %s\n", plain.seen.size(), compiled.seen.size(),
+                  plain.tails == compiled.tails ? "equal" : "differs");
+      return 1;
+    }
+    std::printf("equal: %u frames, %zu entries, %zu draws\n", frames, n, draws);
   }
-  if (plain.seen.size() != compiled.seen.size() || plain.tails != compiled.tails) {
-    std::printf("plain %zu entries, compiled %zu; bin state %s\n", plain.seen.size(), compiled.seen.size(),
-                plain.tails == compiled.tails ? "equal" : "differs");
-    return 1;
-  }
-  std::printf("equal: %u frames, %zu entries, %zu draws\n", frames, n, draws);
   return 0;
 }
