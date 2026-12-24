@@ -4045,3 +4045,10 @@ changed: their profile is stale until a new capture.
   code left base 0 out on purpose. Now `BorrarColorPorAlias` clears the colour targets at base 0 (twice the pitch, and the same pitch for 4x ones)
   over the rectangle, with the colour read back (`ValorDeAlias`, all 2^24 depths in `borrado_quad_test`); the scene's 640/1280 pitches stay as
   they were, so driving is untouched. Compiled, not built or run yet. To check: two previews in a row, one "83", 0 layers = plain car.
+- 2026-12-25 03:47-03:58, **single4 (617b094, NRO sha256 1e6d6443..., 130,390,021 bytes) built, uploaded and driven over swkit (TU4, fh1nx_054): the paint shop
+  works.** Storefront: "stripe" with one "83", then "OrngSideStripes" with nothing left of it; the car is plain again after each preview. Layer editor:
+  plain car at 0 layers; a test vinyl changed colour and moved without a trail (the selected layer blinks in another colour, that is the game's),
+  discarded cleanly. "GRID 2 HERO" loaded, cleared ("Clear Design": plain car), loaded again. Two trips back to the festival (plain and painted):
+  minimap, HUD and world fine, 30 fps at about 2,380 draws. No "not read as a colour clear"; causes 8 and 12 did not appear at all this time (42 and
+  28 in fh1nx_053; not explained). The user's lost minimap and black scene did not come back in those two trips; their cause was never found.
+  Not run: a race or a long drive on this build, frame generation, the LIGHTING page, the benchmark grid.
