@@ -9,6 +9,11 @@
 #   "30" (default), "60", "unlimited"
 #fh1_limite_fps = "30"
 
+# VSync (PERFORMANCE page, live). false (default): each time the screen refreshes it shows the newest image. true: every
+# image stays at least one refresh, so none is skipped and there are never more than 60 a second, with a little more delay
+# when the game is faster than that. The picture does not tear either way. Frame generation keeps its own pace.
+#fh1_vsync = false
+
 # The cap's wait, precise (2026-11-21). A single sleep for the whole slot added the thread's wake latency to every frame
 # on the console (veinte31: 53-199-draw scenes did 0.3-3.2 ms of CPU work, the limiter waited ~29 ms, and frames still
 # took 35.0-35.4 ms, 28.3-28.6 fps). Now the sleep is aimed earlier by the lateness it has measured and the last stretch
@@ -91,9 +96,15 @@
 
 # ---- Controls ----------------------------------------------------------------------------------------------------
 
-# false (default): the Switch's A, B, X and Y act as the Xbox's A, B, X and Y (by letter). true: by position, as on an
-# Xbox pad (the Switch's bottom button, B, acts as A).
+# Face buttons (CONTROLS page, FACE BUTTONS, live). false (default): the Switch's A, B, X and Y act as the Xbox's A, B, X
+# and Y (by letter). true: by position, as on an Xbox pad (the Switch's bottom button, B, acts as A). By hand here: remove
+# the # too, or the line does nothing.
 #input_xbox_layout = false
+
+# Right stick as triggers (CONTROLS page, live; L + R + right stick click turns it on and off while you play). ZL and ZR are
+# only on or off; with true the right stick gives everything in between: up = throttle (right trigger), down = brake (left
+# trigger). ZL and ZR still work, and the stick no longer moves the camera up and down. false is the default.
+#input_right_stick_triggers = false
 
 # ---- Troubleshooting ---------------------------------------------------------------------------------------------
 

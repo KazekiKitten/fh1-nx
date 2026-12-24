@@ -13,6 +13,8 @@ log_to_file = true
 asset_pack_build = false
 
 input_xbox_layout = false
+input_right_stick_triggers = false
+fh1_vsync = false
 pad_chord_game_menu = "LB+RB+BACK"
 pad_chord_debug_overlay = ""
 

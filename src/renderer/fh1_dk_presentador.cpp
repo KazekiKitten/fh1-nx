@@ -2,6 +2,7 @@
 
 #include "fh1_dk_presentador.h"
 
+#include <rex/cvar.h>
 #include <rex/logging.h>
 #include <rex/logging/api.h>
 #include <rex/ui/surface_switch.h>
@@ -16,6 +17,8 @@
 #include "fh1_dk_lsfg.h"
 #include "fh1_fps_overlay.h"
 #include "live/switch_keyboard.h"
+
+REXCVAR_DECLARE(bool, fh1_vsync);  // fh1_ajustes_graficos.cpp
 
 namespace fh1::deko {
 namespace {
@@ -245,7 +248,7 @@ class PresentadorDeko3d final : public Presenter {
       rex::ui::Surface& superficie, uint32_t ancho, uint32_t alto, bool was_paintable,
       bool& is_vsync_implicit_out) override {
     (void)was_paintable;
-    is_vsync_implicit_out = false;  // swap interval 0, as the Vulkan path's IMMEDIATE
+    is_vsync_implicit_out = false;  // swap interval 0 unless fh1_vsync, as the Vulkan path's IMMEDIATE
     if (superficie.GetType() != rex::ui::Surface::kTypeIndex_ViNWindow) {
       return SurfacePaintConnectResult::kFailureSurfaceUnusable;
     }
@@ -316,6 +319,10 @@ class PresentadorDeko3d final : public Presenter {
     int imagen = -1;
     if (!usar_lsfg) {
       lsfg::Drain();
+#if !defined(__SWITCH2__)  // a swap interval would turn its variable refresh rate off
+      // At every image: a new swapchain (docking) starts at 0.
+      cadena_.PonerIntervalo(REXCVAR_GET(fh1_vsync) ? 1 : 0);
+#endif
       imagen = cadena_.Adquirir();
       destino_img = &cadena_.Imagen(imagen);
     }

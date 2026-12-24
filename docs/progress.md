@@ -3912,3 +3912,12 @@ changed: their profile is stale until a new capture.
   (older than the merge; no symptom known). New for the Switch 1 from PR 10: the route to the festival after resuming a save made in the
   opening's drive (`sub_828D8AB0`), and an output pass that uses the source's and the output's sizes (its shaders compile once
   on the console). Checked on the PC only: host tests, syntax with the release flags; no NRO of the merged tree has been built or run yet.
+- 2026-12-24, **controls and VSync** (branch `controls-vsync`, with the SDK branch of the same name). Nothing of it has run on a console.
+  **An external controller got NO GAMER PROFILES** because the handheld's Joy-Cons were user 0 and the next pad user 1, who is not signed
+  in: `Fh1NxApp` never asked for the SDK's `SharedAssignment`, as Pinyon Shift's own app does. Now every pad is user 0 and only the one
+  used last rumbles. **`input_xbox_layout` in `fh1nx.toml` works** when the line has no `#` (PC test with the SDK's real loader and the
+  three defaults files); the template's line is commented, so changing only its value does nothing. What the player who reported it did is
+  not known. It has a menu row now (CONTROLS, FACE BUTTONS), and the template says to remove the `#`. **New:** the right stick as analog
+  triggers (`input_right_stick_triggers`, CONTROLS page and L + R + right stick click) and VSYNC on the PERFORMANCE page (`fh1_vsync`,
+  Switch 1: swap interval 1 instead of 0; frame generation keeps its own). Both off by default. Checked on the PC: host tests, and the
+  changed files' syntax with the release flags of both consoles; no NRO.

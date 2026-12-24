@@ -158,6 +158,14 @@ REXCVAR_DEFINE_UINT32(fh1_intervalo_swap, 0, "Graficos",
                       "desde la compilacion 113: IMMEDIATE, o sea intervalo 0, que es lo que quita el hueco). "
                       "2 = 30 FPS clavados por el panel, solo util si el trabajo cabe en 33,3 ms. 1 = hasta 60");
 
+// The swapchain's own interval (fh1_dk_presentador.cpp), unlike fh1_intervalo_swap, which nothing applies in FH1-nx. The
+// compositor never shows half an image either way: off, it takes the newest one at each refresh of the screen.
+REXCVAR_DEFINE_BOOL(fh1_vsync, false, "Graficos",
+                    "Switch 1: every image stays at least one refresh of the screen, so none is skipped and there are "
+                    "never more than 60 a second; up to two images of delay when the game is faster than the screen. "
+                    "false (default): the newest image at each refresh. Frame generation keeps its own pace. The "
+                    "Switch 2 ignores it (variable refresh rate)");
+
 // Optional antialiasing on the output, applied live. The Xbox 360 draws the scene with 4x MSAA; the Switch
 // has none (it costs GPU time and hung NVK in another port), and FXAA smooths the edges with little work.
 REXCVAR_DEFINE_STRING(fh1_antialiasing, "smaa", "Graficos",

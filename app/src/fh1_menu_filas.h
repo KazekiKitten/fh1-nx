@@ -28,9 +28,9 @@ struct Interruptor {
 // Only settings the v0.2.0 tree has (2026-11-13; dynamic resolution is back since 2026-11-19): the rows of later work (frame pacing, FSR 1,
 // the "smooth" and "20" limits, the register cap A/B) come back with that work.
 #if defined(__SWITCH2__)
-inline constexpr size_t kFilasRendimiento = 9;  // without the four of frame generation
+inline constexpr size_t kFilasRendimiento = 9;  // without VSYNC and the four of frame generation
 #else
-inline constexpr size_t kFilasRendimiento = 13;
+inline constexpr size_t kFilasRendimiento = 14;
 #endif
 inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
     {"FRAME RATE LIMIT",
@@ -40,6 +40,10 @@ inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
        {"120", {{{"fh1_limite_fps", "\"120\""}}}},
 #endif
        {"UNLIMITED", {{{"fh1_limite_fps", "\"unlimited\""}}}}}}},
+#if !defined(__SWITCH2__)  // a swap interval would turn its variable refresh rate off
+    // Live, at the next image; frame generation keeps its own pace while it runs.
+    {"VSYNC", {{{"OFF", {{{"fh1_vsync", "false"}}}}, {"ON", {{{"fh1_vsync", "true"}}}}}}},
+#endif
     // RESOLUTION is not offered: nothing in the Switch build applies fh1_resolucion_interna (AplicarAjustesGraficos is
     // not called; fh1_ajustes_graficos.h).
     {"ANTI-ALIASING",
@@ -121,6 +125,16 @@ inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
      {{{"OFF", {{{"fh1_fps_overlay", "\"off\""}}}},
        {"ON", {{{"fh1_fps_overlay", "\"on\""}}}},
        {"DETAILED", {{{"fh1_fps_overlay", "\"detailed\""}}}}}}},
+}};
+
+// CONTROLS, both consoles, live (the SDK's switch_input_driver.cpp).
+inline constexpr std::array<Fila, 2> kControles = {{
+    // By letter, the Switch's A is the Xbox's A; by position, the Switch's B is (the bottom button on both pads).
+    {"FACE BUTTONS",
+     {{{"BY LETTER", {{{"input_xbox_layout", "false"}}}}, {"BY POSITION", {{{"input_xbox_layout", "true"}}}}}}},
+    // Also L + R + right stick click (fh1_menu.cpp).
+    {"RIGHT STICK TRIGGERS",
+     {{{"OFF", {{{"input_right_stick_triggers", "false"}}}}, {"ON", {{{"input_right_stick_triggers", "true"}}}}}}},
 }};
 
 // After the PERFORMANCE table: ON draws trees, bushes and wire fences into the shadow maps (the cvar's false).
