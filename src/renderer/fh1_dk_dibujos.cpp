@@ -1699,6 +1699,7 @@ RenderDk::InfoShader& RenderDk::InfoDe(const EntradaShader& entrada) {
         }
         info.descarta_glsl = descartes > esperados;
         info.escribe_z_glsl = sv.find("gl_FragDepth") != std::string_view::npos;
+        info.constante_alfa = fh1::deko::ConstanteDeAlfa(sv);
         // Detect unnormalized pixel-coordinate texture fetches dividing by textureSize/g_UboTexSize
         // (e.g. pause-menu 1280x720 Gaussian blurs). Under dynamic resolution, physical textureSize()
         // is smaller than guest size, squeezing the image into [0..escala] and edge-clamping the rest;
@@ -3847,6 +3848,7 @@ void RenderDk::RefrescarCalientes() {
 
   // Depth-only fast path (!ps, ~39% of heavy-race draws): skip all PS specialization logic.
   const DkShader* fs = nullptr;
+  bool alfa_por_constante = false;
   if (!ps) {
     fs = fs_vacio_valido_ ? &fs_vacio_ : nullptr;
   } else {
@@ -3855,15 +3857,23 @@ void RenderDk::RefrescarCalientes() {
     const bool recorte_salidas = hot_.recorte_salidas != 0;
     const bool mezcla_salto = hot_.mezcla_salto != 0;
     bool temprana = false;
+    // The cars test GEQUAL on an alpha that is one constant (their fade): when it passes, no pixel is discarded, and the
+    // draw is an opaque one for early Z and the 903 variant.
+    if (compartidas[kPalabraFuncionAlfa] != 7u && info_ps->constante_alfa >= 0) {
+      alfa_por_constante = fh1::deko::PasaPruebaAlfa(compartidas[kPalabraFuncionAlfa],
+                                                     Flotante(r[kRegConstantesPs + uint32_t(info_ps->constante_alfa)]),
+                                                     Flotante(compartidas[kPalabraUmbralAlfa]));
+    }
+    const uint32_t funcion_alfa = alfa_por_constante ? 7u : compartidas[kPalabraFuncionAlfa];
     if (z_temprana && claves[4] && !(ps->salidas & 0x10)) {
       const bool sin_stencil = !(control_profundidad & 0x1) || stencil_inerte;
       if ((prueba_z_dibujo && !escribe_z_dibujo && sin_stencil && !en_oclusion) || con_limites_z) {
         temprana = true;
       } else if (hot_.z_temprana_opacos && (prueba_z_dibujo || !sin_stencil) && !info_ps->descarta_glsl &&
-                 !info_ps->escribe_z_glsl && compartidas[kPalabraFuncionAlfa] == 7u &&
+                 !info_ps->escribe_z_glsl && funcion_alfa == 7u &&
                  (escribe_z_dibujo || (control_profundidad & 0x1))) {
         // Real opaque/stencil Early-Z (veinte64): when the PS has zero intrinsic discards, zero gl_FragDepth writes,
-        // zero alpha-test/alpha-to-coverage (compartidas[kPalabraFuncionAlfa] == 7u), and SaltoDeMezcla (900) is
+        // zero alpha-test/alpha-to-coverage (funcion_alfa == 7u), and SaltoDeMezcla (900) is
         // guaranteed 0 (escribe_prof is true because escribe_z_dibujo or control_profundidad & 0x1 is set), every
         // rasterized fragment survives PS with identical depth and coverage. Running depth + stencil tests/updates
         // early (layout(early_fragment_tests) in;) is 100% bit-exact even with active stencil!
@@ -3871,7 +3881,7 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     dibujos_z_temprana_ += temprana;
-    const uint32_t alfa_fn = alfa_constante ? compartidas[kPalabraFuncionAlfa] + 1 : 0u;
+    const uint32_t alfa_fn = alfa_constante ? funcion_alfa + 1 : 0u;
     const uint32_t ceros_ps = con_salidas ? (info_vs.uso.escribe_cero & info_ps->uso.lee) : 0u;
     const uint8_t temprana_u8 = temprana ? 1u : 0u;
     const uint8_t txq_guest_u8 = usar_txq_guest ? 1u : 0u;
@@ -5269,9 +5279,10 @@ void RenderDk::RefrescarCalientes() {
         envios_parciales_ != captura_chunk_.envios_inicial) {
       captura_chunk_.abortado = true;
       captura_chunk_.motivo = 4;  // pass/work/partial-submit changed mid-chunk
-    } else if (es_cielo || faro || tipo == 1 || geometria != nullptr || usar_txq_guest || ventana) {
+    } else if (es_cielo || faro || tipo == 1 || geometria != nullptr || usar_txq_guest || ventana ||
+               alfa_por_constante) {
       captura_chunk_.abortado = true;
-      captura_chunk_.motivo = 5;  // special draw (sky/headlight/point/gs/txq/window)
+      captura_chunk_.motivo = 5;  // special draw (sky/headlight/point/gs/txq/window/variant by a constant's value)
     } else if (n_texturas > kMaxChunkTexturas || n_texturas_vs > 0) {
       captura_chunk_.abortado = true;
       captura_chunk_.motivo = 7;  // texture count

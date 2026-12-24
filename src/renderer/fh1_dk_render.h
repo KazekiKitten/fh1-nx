@@ -753,6 +753,7 @@ class RenderDk final : public DestinosNativos {
     bool saltar_vs = false;             // precomputed fh1_dk_saltar_vs match (InfoDe)
     bool descarta_glsl = true;          // PS has intrinsic discard beyond 903 alpha-test & 900 blend-skip
     bool escribe_z_glsl = false;        // PS writes gl_FragDepth
+    int32_t constante_alfa = -1;        // PS whose alpha is one of its constants (ConstanteDeAlfa)
     bool txq_sin_normalizar = false;    // PS divides unnormalized pixel coords by textureSize (DR needs guest dims via UBO 3)
     uint16_t mascara_entradas = 0;      // bit n: declares input unpack constant 940 + n
     uint8_t n_texturas_pre = 0;
