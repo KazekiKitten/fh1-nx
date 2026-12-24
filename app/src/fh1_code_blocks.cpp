@@ -26,7 +26,7 @@ REXCVAR_DEFINE_BOOL(fh1_code_blocks, true, "FH1/Performance",
                     "instruction TLB misses. Only fh1nx.toml can turn it off")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 refuses the system calls of the swap
 
 #include <malloc.h>
 
@@ -288,7 +288,7 @@ void* TakeOldCopy(size_t bytes) {
 #else
 
 namespace fh1::code_blocks {
-const char* Note() { return "[code blocks] Switch only"; }
+const char* Note() { return "[code blocks] Switch 1 only"; }
 void* TakeOldCopy(size_t) { return nullptr; }
 }  // namespace fh1::code_blocks
 

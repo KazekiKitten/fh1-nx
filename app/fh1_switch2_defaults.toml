@@ -5,7 +5,7 @@
 gpu_plugin = "fh1"
 gpu_backend = "null"
 
-log_level = "info"
+log_level = "warn"
 log_to_file = true
 
 # Read game_root/ as loose files (the SDK's asset pack would be one file over FAT32's 4 GB limit).
@@ -96,6 +96,7 @@ fh1_switch_saltynx = false
 fh1_switch_relojes_reverse = false
 
 # ---- Performance work and captures: off while playing
+switch_profile_stacks = false
 switch_perf_count_calls = false
 fh1_dk_perfil_gpu_s = 0
 fh1_capture_every = 0
