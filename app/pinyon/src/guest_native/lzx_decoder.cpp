@@ -423,7 +423,7 @@ bool NativeDecode(PPCContext& ctx, uint8_t* base) {
   const uint32_t input = m.u32(s + 11012);
   const uint32_t input_end_raw = m.u32(s + 11016);
   const uint32_t input_end = input_end_raw + 2;
-  const uint32_t offset = rex::memory::detail::PhysicalHostOffset(s);
+  const uint64_t offset = rex::memory::detail::PhysicalHostOffset(s);
   const uint32_t state_end = s + kStateSize;
   const bool window_disjoint_from_state = (window_end <= s) || (state_end <= window);
   using M = Memory<false>;

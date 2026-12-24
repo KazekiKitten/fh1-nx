@@ -36,6 +36,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_82FB76C0);
 extern "C" REX_FUNC(__imp__sub_82FAC780);
 extern "C" REX_FUNC(__imp__sub_82FAB640);
@@ -55,10 +57,10 @@ constexpr uint64_t kReservaThunks = 0x10000ull;
 constexpr uint32_t kAddrDspRead = 0x82FB76C0u;
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
   return base + a;
 #else
-  if (a < 0xE0000000u) [[likely]] return base + a;
+  if (a < fh1::kFinLlano) [[likely]] return base + a;
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
 #endif
 }
@@ -66,10 +68,10 @@ inline uint8_t* Hp(uint8_t* base, uint32_t a) {
 inline bool UnaRegion(uint32_t a, uint32_t n) {
   if (n == 0) return true;
   const uint64_t ultimo = uint64_t(a) + n - 1;
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
   return ultimo <= 0xFFFFFFFFull;
 #else
-  if (ultimo < 0xE0000000ull) [[likely]] return true;
+  if (ultimo < fh1::kFinLlano) [[likely]] return true;
   return ultimo <= 0xFFFFFFFFull &&
          rex::memory::detail::PhysicalHostOffset(a) == rex::memory::detail::PhysicalHostOffset(uint32_t(ultimo));
 #endif
@@ -255,16 +257,16 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
   PPCContext& ctx = marco.ctx;
 #if defined(__SWITCH__)
   constexpr bool self_flat = true;
-  uint8_t* const self_p = base + self;
+  uint8_t* const self_p = Hp(base, self);
   const uint32_t sys = L32Raw(self_p + 20);
   constexpr bool sys_flat = true;
-  const uint8_t* const sys_p = base + sys;
+  const uint8_t* const sys_p = Hp(base, sys);
 #else
   const bool self_flat = (self < 0xDFFFE000u);
-  uint8_t* const self_p = self_flat ? (base + self) : nullptr;
+  uint8_t* const self_p = self_flat ? (Hp(base, self)) : nullptr;
   const uint32_t sys = self_flat ? L32Raw(self_p + 20) : L32(base, self + 20);
   const bool sys_flat = (sys < 0xDFFFE000u);
-  const uint8_t* const sys_p = sys_flat ? (base + sys) : nullptr;
+  const uint8_t* const sys_p = sys_flat ? (Hp(base, sys)) : nullptr;
 #endif
 
   // If FMOD profiling is active on this system, delegate this node to the recompiled copy.
@@ -348,15 +350,15 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
     bool active_found = false;
 
     if (es_plano(node)) [[likely]] {
-      const uint8_t* const np0 = base + node;
+      const uint8_t* const np0 = Hp(base, node);
       const uint32_t nxt0 = L32Raw(np0 + 0);
       if (nxt0 == head) {
         // 1-input fast path (very common for effect DSPs): skip 12-wide stack arrays.
         const uint32_t c0 = L32Raw(np0 + 8);
         if (es_plano(c0)) [[likely]] {
-          const uint32_t ip0 = L32Raw(base + c0 + 136);
+          const uint32_t ip0 = L32Raw(Hp(base, c0 + 136));
           if (es_plano(ip0)) [[likely]] {
-            uint8_t* const ip = base + ip0;
+            uint8_t* const ip = Hp(base, ip0);
             const uint64_t tf = L64Raw(ip + 280);
             const uint32_t inp_flags = static_cast<uint32_t>(tf);
             if ((inp_flags & 0x2u) == 0 || (inp_flags & 0x108u) != 0) [[likely]] {
@@ -381,34 +383,34 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
 
         // Stage 1: gather up to 12 list nodes & prefetch their DSPConnectionI::mInput (+136).
         while (k < kBatch && cur != head && es_plano(cur)) {
-          const uint8_t* const np = base + cur;
+          const uint8_t* const np = Hp(base, cur);
           const uint32_t nxt = L32Raw(np + 0);
           const uint32_t c = L32Raw(np + 8);
           if (!es_plano(c)) break;
-          __builtin_prefetch(base + c + 136, 0, 1);
+          __builtin_prefetch(Hp(base, c + 136), 0, 1);
           b_node[k] = cur;
           b_conn[k] = c;
           ++k;
           cur = nxt;
         }
         if (cur != head && es_plano(cur)) {
-          __builtin_prefetch(base + cur, 0, 1);
+          __builtin_prefetch(Hp(base, cur), 0, 1);
         }
 
         if (k > 0) [[likely]] {
           // Stage 2: resolve inp = conn->mInput (+136) and prefetch inp+280.
           uint32_t valid_k = 0;
           for (; valid_k < k; ++valid_k) {
-            const uint32_t ip = L32Raw(base + b_conn[valid_k] + 136);
+            const uint32_t ip = L32Raw(Hp(base, b_conn[valid_k] + 136));
             if (!es_plano(ip)) break;
-            __builtin_prefetch(base + ip + 280, 0, 1);
+            __builtin_prefetch(Hp(base, ip + 280), 0, 1);
             b_inp[valid_k] = ip;
           }
 
           // Stage 3: sequentially inspect each input so aliasing inputs (inp[a] == inp[b])
           // observe prior writes in exact program order.
           for (uint32_t j = 0; j < valid_k; ++j) {
-            uint8_t* const ip = base + b_inp[j];
+            uint8_t* const ip = Hp(base, b_inp[j]);
             const uint64_t tf = L64Raw(ip + 280);
             const uint32_t inp_flags = static_cast<uint32_t>(tf);
             if ((inp_flags & 0x2u) == 0 || (inp_flags & 0x108u) != 0) [[likely]] {

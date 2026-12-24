@@ -27,6 +27,7 @@
 #include <simde/x86/sse2.h>
 
 #include "fh1_guest_address.h"
+#include "fh1_mem_invitado.h"
 #include "guest_native/guest_native.h"
 
 #pragma clang fp contract(off)
@@ -68,7 +69,7 @@ struct Guest {
   const uint8_t* base;
   double operator()(uint32_t address) const {
     uint64_t bits;
-    std::memcpy(&bits, base + address, sizeof(bits));
+    std::memcpy(&bits, ::fh1::Host(base, address), sizeof(bits));
     return std::bit_cast<double>(std::byteswap(bits));
   }
   double table(uint32_t index) const { return (*this)(kConstants.table + index * 8); }

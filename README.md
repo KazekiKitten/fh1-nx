@@ -73,8 +73,8 @@ ones you're most likely to want:
 
 | Setting | What it does |
 |---|---|
-| `fh1_limite_fps` | the FPS cap: `"30"` (default), `"60"` or `"unlimited"` |
-| `fh1_switch_gpu_mhz` | the GPU in handheld mode: 460 (default, the console's official profile, not an overclock) or 0 for 307 MHz |
+| `fh1_limite_fps` | the FPS cap: `"30"` (default), `"60"` or `"unlimited"`; on the Switch 2 `"60"` is the default and there is a `"120"` too |
+| `fh1_switch_gpu_mhz` | (Switch 1) the GPU in handheld mode: 460 (default, the console's official profile, not an overclock) or 0 for 307 MHz |
 | `fh1_antialiasing` | `"fxaa"` smooths jagged edges for a little GPU time |
 | `fh1_posproceso` | colour filters (film, sepia, noir, warm, cold, vivid, CRT, custom) |
 | `input_xbox_layout` | `true` maps the buttons by position like an Xbox pad instead of by letter |
@@ -152,9 +152,13 @@ devkitPro with devkitA64, libnx, deko3d and uam; your own extracted disc in `../
 generator translates the game into C++ (it stays on your machine); then the Switch build. The translated code, the
 shaders and anything else made from the game is never committed here.
 
+There is also a native Switch 2 build, made on Windows: [docs/switch2.md](docs/switch2.md) has its build guide, what
+differs from the Switch 1 build and what has been checked.
+
 ## Docs
 
 - [docs/building.md](docs/building.md) - how to generate the code and build
+- [docs/switch2.md](docs/switch2.md) - the Switch 2 build
 - [docs/console-testing.md](docs/console-testing.md) - what to copy to the console and what logs to send back
 - [docs/performance-history.md](docs/performance-history.md) - what's been done for speed, with the numbers
 - [docs/progress.md](docs/progress.md) - the full work log

@@ -48,6 +48,7 @@
 #include <rex/ui/upscaler.h>
 
 #include "pinyon_shift_diagnostics.h"
+#include "fh1_mem_invitado.h"
 #include "fh1_guest_address.h"
 #include "platform/host_platform.h"
 #include "fh1_render_test.h"
@@ -528,7 +529,7 @@ uint32_t CareerCheckpointSeedStage() {
 uint64_t HashGuestBytes(uint32_t address, uint32_t size) {
   auto* kernel_state = rex::system::kernel_state();
   auto* base = kernel_state->memory()->virtual_membase();
-  const auto* bytes = reinterpret_cast<const uint8_t*>(base) + address;
+  const auto* bytes = static_cast<const uint8_t*>(fh1::Host(base, address));
   uint64_t hash = 1469598103934665603ull;
   for (uint32_t i = 0; i < size; ++i) {
     hash ^= bytes[i];
@@ -570,7 +571,7 @@ void SnapshotSavePayload(std::string_view kind, uint32_t address, uint32_t size,
     if (!error && !std::filesystem::exists(path, error)) {
       auto* kernel_state = rex::system::kernel_state();
       auto* base = kernel_state->memory()->virtual_membase();
-      const auto* bytes = reinterpret_cast<const char*>(base) + address;
+      const auto* bytes = reinterpret_cast<const char*>(fh1::Host(base, address));
       std::ofstream stream(path, std::ios::binary | std::ios::trunc);
       if (stream) {
         stream.write(bytes, size);
@@ -650,7 +651,7 @@ void SeedCareerCheckpointInSavePayload(uint32_t address, uint32_t size) {
 
   auto* kernel_state = rex::system::kernel_state();
   auto* base = kernel_state->memory()->virtual_membase();
-  auto* bytes = reinterpret_cast<uint8_t*>(base) + address;
+  auto* bytes = fh1::Host(base, address);
   constexpr std::string_view kActivityKey = "first_time_career_activity";
   const std::string_view body(reinterpret_cast<const char*>(bytes), size);
   const size_t key_offset = body.find(kActivityKey);
@@ -769,11 +770,11 @@ static std::pair<uint32_t, uint32_t> UiCompanionBuffer(
         !PinyonShiftGuestRangeReadable(source_address, source_size)) continue;
     auto* memory = rex::system::kernel_state()->memory();
     auto* base = memory->virtual_membase();
-    if (std::memcmp(base + source_address, payload.source.data(), payload.source.size()) != 0) continue;
+    if (std::memcmp(fh1::Host(base, source_address), payload.source.data(), payload.source.size()) != 0) continue;
     if (payload.buffer == 0u) {
       payload.buffer = memory->SystemHeapAlloc(static_cast<uint32_t>(payload.replacement.size()), 16u);
       if (payload.buffer == 0u) return {};
-      std::memcpy(base + payload.buffer, payload.replacement.data(), payload.replacement.size());
+      std::memcpy(fh1::Host(base, payload.buffer), payload.replacement.data(), payload.replacement.size());
     }
     if (payload.substitutions++ < 4u) {
       pinyon_shift::diagnostics::RecordEvent(
@@ -4186,7 +4187,7 @@ void PinyonShiftUiCompanionPauseModel(PPCContext& context, uint8_t* base,
   if (menu_api) {
     // 824984C8 owns a copy of the ASCII caption in its native string object;
     // the temporary input bytes may be freed once the model retains the string.
-    std::memcpy(base + scratch + 16, label.data(), label.size());
+    std::memcpy(fh1::Host(base, scratch + 16), label.data(), label.size());
     StoreGuestU8(scratch + 16 + static_cast<uint32_t>(label.size()), 0);
     CallGuestFunction(context, base, FH1_ADDR(0x824984C8u), scratch, scratch + 16, UINT32_MAX);
   } else {
@@ -4959,7 +4960,7 @@ static uint32_t RallyActivitySeries(uint32_t activity) {
   const uint32_t name = LoadGuestU32(activity + 36) < 16 ? activity + 16 : LoadGuestU32(activity + 16);
   if (length != 16 || !PinyonShiftGuestRangeReadable(name, length)) return 0;
   const auto* base = rex::system::kernel_state()->memory()->virtual_membase();
-  const std::string_view entry(reinterpret_cast<const char*>(base + name), length);
+  const std::string_view entry(reinterpret_cast<const char*>(fh1::Host(base, name)), length);
   return entry.starts_with("horizon_rally_0") && entry.back() >= '1' && entry.back() <= '7' ?
       uint32_t(entry.back() - '0') : 0;
 }
@@ -4977,7 +4978,7 @@ void PinyonShiftReadRallyEntryPosition(PPCRegister& r29, PPCRegister& r31) {
   const uint32_t name = LoadGuestU32(activity + 36) < 16 ? activity + 16 : LoadGuestU32(activity + 16);
   if (length != 16 || !PinyonShiftGuestRangeReadable(name, length)) return;
   auto* kernel = rex::system::kernel_state();
-  const std::string_view entry(reinterpret_cast<const char*>(kernel->memory()->virtual_membase() + name), length);
+  const std::string_view entry(reinterpret_cast<const char*>(fh1::Host(kernel->memory()->virtual_membase(), name)), length);
   if (!entry.starts_with("horizon_rally_0") || entry.back() < '1' || entry.back() > '7' ||
       (LoadGuestU8(trigger + 192) & 32) || !PinyonShiftGuestRangeReadable(reader, 4)) return;
   const uint32_t table = LoadGuestU32(reader);
@@ -5056,7 +5057,7 @@ static void RallySeriesLoader(PPCContext& ctx, uint8_t* base) {
     g_rally_career_loader(ctx, base); return;
   }
   const auto length = LoadGuestU32(object + 144);
-  const auto* data = reinterpret_cast<const char*>(base + object + 128);
+  const auto* data = reinterpret_cast<const char*>(fh1::Host(base, object + 128));
   std::string_view name(data, std::min(length, 15u));
   // Native event menus leave the loader name empty and select through the
   // application. Resolve Rally stage-one tickets before the shared resume
@@ -5125,17 +5126,17 @@ static void RallySeriesLoader(PPCContext& ctx, uint8_t* base) {
   // The base loader reads this SSO string synchronously; its shared loading
   // behavior survives Enter. Restore it so the next visit sees the sentinel.
   std::array<uint8_t, 20> saved;
-  std::memcpy(saved.data(), base + object + 128, saved.size());
-  std::memset(base + object + 128, 0, 16);
-  std::memcpy(base + object + 128, selected->name.data(), selected->name.size());
+  std::memcpy(saved.data(), fh1::Host(base, object + 128), saved.size());
+  std::memset(fh1::Host(base, object + 128), 0, 16);
+  std::memcpy(fh1::Host(base, object + 128), selected->name.data(), selected->name.size());
   StoreGuestU32(object + 144, static_cast<uint32_t>(selected->name.size()));
   pinyon_shift::diagnostics::RecordEvent("dlc.rally.series_load", {
       {"route", fmt::format("{}", route)}, {"event_id", fmt::format("{}", selected->event_id)},
       {"resume", resuming ? "1" : "0"}});
   // name references the guest buffer, so retain no references across this call.
   try { g_rally_career_loader(ctx, base); }
-  catch (...) { std::memcpy(base + object + 128, saved.data(), saved.size()); throw; }
-  std::memcpy(base + object + 128, saved.data(), saved.size());
+  catch (...) { std::memcpy(fh1::Host(base, object + 128), saved.data(), saved.size()); throw; }
+  std::memcpy(fh1::Host(base, object + 128), saved.data(), saved.size());
 }
 
 // Experimental owned-content hub, scoped to its active Rally activity. The
@@ -5200,7 +5201,7 @@ static void RallyNativeHubInit(PPCContext& ctx, uint8_t* base) {
   if (!scratch) return;
   const PPCContext saved = ctx;
   StoreGuestU32(scratch, 0);
-  std::memcpy(base + scratch + 32, title, sizeof(title));
+  std::memcpy(fh1::Host(base, scratch + 32), title, sizeof(title));
   CallGuestFunction(ctx, base, FH1_ADDR(0x824984C8u), scratch, scratch + 32, UINT32_MAX);
   CallGuestFunction(ctx, base, FH1_ADDR(0x82E73B88u), scratch + 16, 0);
   StoreGuestU32(scratch + 16, FH1_ADDR(0x82026B38u));
@@ -5265,11 +5266,11 @@ static void RallyNativeHubInputEvent(PPCContext& ctx, uint8_t* base) {
       {"modal", Hex32(LoadGuestU32(screen + 156))},
       {"callback", Hex32(LoadGuestU32(screen + 372))},
       {"return_action", Hex32(LoadGuestU32(screen + 380))},
-      {"rivals_open", base[screen + 452] ? "1" : "0"},
+      {"rivals_open", *fh1::Host(base, screen + 452) ? "1" : "0"},
       {"flags", fmt::format("{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-          base[screen + 360], base[screen + 361], base[screen + 362],
-          base[screen + 363], base[screen + 364], base[screen + 365],
-          base[screen + 366], base[screen + 367], base[screen + 368], base[screen + 369])}});
+          *fh1::Host(base, screen + 360), *fh1::Host(base, screen + 361), *fh1::Host(base, screen + 362),
+          *fh1::Host(base, screen + 363), *fh1::Host(base, screen + 364), *fh1::Host(base, screen + 365),
+          *fh1::Host(base, screen + 366), *fh1::Host(base, screen + 367), *fh1::Host(base, screen + 368), *fh1::Host(base, screen + 369))}});
 }
 
 void PinyonShiftInstallCarChallengeProbe(rex::runtime::FunctionDispatcher* dispatcher) {
@@ -5353,12 +5354,12 @@ static void ProbeRallyAudio() {
     RecordEvent("dlc.rally.audio_probe_error", {{"error", "guest allocation failed"}});
     return;
   }
-  std::memset(memory->virtual_membase() + scratch, 0, 256);
+  std::memset(fh1::Host(memory->virtual_membase(), scratch), 0, 256);
   const std::string bank = fmt::format("Game:\\Media\\Audio\\VO\\CoDriver_{}.fev", language);
   const std::string samples = fmt::format("Game:\\Media\\Audio\\VO\\CoDriver_{}.fsb", language);
   const std::string group = fmt::format("CoDriver_{}/CoDriver/Turns/Right", language);
   auto string = [&](uint32_t offset, const std::string& value) {
-    std::memcpy(memory->virtual_membase() + scratch + offset, value.c_str(), value.size() + 1);
+    std::memcpy(fh1::Host(memory->virtual_membase(), scratch + offset), value.c_str(), value.size() + 1);
     return scratch + offset;
   };
   pinyon_shift::mod::CallGuest(load, {scratch, manager, string(16, bank), 0});
@@ -5494,7 +5495,7 @@ static void ProbeRallyPace(uint32_t route, uint32_t serial, double seconds, uint
   if (!scratch) scratch = memory->SystemHeapAlloc(512, 16);
   if (!scratch) return;
   auto string = [&](uint32_t offset, const std::string& text) {
-    std::memcpy(memory->virtual_membase() + scratch + offset, text.c_str(), text.size() + 1);
+    std::memcpy(fh1::Host(memory->virtual_membase(), scratch + offset), text.c_str(), text.size() + 1);
     return scratch + offset;
   };
   if (!project) {
@@ -5587,7 +5588,7 @@ static std::string ReadDlcSql(uint32_t text, uint8_t* base) {
     // One readability query per 4 KiB page: it is a VirtualQuery call.
     for (uint32_t i = 0; i < 65536; ++i) {
       if ((i == 0 || ((text + i) & 4095) == 0) && !PinyonShiftGuestRangeReadable(text + i, 1)) break;
-      const auto byte = base[text + i];
+      const auto byte = *fh1::Host(base, text + i);
       if (!byte) break;
       sql.push_back(static_cast<char>(byte));
     }
@@ -5721,7 +5722,7 @@ static std::optional<uint32_t> RunGameSql(uint32_t database, std::string_view sq
   auto* memory = rex::system::kernel_state()->memory();
   const auto scratch = memory->SystemHeapAlloc(uint32_t(sql.size() + 17), 16);
   if (!scratch) return std::nullopt;
-  auto* host = memory->virtual_membase() + scratch;
+  auto* host = fh1::Host(memory->virtual_membase(), scratch);
   std::memset(host, 0, 16);
   std::memcpy(host + 16, sql.data(), sql.size());
   host[16 + sql.size()] = 0;
@@ -5794,7 +5795,7 @@ static void AfterRestrictionsView(uint32_t database, uint32_t text) {
   static constexpr std::string_view kPrefix = "CREATE VIEW Restrictions_Data_Car ";
   if (!PinyonShiftGuestRangeReadable(text, uint32_t(kPrefix.size()))) return;
   auto* base = rex::system::kernel_state()->memory()->virtual_membase();
-  if (std::memcmp(base + text, kPrefix.data(), kPrefix.size())) return;
+  if (std::memcmp(fh1::Host(base, text), kPrefix.data(), kPrefix.size())) return;
   const bool v4_text = ReadDlcSql(text, base) == kRestrictionsView;
   // The view statement is only prepared here; change it once it has run.
   pinyon_shift::mod::EnqueueHostGuestTask([database, v4_text] {
@@ -5843,13 +5844,13 @@ static void TraceDlcAsyncQuery(PPCContext& ctx, uint8_t* base) {
     const auto length = LoadGuestU32(text + 16), capacity = LoadGuestU32(text + 20);
     const auto data = capacity < 16 ? text : LoadGuestU32(text);
     if (length && length <= 8192 && PinyonShiftGuestRangeReadable(data, length)) {
-      std::string sql(reinterpret_cast<const char*>(base + data), length);
+      std::string sql(reinterpret_cast<const char*>(fh1::Host(base, data)), length);
       const auto title = sql.find("h.Name HubName");
       if (RallyNativeHubEnabled() && title != std::string::npos &&
           sql.find(" WHERE h.Id == 4 ORDER BY ") != std::string::npos) {
         // This is the worker's owned query copy, not a base image string.
         // Rally tickets name each championship rather than the shared hub.
-        base[data + title] = 'e';
+        *fh1::Host(base, data + title) = 'e';
         sql[title] = 'e';
         pinyon_shift::diagnostics::RecordEvent("dlc.rally.native_hub_title_probe");
       }
@@ -5954,8 +5955,8 @@ static void TraceDlcCars() {
   if (!scratch) {
     RecordEvent("dlc.car_trace_error", {{"error", "guest query allocation failed"}}); return;
   }
-  std::memset(memory->virtual_membase() + scratch, 0, 16);
-  std::memcpy(memory->virtual_membase() + scratch + 16, query.c_str(), query.size() + 1);
+  std::memset(fh1::Host(memory->virtual_membase(), scratch), 0, 16);
+  std::memcpy(fh1::Host(memory->virtual_membase(), scratch + 16), query.c_str(), query.size() + 1);
   // +32 takes a C string; +36 is the title's std::string overload.
   pinyon_shift::mod::CallGuest(query_method, {scratch, database, scratch + 16});
   const auto record = LoadGuestU32(scratch), size = method(record, 184), get = method(record, 80);
@@ -7477,7 +7478,9 @@ void PinyonShiftWaitForRenderSync() {
     return;
   }
   double target_ms = 33.333333;
-  if (limite == "60" || limite == "unlimited") {
+  if (limite == "60" || limite == "120" || limite == "unlimited") {
+    // 60 also for the caps over it. This is what "behind" is measured against, not a pace: with 120 here every race frame
+    // counted as late, the main and render threads took turns, and races fell from 56 to about 42 FPS (console log).
     target_ms = 16.666667;
   } else if (limite == "20") {
     target_ms = 50.0;
@@ -8784,7 +8787,7 @@ bool EnsureUiSceneInsertPayload() {
   const uint32_t buffer = memory->SystemHeapAlloc(
       static_cast<uint32_t>(bytes.size()), 16u);
   auto* base = memory->virtual_membase();
-  std::memcpy(base + buffer, bytes.data(), bytes.size());
+  std::memcpy(fh1::Host(base, buffer), bytes.data(), bytes.size());
   g_ui_scene_insert_buffer.store(buffer, std::memory_order_release);
   g_ui_scene_insert_size.store(static_cast<uint32_t>(bytes.size()),
                                std::memory_order_release);

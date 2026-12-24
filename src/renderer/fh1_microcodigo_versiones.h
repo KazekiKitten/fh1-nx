@@ -101,9 +101,11 @@ inline uint32_t RanuraDe(uint32_t fisica) {
 // REX_PHYS_HOST_OFFSET in fh1_pch.h).
 inline uint32_t LeerInvitado32(const uint8_t* base, uint32_t direccion) {
 #if REX_PLATFORM_WIN32
-  const uint32_t desplazamiento = direccion >= 0xE0000000u ? 0x1000u : 0u;
+  const uint64_t desplazamiento = direccion >= 0xE0000000u ? 0x1000u : 0u;
+#elif REX_PLATFORM_SWITCH2
+  const uint64_t desplazamiento = rex::memory::detail::PhysicalHostOffset(direccion);
 #else
-  const uint32_t desplazamiento = 0u;
+  const uint64_t desplazamiento = 0u;
 #endif
   uint32_t valor;
   std::memcpy(&valor, base + direccion + desplazamiento, 4);

@@ -25,6 +25,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 namespace fh1::cpu {
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) { return base + a + rex::memory::detail::PhysicalHostOffset(a); }
@@ -47,11 +49,12 @@ struct Rango {
 };
 template <typename F>
 inline void ConMemoria(uint8_t* base, std::initializer_list<Rango> rangos, F&& f) {
+  constexpr uint64_t kLlano = fh1::kFinLlano;  // the Switch 2 moves 0xC0000000 too
   bool bajo = true, alto = true;
   for (const Rango& r : rangos) {
     if (r.fin <= r.inicio) continue;
     if (r.inicio < 0xE0000000ull) alto = false;
-    if (r.fin > 0xE0000000ull) bajo = false;
+    if (r.fin > kLlano) bajo = false;
   }
   if (bajo) {
     f(MemPlana{base});

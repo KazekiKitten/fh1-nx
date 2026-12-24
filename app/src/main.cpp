@@ -34,7 +34,7 @@
 
 #include "fh1_builtin_config.h"  // generated from app/fh1_switch_defaults.toml and app/fh1_switch.toml (CMake)
 
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 port has no fault to recover from
 #include <rex/cvar.h>
 REXCVAR_DEFINE_BOOL(fh1_prefetch_selftest, true, "FH1",
                     "Run one intentional faulting speculative read at startup to verify rex_spec_load exception "
@@ -94,7 +94,7 @@ class Fh1NxApp : public rex::ReXApp {
   void OnPostSetup() override {
     fh1nx::RegisterOrphanFunctions(runtime()->function_dispatcher());
     fh1nx::PatchMotionBlurStencilThreshold();
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
     if (REXCVAR_GET(fh1_prefetch_selftest)) {
       const uint32_t v = RexSpecLoadSelfTest();
       REXLOG_INFO("[prefetch] RexSpecLoadSelfTest -> 0x{:08X} ({})", v,

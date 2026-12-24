@@ -31,6 +31,8 @@
 #include <arm_neon.h>
 #endif
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_823F3DF0);
 extern "C" REX_FUNC(__imp__sub_82D2F348);
 extern "C" REX_FUNC(__imp__sub_82D04C00);
@@ -65,10 +67,10 @@ constexpr uint64_t kCodigoTam = 0xE0F59Cull;
 constexpr uint64_t kReservaThunks = 0x10000ull;
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
   return base + a;
 #else
-  if (a < 0xE0000000u) [[likely]] return base + a;
+  if (a < fh1::kFinLlano) [[likely]] return base + a;
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
 #endif
 }

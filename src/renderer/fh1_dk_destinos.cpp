@@ -445,7 +445,15 @@ DkImageView VistaCompleta(const DkImage& imagen) {
   return v;
 }
 
-std::filesystem::path RutaCache() { return rex::filesystem::GetExecutableFolder() / "cache" / "fh1_dksh.bin"; }
+// The Switch 2's shaders are other code: other names, so one card can serve both consoles.
+#if defined(__SWITCH2__)
+constexpr const char* kCachePropia = "fh1_dksh_sw2.bin";
+constexpr const char* kCacheDelPc = "shadercache_dksh_sw2.bin";
+#else
+constexpr const char* kCachePropia = "fh1_dksh.bin";
+constexpr const char* kCacheDelPc = "shadercache_dksh.bin";
+#endif
+std::filesystem::path RutaCache() { return rex::filesystem::GetExecutableFolder() / "cache" / kCachePropia; }
 
 // ---- The output pass's shaders (GLSL for uam). The same work as the Vulkan path's fh1_salida_rampa_gamma.frag
 // (see it for the reasons): a full-screen triangle, the source's texel, and the game's ramp.
@@ -470,6 +478,9 @@ layout(std140, binding = 0) uniform Rampa {
   vec4 paso_origen;  // 1 / fuente->ancho_h, 1 / fuente->alto_h, src_w / dst_w, src_h / dst_h
 } rampa;
 layout(location = 0) out vec4 color;
+
+// This output pixel in the source, which may be of another size than the output and have rows below the picture.
+vec2 UvOrigen(ivec2 pixel) { return (vec2(uvec2(pixel)) + 0.5) * rampa.paso_origen.zw * rampa.paso_origen.xy; }
 
 // Port 728 (renut-ultimate): Console FXAA 3.11 (Lottes) with green-as-luma and 2 textureGather calls.
 // Non-edge pixels exit after 2 gathers + 1 bilinear sample (~1.76 ms at 720p, fused with ramp/grading here).
@@ -515,12 +526,12 @@ void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy) - rampa.desplazamiento.xy;
   vec3 texel;
 #if FXAA
-  texel = Fxaa((vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy);
+  texel = Fxaa(UvOrigen(pixel));
 #elif EXACTA
   texel = texelFetch(origen, pixel, 0).rgb;
 #elif NITIDEZ
   {
-    const vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy;
+    const vec2 uv = UvOrigen(pixel);
     if (rampa.inverso.z < 0.0) {
       // Nearest-neighbour upscaling (fh1_upscale = nearest).
       ivec2 sp = ivec2(floor(gl_FragCoord.xy * rampa.paso_origen.zw));
@@ -539,7 +550,7 @@ void main() {
     }
   }
 #else
-  texel = textureLod(origen, (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy, 0.0).rgb;
+  texel = textureLod(origen, UvOrigen(pixel), 0.0).rgb;
 #endif
 #if RAMPA
   ivec3 i = ivec3(clamp(texel, 0.0, 1.0) * 255.0 + 0.5);
@@ -570,6 +581,8 @@ void main() {
 
 // Port 728 + 729 (renut-ultimate): FSR 1 EASU using uam Patch 15 packed FP16 dk_h2op + TLD4S.F16 + flat early exit,
 // with optional inline gamma ramp and color grading fused for FSR 1 Lite (single-pass).
+// EN_F32 (Switch 2): the same pairs of values as plain vec2. dk_h2op is emulated there (fh1_dk_uam2_glsl.h), and each
+// operation would unpack and pack its halves.
 constexpr const char* kFsFsrEasu = R"(
 layout(binding = 0) uniform sampler2D origen;
 layout(binding = 1) uniform sampler2D tabla;
@@ -597,9 +610,17 @@ layout(location = 0) out vec4 color;
 #define FU(x) floatBitsToUint(x)
 #define UF(x) uintBitsToFloat(x)
 
+#if EN_F32
+#define PAR vec2
+float h2x(vec2 p) { return p.x; }
+float h2y(vec2 p) { return p.y; }
+float h2sum(vec2 p) { return p.x + p.y; }
+#else
+#define PAR uint
 float h2x(uint p) { return UF(dk_h2op(H2_ADD | H2_OUTF, p, 0u, 0u)); }
 float h2y(uint p) { return UF(dk_h2op(H2_ADD | H2_OUTF | H2_SWA(H2_YY), p, 0u, 0u)); }
 float h2sum(uint p) { return UF(dk_h2op(H2_ADD | H2_OUTF | H2_SWB(H2_YY), p, p, 0u)); }
+#endif
 float rcpLo(float x) { return uintBitsToFloat(0x7ef07ebbu - floatBitsToUint(x)); }
 float rsqLo(float x) { return uintBitsToFloat(0x5f347d74u - (floatBitsToUint(x) >> 1u)); }
 
@@ -632,8 +653,8 @@ vec3 AplicarFinal(vec3 texel, ivec2 pixel, vec2 uv) {
 void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy) - rampa.desplazamiento.xy;
   vec2 uv = gl_FragCoord.xy * rampa.inverso.xy;
-  vec3 bilinear = textureLod(origen, uv, 0.0).rgb;
   vec2 rcpIn = rampa.paso_origen.xy;
+  vec3 bilinear = textureLod(origen, gl_FragCoord.xy * rampa.paso_origen.zw * rcpIn, 0.0).rgb;
   vec2 pp = gl_FragCoord.xy * rampa.paso_origen.zw - 0.5;
   vec2 fp = floor(pp);
   pp -= fp;
@@ -641,9 +662,14 @@ void main() {
   vec2 p1 = (fp + vec2(0.0, 1.0)) * rcpIn;
   vec2 p2 = (fp + vec2(2.0, 1.0)) * rcpIn;
   vec2 p3 = (fp + vec2(1.0, 2.0)) * rcpIn;
+#if EN_F32
+#define GH(P, C, LO, HI) vec2 LO, HI; { vec4 q = textureGather(origen, P, C); LO = q.xy; HI = q.zw; }
+#define GH1(P, C, LO) vec2 LO = textureGather(origen, P, C).xy;
+#else
 #define GH(P, C, LO, HI) uint LO = 0u, HI = 0u; { vec4 q = textureGather(origen, P, C); \
   LO = dk_h2op(H2_PACK, FU(q.x), FU(q.y), 0u); HI = dk_h2op(H2_PACK, FU(q.z), FU(q.w), 0u); }
 #define GH1(P, C, LO) uint LO = 0u; { vec4 q = textureGather(origen, P, C); LO = dk_h2op(H2_PACK, FU(q.x), FU(q.y), 0u); }
+#endif
   GH(p1, 1, ijG, feG)
   GH(p2, 1, klG, hgG)
   GH(p1, 0, ijR, feR)
@@ -665,9 +691,13 @@ void main() {
   GH1(p0, 2, bcB)
   GH1(p3, 0, noR)
   GH1(p3, 2, noB)
+#if EN_F32
+#define LUMA(R, G, B) ((R + B) * 0.5 + G)
+#else
 #define LUMA(R, G, B) dk_h2op(H2_FMA | H2_SWB(H2_F32), dk_h2op(H2_ADD, R, B, 0u), FU(0.5), G)
-  uint bcL = LUMA(bcR, bcG, bcB), ijL = LUMA(ijR, ijG, ijB), feL = LUMA(feR, feG, feB);
-  uint klL = LUMA(klR, klG, klB), hgL = LUMA(hgR, hgG, hgB), noL = LUMA(noR, noG, noB);
+#endif
+  PAR bcL = LUMA(bcR, bcG, bcB), ijL = LUMA(ijR, ijG, ijB), feL = LUMA(feR, feG, feB);
+  PAR klL = LUMA(klR, klG, klB), hgL = LUMA(hgR, hgG, hgB), noL = LUMA(noR, noG, noB);
   float bL = h2x(bcL), cL = h2y(bcL), iL = h2x(ijL), jL = h2y(ijL), fL = h2x(feL), eL = h2y(feL);
   float kL = h2x(klL), lL = h2y(klL), hL = h2x(hgL), gL = h2y(hgL), nL = h2x(noL), oL = h2y(noL);
   float gf = gL - fL, fe = fL - eL, jf = jL - fL, fb = fL - bL;
@@ -708,7 +738,19 @@ void main() {
   float K = 0.5 / lob;
   float X0 = -(pp.x * dxX + pp.y * dyX), Y0 = -(pp.x * dxY + pp.y * dyY);
   float Xm = X0 - dyX, Ym = Y0 - dyY, Xp = X0 + dyX, Yp = Y0 + dyY, Xpp = Xp + dyX, Ypp = Yp + dyY;
-  uint aR = 0u, aG = 0u, aB = 0u, aW = 0u;
+  PAR aR = PAR(0), aG = PAR(0), aB = PAR(0), aW = PAR(0);
+#if EN_F32
+#define DESP(BITS, X, Y) vec2(X, Y)
+#define PAIR(CX, XB, YB, R, G, B) { \
+  vec2 vX = CX * dxX + XB; \
+  vec2 vY = CX * dxY + YB; \
+  vec2 s = min(vX * vX + vY * vY, 1.0); \
+  vec2 t = s - 1.0; \
+  vec2 u = s * K - 1.25; \
+  vec2 w = (u * u - 0.5625) * t * t; \
+  aR += R * w; aG += G * w; aB += B * w; aW += w; }
+#else
+#define DESP(BITS, X, Y) BITS
 #define PAIR(CX, XB, YB, R, G, B) { \
   uint vX = dk_h2op(H2_FMA | H2_SWB(H2_F32) | H2_SWC(H2_F32), CX, FU(dxX), FU(XB)); \
   uint vY = dk_h2op(H2_FMA | H2_SWB(H2_F32) | H2_SWC(H2_F32), CX, FU(dxY), FU(YB)); \
@@ -719,12 +761,13 @@ void main() {
   uint w = dk_h2op(H2_MUL, dk_h2op(H2_MUL, wb, t, 0u), t, 0u); \
   aR = dk_h2op(H2_FMA, R, w, aR); aG = dk_h2op(H2_FMA, G, w, aG); aB = dk_h2op(H2_FMA, B, w, aB); \
   aW = dk_h2op(H2_ADD, w, aW, 0u); }
-  PAIR(0x3C000000u, Xm, Ym, bcR, bcG, bcB)
-  PAIR(0x0000BC00u, Xp, Yp, ijR, ijG, ijB)
-  PAIR(0xBC000000u, X0, Y0, feR, feG, feB)
-  PAIR(0x40003C00u, Xp, Yp, klR, klG, klB)
-  PAIR(0x3C004000u, X0, Y0, hgR, hgG, hgB)
-  PAIR(0x3C000000u, Xpp, Ypp, noR, noG, noB)
+#endif
+  PAIR(DESP(0x3C000000u, 0.0, 1.0), Xm, Ym, bcR, bcG, bcB)
+  PAIR(DESP(0x0000BC00u, -1.0, 0.0), Xp, Yp, ijR, ijG, ijB)
+  PAIR(DESP(0xBC000000u, 0.0, -1.0), X0, Y0, feR, feG, feB)
+  PAIR(DESP(0x40003C00u, 1.0, 2.0), Xp, Yp, klR, klG, klB)
+  PAIR(DESP(0x3C004000u, 2.0, 1.0), X0, Y0, hgR, hgG, hgB)
+  PAIR(DESP(0x3C000000u, 0.0, 1.0), Xpp, Ypp, noR, noG, noB)
   vec3 aC = vec3(h2sum(aR), h2sum(aG), h2sum(aB));
   vec3 easu = min(max4, max(min4, aC * (1.0 / h2sum(aW))));
   color = vec4(AplicarFinal(easu, pixel, uv), 1.0);
@@ -757,8 +800,10 @@ void main() {
   if (max(mxG, e.g) - min(mnG, e.g) >= rampa.inverso.w) {
     vec3 mn4 = vec3(min(min(b.r, d.r), min(f.r, h.r)), mnG, min(min(b.b, d.b), min(f.b, h.b)));
     vec3 mx4 = vec3(max(max(b.r, d.r), max(f.r, h.r)), mxG, max(max(b.b, d.b), max(f.b, h.b)));
-    vec3 hitMin = min(mn4, e) * (1.0 / (4.0 * mx4));
-    vec3 hitMax = (1.0 - max(mx4, e)) * (1.0 / (4.0 * mn4 - 4.0));
+    // Black or white all around divides by 0. uam's products give 0 for 0 times infinity, NAK's (Switch 2) NaN: with the
+    // bounds (under any other 8-bit value) both give 0.
+    vec3 hitMin = min(mn4, e) * (1.0 / max(4.0 * mx4, 1.0 / 1024.0));
+    vec3 hitMax = (1.0 - max(mx4, e)) * (1.0 / min(4.0 * mn4 - 4.0, -1.0 / 1024.0));
     vec3 lobe3 = max(-hitMin, hitMax);
     float lobe = max(-0.1875, min(max(max(lobe3.r, lobe3.g), lobe3.b), 0.0)) * rampa.inverso.z;
     float l4 = 4.0 * lobe + 1.0;
@@ -961,14 +1006,19 @@ RenderDk::RenderDk(deko::BaseDeko3d& proveedor, rex::memory::Memory* memoria, co
   const std::filesystem::path antigua = RutaCache().parent_path() / "nfsmw_dksh.bin";
   {
     std::error_code error;
-    if (!std::filesystem::exists(RutaCache(), error) && std::filesystem::exists(antigua, error)) {
+#if defined(__SWITCH2__)
+    const bool renombrar = false;  // that cache is the Switch 1's
+#else
+    const bool renombrar = true;
+#endif
+    if (renombrar && !std::filesystem::exists(RutaCache(), error) && std::filesystem::exists(antigua, error)) {
       std::filesystem::rename(antigua, RutaCache(), error);
       REXLOG_INFO("[deko3d] DKSH cache {} renamed to {}{}", antigua.filename().string(), RutaCache().filename().string(),
                   error ? " (failed: " + error.message() + ")" : "");
     }
   }
   for (const std::filesystem::path& ruta :
-       {RutaCache(), antigua, rex::filesystem::GetExecutableFolder() / "shadercache_dksh.bin"}) {
+       {RutaCache(), antigua, rex::filesystem::GetExecutableFolder() / kCacheDelPc}) {
     std::ifstream f(ruta, std::ios::binary | std::ios::ate);
     const bool es_propia = std::exchange(propia, false);
     if (!f) {
@@ -6530,6 +6580,11 @@ const DkShader* RenderDk::ShaderFsrEasu(uint32_t variante) {
   std::string glsl = "#version 460\n";
   glsl += (variante & 1u) ? "#define RAMPA 1\n" : "#define RAMPA 0\n";
   glsl += (variante & 2u) ? "#define GRADUACION 1\n" : "#define GRADUACION 0\n";
+#if defined(__SWITCH2__)
+  glsl += "#define EN_F32 1\n";
+#else
+  glsl += "#define EN_F32 0\n";
+#endif
   glsl += kFsFsrEasu;
   const uint64_t inicio = deko::AhoraNs();
   const deko::Compilador::Resultado r = compilador_.Compilar(false, glsl);
@@ -6667,7 +6722,8 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
   peligros_.AlBarrera();
   trabajo_3d_sin_barrera_ = true;
 
-  // Port 728 (renut-ultimate): output upscaling mode (bypassed at 1.0x exact).
+  // Port 728 (renut-ultimate): output upscaling mode (bypassed where the output has the picture's own size: never on the
+  // Switch 2, which paints the output at the screen's 1920x1080).
   const fh1::ajustes::ModoEscalado modo_escalado = fh1::ajustes::Escalado();
   if (int(modo_escalado) != escalado_anotado_) {
     escalado_anotado_ = int(modo_escalado);
@@ -6682,7 +6738,7 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
                                    modo_escalado == fh1::ajustes::ModoEscalado::kFsrFull);
   const bool fsr_full = usa_fsr && modo_escalado == fh1::ajustes::ModoEscalado::kFsrFull;
   const float nitidez =
-      (origen.escala != 1.0f && !fxaa && !usa_fsr)
+      (!exacta && !fxaa && !usa_fsr)
           ? (modo_escalado == fh1::ajustes::ModoEscalado::kNearest
                  ? -1.0f
                  : modo_escalado == fh1::ajustes::ModoEscalado::kBilinear
@@ -6791,13 +6847,16 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
         const float fsr_flat = fh1::ajustes::FsrPlano();
         const uint32_t src_w = std::max(fuente->ancho_h, 1u);
         const uint32_t src_h = std::max(fuente->alto_h, 1u);
+        // The picture in it: a resolved texture may have more rows or columns than the front buffer's.
+        const uint32_t pic_w = std::clamp(origen.H(ancho), 1u, src_w);
+        const uint32_t pic_h = std::clamp(origen.H(alto), 1u, src_h);
         const uint32_t dst_w = std::max(ancho_salida, 1u);
         const uint32_t dst_h = std::max(alto_salida, 1u);
         if (const deko::Subida ubo_fsr = Reservar(kBytesUboRampa, DK_UNIFORM_BUF_ALIGNMENT)) {
           const int32_t desp[4] = {0, 0, 0, 0};
           const float inv_fsr[4] = {1.0f / float(dst_w), 1.0f / float(dst_h), fsr_sharp, fsr_flat};
-          const float paso_fsr[4] = {1.0f / float(src_w), 1.0f / float(src_h), float(src_w) / float(dst_w),
-                                     float(src_h) / float(dst_h)};
+          const float paso_fsr[4] = {1.0f / float(src_w), 1.0f / float(src_h), float(pic_w) / float(dst_w),
+                                     float(pic_h) / float(dst_h)};
           std::memcpy(ubo_fsr.cpu, rampa_valores_.data() + 256 * 4, 8 * sizeof(float));
           std::memcpy(ubo_fsr.cpu + 32, desp, sizeof(desp));
           std::memcpy(ubo_fsr.cpu + 48, inv_fsr, sizeof(inv_fsr));
@@ -6836,7 +6895,7 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
   const DkShader* fs = ShaderRampa((exacta ? kRampaExacta : 0) | (graduacion_ ? kRampaGraduacion : 0) |
                                    (fxaa ? kRampaFxaa : 0) | (nitidez != 0.0f ? kRampaNitidez : 0) | flag_rampa);
   if (!fs) {
-    fs = ShaderRampa(kRampaExacta | flag_rampa);
+    fs = ShaderRampa((exacta ? kRampaExacta : 0) | flag_rampa);
   }
   if (!fs) {
     return false;
@@ -6846,11 +6905,14 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
     return false;
   }
   const int32_t desplazamiento[4] = {0, 0, 0, 0};
-  const float inverso[4] = {1.0f / float(std::max(ancho, 1u)), 1.0f / float(std::max(alto, 1u)), nitidez, 0.0f};
+  const float inverso[4] = {1.0f / float(std::max(ancho_salida, 1u)), 1.0f / float(std::max(alto_salida, 1u)), nitidez,
+                            0.0f};
   const float paso_origen[4] = {1.0f / float(std::max(fuente->ancho_h, 1u)),
                                 1.0f / float(std::max(fuente->alto_h, 1u)),
-                                float(std::max(fuente->ancho_h, 1u)) / float(std::max(ancho_salida, 1u)),
-                                float(std::max(fuente->alto_h, 1u)) / float(std::max(alto_salida, 1u))};
+                                float(std::clamp(origen.H(ancho), 1u, std::max(fuente->ancho_h, 1u))) /
+                                    float(std::max(ancho_salida, 1u)),
+                                float(std::clamp(origen.H(alto), 1u, std::max(fuente->alto_h, 1u))) /
+                                    float(std::max(alto_salida, 1u))};
   std::memcpy(ubo.cpu, rampa_valores_.data() + 256 * 4, 8 * sizeof(float));  // mezcla, efectos
   std::memcpy(ubo.cpu + 32, desplazamiento, sizeof(desplazamiento));
   std::memcpy(ubo.cpu + 48, inverso, sizeof(inverso));
@@ -7024,7 +7086,14 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
   else if (presentador && !mantener) {
     const uint32_t w = std::min(ancho ? ancho : ancho_origen, ancho_origen);
     const uint32_t h = std::min(alto ? alto : alto_origen, alto_origen);
-    presentador->RefreshGuestOutput(w, h, 1280, 720, [&](rex::ui::Presenter::GuestOutputRefreshContext& c) {
+#if defined(__SWITCH2__)
+    // The output is the screen's size: fh1_upscale takes the picture there, not the presenter's bilinear filter.
+    uint32_t w_salida = 0, h_salida = 0;
+    deko::TamanoDePantalla(w_salida, h_salida);
+#else
+    const uint32_t w_salida = w, h_salida = h;
+#endif
+    presentador->RefreshGuestOutput(w_salida, h_salida, 1280, 720, [&](rex::ui::Presenter::GuestOutputRefreshContext& c) {
       llamada = true;
       auto& contexto = static_cast<ContextoSalidaDeko3d&>(c);
       contexto.SetIs8bpc(true);

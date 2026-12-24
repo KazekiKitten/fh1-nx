@@ -1,4 +1,5 @@
 #include "native_renderer/graphics_hooks.h"
+#include "fh1_mem_invitado.h"
 
 #include "native_renderer/d3d_census.h"
 #include "native_renderer/d3d_draw.h"
@@ -676,9 +677,9 @@ bool GammaRampBegin(PPCContext& ctx, uint8_t* base, int path) {
     return false;
   }
   const uint32_t stack = ctx.r1.u32 + kGammaRampOffset[path];
-  std::memcpy(base + stack, ramp.data, sizeof(ramp.data));
+  std::memcpy(fh1::Host(base, stack), ramp.data, sizeof(ramp.data));
   // The arguments of the device call the hook jumps to.
-  ctx.r3.u64 = rex::byte_swap(*reinterpret_cast<uint32_t*>(base + ctx.r24.u32 + 20));
+  ctx.r3.u64 = rex::byte_swap(*reinterpret_cast<uint32_t*>(fh1::Host(base, ctx.r24.u32 + 20)));
   ctx.r4.u64 = 2;
   ctx.r5.u64 = stack;
   return true;
@@ -688,7 +689,7 @@ void GammaRampBuilt(PPCContext& ctx, uint8_t* base, int path) {
   if (gamma_ramp_pending != path) return;
   gamma_ramp_pending = -1;
   GammaRamp& ramp = gamma_ramps[path];
-  std::memcpy(ramp.data, base + ctx.r1.u32 + kGammaRampOffset[path], sizeof(ramp.data));
+  std::memcpy(ramp.data, fh1::Host(base, ctx.r1.u32 + kGammaRampOffset[path]), sizeof(ramp.data));
   std::memcpy(ramp.key, gamma_ramp_pending_key, sizeof(ramp.key));
   ramp.valid = true;
 }
@@ -720,22 +721,22 @@ bool PinyonShiftGammaRampPwlBegin(PPCContext& ctx, uint8_t* base) {
 // would change nothing.
 bool PinyonShiftGammaRampPwlBuilt(PPCContext& ctx, uint8_t* base) {
   GammaRampBuilt(ctx, base, 0);
-  const uint8_t* ramp = base + ctx.r5.u32;
+  const uint8_t* ramp = fh1::Host(base, ctx.r5.u32);
   std::memcpy(device_gamma_pending_ramp, ramp, sizeof(device_gamma_pending_ramp));
   return REXCVAR_GET(pinyon_shift_skip_unchanged_device_gamma) && device_gamma.valid &&
          device_gamma.device == ctx.r3.u32 &&
          !std::memcmp(device_gamma.ramp, ramp, sizeof(device_gamma.ramp)) &&
-         !std::memcmp(device_gamma.copy, base + ctx.r3.u32 + kDeviceGammaCopy,
+         !std::memcmp(device_gamma.copy, fh1::Host(base, ctx.r3.u32 + kDeviceGammaCopy),
                       sizeof(device_gamma.copy));
 }
 
 // After the device call (or its skip): the device's copy now matches the
 // ramp just passed. r24 still holds the builder's r3, whose +20 is the device.
 void PinyonShiftGammaRampPwlDeviceSet(PPCContext& ctx, uint8_t* base) {
-  const uint32_t device = rex::byte_swap(*reinterpret_cast<uint32_t*>(base + ctx.r24.u32 + 20));
+  const uint32_t device = rex::byte_swap(*reinterpret_cast<uint32_t*>(fh1::Host(base, ctx.r24.u32 + 20)));
   device_gamma.device = device;
   std::memcpy(device_gamma.ramp, device_gamma_pending_ramp, sizeof(device_gamma.ramp));
-  std::memcpy(device_gamma.copy, base + device + kDeviceGammaCopy, sizeof(device_gamma.copy));
+  std::memcpy(device_gamma.copy, fh1::Host(base, device + kDeviceGammaCopy), sizeof(device_gamma.copy));
   device_gamma.valid = true;
 }
 

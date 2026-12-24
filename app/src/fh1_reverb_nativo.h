@@ -53,6 +53,8 @@
 #include <rex/ppc/intrinsics.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_8300C100);
 
 namespace fh1::reverb {
@@ -60,7 +62,7 @@ namespace fh1::reverb {
 constexpr uint32_t kTamEstado = 1452;  // the bytes of S the function reads or writes (S+4 .. S+1451)
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
   return base + a;
 #else
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
@@ -192,7 +194,9 @@ inline bool Rangos_(PPCContext& ctx, uint8_t* base, Rangos& r) {
   const uint32_t s = ctx.r3.u32, in = ctx.r4.u32, out = ctx.r5.u32;
   const int32_t canales = ctx.r6.s32;
   const uint32_t marcos = ctx.r7.u32;
-  if (s == 0 || uint64_t(s) + kTamEstado > 0xE0000000ull) return r.motivo = "S null or past 0xE0000000", false;
+  if (s == 0 || uint64_t(s) + kTamEstado > fh1::kFinLlano) {
+    return r.motivo = "S null or in the views of physical memory", false;
+  }
   const uint32_t p500 = L32(base, s + 500), p504 = L32(base, s + 504);
   if ((p500 | p504) & 0xF) return r.motivo = "[S+500] or [S+504] not 16-byte aligned", false;
   if ((canales == 6 || canales == 8) && (in & 0xF)) return r.motivo = "6/8-channel input not 16-byte aligned", false;
@@ -216,9 +220,11 @@ inline bool Rangos_(PPCContext& ctx, uint8_t* base, Rangos& r) {
   for (int i = 0; i < r.n; ++i) {
     const uint64_t fin = uint64_t(r.dir[i]) + r.bytes[i];
     if (r.bytes[i] == 0) continue;
-    if (fin > 0x100000000ull || ((r.dir[i] >= 0xE0000000u) != (fin - 1 >= 0xE0000000u))) {
+    if (fin > 0x100000000ull ||
+        rex::memory::detail::PhysicalHostOffset(r.dir[i]) !=
+            rex::memory::detail::PhysicalHostOffset(uint32_t(fin - 1))) {
       r.a = i;
-      return r.motivo = "a range past 4 GB or across 0xE0000000", false;
+      return r.motivo = "a range past 4 GB or across two views", false;
     }
   }
   for (int i = 0; i < kCacheados; ++i) {

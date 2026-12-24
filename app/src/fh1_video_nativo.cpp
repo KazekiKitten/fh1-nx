@@ -40,6 +40,7 @@
 #include <rex/logging.h>
 
 #include "fh1_video_wmv3.h"
+#include "fh1_mem_invitado.h"
 
 extern "C" void RexSwitchApmCpuBoost(int mode);  // rex/ui/switch_apm.h
 
@@ -136,12 +137,12 @@ constexpr uint32_t kPerfil = 15536, kFuncionI = 15836, kFuncionP = 15840;
 
 uint32_t Leer32(const uint8_t* base, uint32_t a) {
   uint32_t v = 0;
-  std::memcpy(&v, base + a, sizeof(v));
+  std::memcpy(&v, fh1::Host(base, a), sizeof(v));
   return __builtin_bswap32(v);
 }
 void Escribir32(uint8_t* base, uint32_t a, uint32_t valor) {
   const uint32_t v = __builtin_bswap32(valor);
-  std::memcpy(base + a, &v, sizeof(v));
+  std::memcpy(fh1::Host(base, a), &v, sizeof(v));
 }
 int64_t AhoraUs() {
   using namespace std::chrono;
@@ -173,7 +174,7 @@ void AnotarTrozo(const uint8_t* base, uint32_t p_datos, uint32_t p_bytes, uint32
     return;
   }
   if (datos && uint64_t(datos) + bytes <= 0x100000000ull && c.datos.size() + bytes <= kMaxFotograma) {
-    c.datos.insert(c.datos.end(), base + datos, base + datos + bytes);
+    c.datos.insert(c.datos.end(), fh1::Host(base, datos), fh1::Host(base, datos + bytes));
   } else {
     c.error = true;
   }
@@ -230,9 +231,9 @@ bool PlanosDelJuego(uint8_t* base, uint32_t obj, int ancho, Planos& p) {
   if (p.paso_y < ancho || p.paso_c < (ancho + 1) / 2) {
     return false;
   }
-  p.y = base + Leer32(base, obj + kPlanos) + off_y;
-  p.u = base + Leer32(base, obj + kPlanos + 4) + off_c;
-  p.v = base + Leer32(base, obj + kPlanos + 8) + off_c;
+  p.y = fh1::Host(base, Leer32(base, obj + kPlanos) + off_y);
+  p.u = fh1::Host(base, Leer32(base, obj + kPlanos + 4) + off_c);
+  p.v = fh1::Host(base, Leer32(base, obj + kPlanos + 8) + off_c);
   return true;
 }
 

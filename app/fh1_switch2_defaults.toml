@@ -1,0 +1,100 @@
+# FH1-nx: the Switch 2 build's fixed settings (compiled in, applied before fh1nx.toml, which may override any of them).
+# Complete by itself: nothing is taken from fh1_switch_defaults.toml, the first Switch's. A setting added there has to be
+# given its Switch 2 value here too; CMake names the ones that are missing (app/CMakeLists.txt).
+
+gpu_plugin = "fh1"
+gpu_backend = "null"
+
+log_level = "info"
+log_to_file = true
+
+# Read game_root/ as loose files (the SDK's asset pack would be one file over FAT32's 4 GB limit).
+asset_pack_build = false
+
+# ---- Controls
+# Face buttons by letter; true matches them by position, as on an Xbox pad.
+input_xbox_layout = false
+# The settings menu: L + R + Minus. The SDK's debug overlay chord is off.
+pad_chord_game_menu = "LB+RB+BACK"
+pad_chord_debug_overlay = ""
+
+# ---- The PERFORMANCE page as the Switch 2 starts with it (fh1_menu_filas.h has the rows' values)
+fh1_limite_fps = "60"
+fh1_antialiasing = "smaa"
+fh1_msaa = 0
+# DYNAMIC RESOLUTION OFF: always the game's own 1280x720. The other two are for when it is turned on.
+fh1_dk_dr = false
+fh1_dk_dr_min = 0.75
+fh1_dk_dr_ms = 28.5
+# From there to the 1920x1080 output: FSR 1, EASU and RCAS.
+fh1_upscale = "fsr_full"
+# REFLECTION RATE 1/2
+pinyon_shift_fh1_env_map_rate = 0.5
+# AI CAR DETAIL RELEASE
+fh1_coches_ia_lod_min = 2
+fh1_coches_lod_cerca = 8.0
+fh1_coches_lod_lejos = 13.0
+fh1_coches_lod_muy_lejos = 25.0
+# AI PHYSICS FAST
+fh1_fisica_ia_factor = 2.0
+# RACE DETAIL REDUCED
+fh1_publico_cantidad = 0.5
+fh1_publico_sprites_distancia = 0.6
+fh1_trafico_lod_distancia = 0.6
+fh1_hierba_distancia = 0.6
+fh1_fps_overlay = "off"
+# TREE SHADOWS ON
+fh1_sombras_sin_vegetacion = false
+# With dynamic resolution off the game's motion blur would come back.
+fh1_motion_blur = false
+
+# ---- Renderer
+# The GPU commands on two threads: the decoder, and the recorder on core 1.
+gpu_record_thread = true
+# What is recorded goes to the GPU every 500 draws, the first time after 100.
+fh1_dk_envio_parcial = 500
+fh1_dk_envio_parcial_primero = 100
+# Resolved textures are kept: FH1 alternates sizes at the same addresses every frame.
+fh1_dk_conservar_resueltas = true
+fh1_dk_geometria_mb = 128
+fh1_dk_geometria_intervalo_max = 32
+fh1_nativo_huellas_muestreo = 16
+fh1_cull_presion_umbral = 2000
+fh1_cull_presion_max = 2.5
+# drako3d has the calls, but the tile sizes were measured for Maxwell's 256 KB L2.
+fh1_dk_tiled_cache = false
+fh1_dk_compiled_chunks = false
+fh1_saltar_buffers_mosaico = false
+
+# Compiled display lists. Memory is not write-watched: the Switch 2 port has no recoverable CPU faults. A list is checked
+# by its content hash (2), which needs none; 1 would never see a change.
+gpu_d3d_list_compile = 2
+gpu_d3d_list_watch = 2
+# This cache needs a microcode hash that the renderer does not give.
+gpu_d3d_shader_cache = 0
+
+# ---- Threads
+# The game has six cores and none is the system's: the first Switch's core 3 (system core) handling is off.
+switch_system_core = 0
+switch_system_core_guest_entry = 0
+switch_system_core_entries = ""
+switch_system_core_xma = true
+switch_system_core_mixer_priority = 45
+audio_xma_kick_without_lock = true
+# The game's main thread (8255AE10) keeps off core 1, the recorder's, which it would preempt: cores 0, 2 and 3. The render
+# thread (825A6320), the audio threads (82BAF5C8, 82FB4AF8), the physics, animation and culling workers (82C0C8C8, 82589AE8,
+# 82DCA9E8, 82DBB740) and the streamers (82E4B478, 82E217A0) may run on any.
+switch_guest_priority_entries = "8255AE10:2B:maskD:pref2,825A6320:2E:all:pref2,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30:all:pref3,82DCA9E8:2E:all:pref3,82DBB740:2E:all:pref3,82589AE8:31:all:pref3,82E4B478:3B:all:pref3,82E217A0:3B:all:pref3"
+switch_audio_avoid_core = 1
+
+# ---- The first Switch's clocks and overlays: nothing for them to act on here
+fh1_switch_gpu_mhz = 0
+fh1_switch_saltynx = false
+fh1_switch_relojes_reverse = false
+
+# ---- Performance work and captures: off while playing
+switch_perf_count_calls = false
+fh1_dk_perfil_gpu_s = 0
+fh1_capture_every = 0
+fh1_capture_trace = false
+fh1_capture_resolved = false

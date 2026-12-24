@@ -14,6 +14,9 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include "fh1_mem_invitado.h"
+#include "fh1_tu4_addresses.h"
+
 extern "C" REX_FUNC(__imp__sub_83133430);
 extern "C" REX_FUNC(__imp__sub_831335F0);
 
@@ -22,7 +25,7 @@ namespace {
 uint32_t Leer32(const uint8_t* base, uint32_t direccion) {
   if (direccion < 0x1000) return 0;
   uint32_t v;
-  __builtin_memcpy(&v, base + direccion, 4);
+  __builtin_memcpy(&v, fh1::Host(base, direccion), 4);
   return __builtin_bswap32(v);
 }
 
@@ -68,3 +71,41 @@ extern "C" REX_FUNC(sub_831335F0) {
   }
   __imp__sub_831335F0(ctx, base);
 }
+
+#if !FH1_IS_TITLE_UPDATE_V4
+// The opening's drive to the festival without a route (2026-12-23). The cutscene before that drive sets the GPS to the
+// festival's gate and locks it there (sub_828CE228, called only by its script, CSetupDriveToFestivalPlayer). The game
+// never saves in the middle of the drive, but the port does (PinyonShiftPersistPostViperCheckpoint, stage 2), and a
+// session that resumes there never runs the cutscene: no route, and the map stays closed until the festival (stage 7).
+// sub_828D8AB0 is the game's own repair of a lost destination, run on each load before the fade in
+// (CRestoreGameElementsIE), for the stages it does save: 7, 8 and 12. This adds stage 2 to them.
+extern "C" REX_FUNC(__imp__sub_828D8AB0);
+extern "C" REX_FUNC(__imp__sub_828CE228);
+
+namespace {
+
+constexpr uint32_t kEtapaCarrera = 0x833067E0;  // the opening's stage
+constexpr uint32_t kRanuraGps = 0x832FF054;     // the GPS's slot in the game's component table
+constexpr uint32_t kEtapaViajeFestival = 2;
+
+// The destinations the GPS holds (what sub_82999820 looks at), -1 without a GPS.
+int32_t DestinosGps(const uint8_t* base, uint32_t actividad) {
+  const uint32_t tabla = Leer32(base, Leer32(base, actividad + 4));
+  if (!tabla) return -1;
+  const uint32_t gps = Leer32(base, tabla + Leer32(base, kRanuraGps) * 4);
+  return gps ? static_cast<int32_t>(Leer32(base, gps + 60)) : -1;
+}
+
+}  // namespace
+
+// sub_828D8AB0(first time career activity).
+extern "C" REX_FUNC(sub_828D8AB0) {
+  const uint32_t actividad = ctx.r3.u32;
+  __imp__sub_828D8AB0(ctx, base);
+  if (Leer32(base, kEtapaCarrera) != kEtapaViajeFestival || DestinosGps(base, actividad) != 0) return;
+  ctx.r3.u64 = actividad;
+  __imp__sub_828CE228(ctx, base);
+  REXLOG_INFO("FH1-nx: drive to the festival resumed from a save: route to the festival set ({} destination(s))",
+              DestinosGps(base, actividad));
+}
+#endif

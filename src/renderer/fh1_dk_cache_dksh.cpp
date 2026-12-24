@@ -44,8 +44,14 @@ uint64_t HuellaId() {
 }  // namespace
 
 std::string IdCompilador() {
+#if defined(__SWITCH2__)
+  // As tools/switch2/shaders/ampere_shaders.py writes it (uam2rtVersion's text; not called here, so that naming the
+  // compiler does not start it).
+  return "uam2rt 1.0.0 (Mesa 26.3.1 NAK); NAK_DEBUG=nougpr; GLSL revision " + std::to_string(kRevisionGlsl);
+#else
   return "uam 1.1.0 + SwitchWakerHD 2d147aa (patches 1-26, 24 without RZ + W7); SPIRV-Cross vulkan-sdk-1.4.363.0; GLSL revision " +
          std::to_string(kRevisionGlsl);
+#endif
 }
 
 uint64_t HuellaSpirv(std::span<const uint32_t> espirv) { return XXH3_64bits(espirv.data(), espirv.size_bytes()); }
