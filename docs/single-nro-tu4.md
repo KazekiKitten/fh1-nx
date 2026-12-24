@@ -67,19 +67,28 @@ What it needs: the shader chain of [shaders.md](shaders.md) with TU4's `media.zi
 
 ## TU4's generated code
 
-`generated-v4/` is the generator's plain output of 2026-12-02: **no step of `tools/codegen_post.sh` has been run on it**, and the build
-keeps every guest access volatile (`FH1_GUEST_VOLATILE=ON`), without LTO or a profile. It is the form that needs no barriers and
-hides no pass's mistakes, and the slowest one. Missing against the base game:
+Since 2026-12-24 TU4 is translated, processed and built like the base game. Until then it was the generator's plain output (no passes,
+volatile guest accesses, no LTO, no profile) and the slowest form there is. The steps, in this order:
 
-- all exact passes: volatile off with loop barriers, dead stores, locals for registers, vector and float forms, direct and
-  inlined calls, the late forms and `dform`;
-- the lists made from the base game's addresses: `config/rexglue/r1_local_choice.json`, `app/indirect_promotions.txt` and
-  `app/src/cpu/hot/prefetch_ahead.txt`;
-- the PGO profile (its own capture drive), the hot function order, and the 15 base-only native files.
+1. `tools/switch/setup_tu4_codegen.py` stages the files, writes TU4's own program headers (`patched/`, from
+   `tools/switch/tu4_header.cpp`: its import records are at other addresses) and runs the generator with the base game's speed options
+   (`config/rexglue/analysis-v4/fh1-nx-*.toml`).
+2. `tools/codegen_post.sh --tu4` runs the exact passes on `generated-v4/`, with the lists that name guest addresses translated.
+3. `tools/switch/build_title_v4.sh`: LTO, the base game's profile under TU4's names (`pgo-v4/`, `tools/switch/tu4_pgo.py`), TU4's hot
+   function order.
 
-Not done now, on purpose. The script takes `--gen` and `--images`, but it applies those three lists to whatever tree it gets, by
-address, and reads constants from the base game's `default.xex`: on TU4 that is wrong code, not slow code. It needs a mode without
-the lists and with the patched executables, and then a console drive to check it. First TU4 should run in its plain form.
+**Every guest address comes from `tools/switch/tu4_map.py`** (`map`, `lists`, `natives`): 60,977 of the base's 77,003 functions have an
+exact twin, the same code apart from relocated addresses. Only those carry a list entry or a native over. After a change of the
+base's lists: `tu4_map.py map`, then `lists`.
+
+**Natives.** The 15 native files serve both programs (`app/src/fh1_tu4_natives.h`); nine functions stay base only because TU4
+changed the wheel and car structs they read. **A function the host replaces has to be in two lists**, the route list in
+`app/CMakeLists.txt` and `host_overridden_functions` in `fh1-nx-codegen.toml`, or generated code calls it directly and the
+replacement never runs. `tools/check_overrides.py` finds those: the plain build of 2026-12-24 had 5 (`pow` among them).
+
+**Settings with a guest address.** Both programs read one `fh1nx.toml`. A thread list with the other version's addresses matches no
+thread, so the first TU4 sessions ran with no thread priorities. Each program translates the known ones at start
+(`app/src/fh1_thread_entries.h`).
 
 ## Limits
 

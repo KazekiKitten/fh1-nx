@@ -139,8 +139,8 @@ three shader files and your `game_root/` ([console-testing.md](console-testing.m
 shader files it was tested with ([installer.md](installer.md), "A new release").
 
 **The NRO with Title Update 4** ([single-nro-tu4.md](single-nro-tu4.md)): `generated-v4/` comes from
-`tools/switch/setup_tu4_codegen.py`. Then one command builds both programs, one after the other, and packs the second into
-the first:
+`tools/switch/setup_tu4_codegen.py` and `tools/codegen_post.sh --tu4`. Then one command builds both programs, one after the
+other, and packs the second into the first:
 
 ```sh
 tools/switch/build_single_nro.sh 6                                       # out/single/fh1nx.nro

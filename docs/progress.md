@@ -3942,3 +3942,24 @@ changed: their profile is stale until a new capture.
   under it changed since (64 words compared) or the fetch is larger than it (`RenderDk::ResueltaPisada`). That session's log
   (`.local/sessions/2026-12-24-w10-thumbnails`) confirms the cause: `fetch 15B7A000 of 768x288 ... samples a resolved texture of 64x64`
   for four pictures (64x64 faces of an earlier reflection cube), and once for a 128x32 texture. The fix itself has not run on a console yet.
+- 2026-12-24, **the first console drives of the single NRO** (base, TU4 and Switch Frame Tap; logs in `.local/sessions/2026-12-24-single1-*`).
+  Same clocks (1785 / 614 / 1600), windows of 1,500+ draws: base 29.9 fps, TU4 25.9. The solid black 1000 Club cards were a pack the web
+  installer had cut short (it read 64 entries of a package's file list; fixed there). **TU4 ran without a single thread priority**: the
+  player's `fh1nx.toml` holds the base game's thread addresses.
+- 2026-12-24 15:38, **a suspected regression of the base game that the log does not show** (`2026-12-24-single1-base-regression`): the
+  console went from overclocked to stock clocks 1:50 into the drive, and the route drew 2,900 scene and 18 reflection draws a frame
+  where the W10 races drew 2,050 and 732. With that mix W10's cost by kind of draw predicts 15.9 ms of decoder and 22.7 ms of recorder;
+  measured 16.6 and 22.2. **Compare builds by the draws' mix, not by their number.**
+- 2026-12-24, **TU4 gets the base game's whole speed chain** ([single-nro-tu4.md](single-nro-tu4.md), "TU4's generated code"): the
+  generator's options, every post-codegen pass, the base's lists, profile, hot order and natives at TU4's addresses, LTO, and its
+  thread settings. The address map and the natives' table were checked against both images; an independent review found one wrong
+  pass result before any build: hooks that take the whole context were not seen as hooks, so finishing a 1000 Club challenge would
+  have called `SubmitCarChallenge` with leftover registers (`tools/leaf_dead_stores.py`, `tools/tests/leaf_hooks_test.py`; the base's
+  output does not change). Checked on the PC only; no NRO of it has been built or run. TU4 now mixes at 32 kHz like the base.
+- 2026-12-24, **Horizon Rally crashes TU4 on loading: the Rally pack is cut short too** (`2026-12-24-single1-rally-crash`, logs 046 and
+  047, both `indirect.unregistered target=0 lr=82990BA4`). sub_82990B20 reads the map's cutscene list
+  (`Media\GameModes\%s\Cutscenes\...`) from a null XML reader. The pack on the card has 55 entries, and its loose files stop inside
+  `AnimatedObjects`; the start gantry TU4 names (`ANIM_RALLY_Start_Gantry.pgeo`) and any `GameModes\ColoradoDirt` are missing, and
+  are in no zip of the pack, the game or TU4. The old installer read 64 entries of the list and dropped folders it had no file for.
+  The installer's catalog settles it: the pack has 452 files, the card 47.
+  Remedy: import the original package again with the fixed installer. Not yet confirmed by a run with a complete pack.
