@@ -471,8 +471,8 @@ constexpr const char* kFsRampa = R"(
 layout(binding = 0) uniform sampler2D origen;
 layout(binding = 1) uniform sampler2D tabla;
 layout(std140, binding = 0) uniform Rampa {
-  vec4 mezcla;       // saturacion, vibracion, 1 / gamma (GRADUACION)
-  vec4 efectos;      // vineta, lineas (GRADUACION)
+  vec4 mezcla;       // saturacion, vibracion (GRADUACION)
+  vec4 efectos;      // vineta, lineas, 1 with vibrance, vignette or scanlines (GRADUACION)
   ivec4 desplazamiento;
   vec4 inverso;      // 1 / ancho, 1 / alto, nitidez, plano
   vec4 paso_origen;  // 1 / fuente->ancho_h, 1 / fuente->alto_h, src_w / dst_w, src_h / dst_h
@@ -563,15 +563,16 @@ void main() {
 #if GRADUACION
   float luma = dot(max(c, 0.0), vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(luma), c, rampa.mezcla.x);
-  float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
-  c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
-  vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy;
-  float v = rampa.efectos.x;
-  c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
-       (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
-  if ((uint(pixel.y) % 3u) == 0u) {
-    c *= 1.0 - rampa.efectos.y * 0.7;
+  if (rampa.efectos.z != 0.0) {
+    float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+    vec2 uv = (vec2(uvec2(pixel)) + 0.5) * rampa.inverso.xy;
+    float v = rampa.efectos.x;
+    c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+         (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+    if ((uint(pixel.y) % 3u) == 0u) {
+      c *= 1.0 - rampa.efectos.y * 0.7;
+    }
   }
   c = clamp(c, 0.0, 1.0);
 #endif
@@ -636,14 +637,15 @@ vec3 AplicarFinal(vec3 texel, ivec2 pixel, vec2 uv) {
 #if GRADUACION
   float luma = dot(max(c, 0.0), vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(luma), c, rampa.mezcla.x);
-  float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
-  c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
-  float v = rampa.efectos.x;
-  c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
-       (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
-  if ((uint(pixel.y) % 3u) == 0u) {
-    c *= 1.0 - rampa.efectos.y * 0.7;
+  if (rampa.efectos.z != 0.0) {
+    float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+    float v = rampa.efectos.x;
+    c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+         (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+    if ((uint(pixel.y) % 3u) == 0u) {
+      c *= 1.0 - rampa.efectos.y * 0.7;
+    }
   }
   c = clamp(c, 0.0, 1.0);
 #endif
@@ -822,15 +824,16 @@ void main() {
 #if GRADUACION
   float luma = dot(max(c, 0.0), vec3(0.2126, 0.7152, 0.0722));
   c = mix(vec3(luma), c, rampa.mezcla.x);
-  float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-  c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
-  c = pow(max(c, vec3(0.0001)), vec3(rampa.mezcla.z));
-  vec2 uv = gl_FragCoord.xy * rampa.inverso.xy;
-  float v = rampa.efectos.x;
-  c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
-       (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
-  if ((uint(sp.y) % 3u) == 0u) {
-    c *= 1.0 - rampa.efectos.y * 0.7;
+  if (rampa.efectos.z != 0.0) {
+    float saturado = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    c = mix(vec3(luma), c, 1.0 + rampa.mezcla.y * (1.0 - clamp(saturado, 0.0, 1.0)));
+    vec2 uv = gl_FragCoord.xy * rampa.inverso.xy;
+    float v = rampa.efectos.x;
+    c *= (1.0 - v * max(0.0, 1.0 - uv.y / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.y) / 0.42)) *
+         (1.0 - v * max(0.0, 1.0 - uv.x / 0.42)) * (1.0 - v * max(0.0, 1.0 - (1.0 - uv.x) / 0.42));
+    if ((uint(sp.y) % 3u) == 0u) {
+      c *= 1.0 - rampa.efectos.y * 0.7;
+    }
   }
   c = clamp(c, 0.0, 1.0);
 #endif
@@ -5853,8 +5856,8 @@ void RenderDk::RampaGamma(const std::array<std::array<uint16_t, 3>, 256>& rampa)
   RecalcularRampa();
 }
 
-// The output table: the game's ramp followed by the menu's post-processing, exactly as the Vulkan path computes it
-// (fh1_nativo_destinos.cpp, RecalcularRampa, where the order is explained).
+// The output table: the game's ramp followed by the menu's post-processing, all of it but what mixes channels
+// (Posproceso::Canal): the shaders do saturation and the extras after it.
 void RenderDk::RecalcularRampa() {
   // Byte-exact for 8-bit RGBA8_Unorm swapchain output: round(x * 255) stored as UNORM8 fetches back as k / 255.0f,
   // which hardware re-quantizes to the exact same byte k (round((k / 255.0f) * 255.0f) == k for all k in 0..255).
@@ -5863,23 +5866,12 @@ void RenderDk::RecalcularRampa() {
   };
   const fh1::ajustes::Posproceso p =
       version_posproceso_ == UINT64_MAX ? fh1::ajustes::Posproceso{} : fh1::ajustes::LeerPosproceso();
-  graduacion_ = p.activo && (p.saturacion != 1.0f || p.vibracion != 0.0f || p.vineta > 0.0f || p.lineas > 0.0f);
-  const float tinte[3] = {p.tinte_r, p.tinte_g, p.tinte_b};
-  const float inversa_gamma = p.gamma > 0.0f ? 1.0f / p.gamma : 1.0f;
+  graduacion_ = p.PorPixel();
   bool identidad = true;
   for (uint32_t i = 0; i < 256; ++i) {
     const float lineal = float(i) / 255.0f;
     for (uint32_t c = 0; c < 3; ++c) {
-      float x = float(rampa_juego_[i][c] & 0x3FF) / 1023.0f;
-      if (p.activo) {
-        x += c == 0 ? p.temperatura * 0.10f : c == 2 ? -p.temperatura * 0.10f : 0.0f;
-        x += p.brillo;
-        x = (x - 0.5f) * p.contraste + 0.5f;
-        x = x + (x * tinte[c] - x) * p.tinte;
-        if (!graduacion_) {
-          x = std::clamp(std::pow(std::max(x, 0.0001f), inversa_gamma), 0.0f, 1.0f);
-        }
-      }
+      const float x = p.Canal(int(c), float(rampa_juego_[i][c] & 0x3FF) / 1023.0f);
       if (std::abs(x - lineal) > (0.25f / 255.0f)) {
         identidad = false;
       }
@@ -5893,11 +5885,11 @@ void RenderDk::RecalcularRampa() {
   const size_t extra = 256 * 4;
   rampa_valores_[extra] = p.saturacion;
   rampa_valores_[extra + 1] = p.vibracion;
-  rampa_valores_[extra + 2] = inversa_gamma;
+  rampa_valores_[extra + 2] = 0.0f;
   rampa_valores_[extra + 3] = 0.0f;
   rampa_valores_[extra + 4] = p.vineta;
   rampa_valores_[extra + 5] = p.lineas;
-  rampa_valores_[extra + 6] = 0.0f;
+  rampa_valores_[extra + 6] = p.Extras() ? 1.0f : 0.0f;
   rampa_valores_[extra + 7] = 0.0f;
   rampa_subir_ = true;
 }
@@ -6824,14 +6816,17 @@ bool RenderDk::PintarSalida(DkImage& salida, uint32_t ancho_salida, uint32_t alt
                        ? 0.0f
                        : float(std::clamp(REXCVAR_GET(fh1_dk_dr_nitidez), 0.0, 2.0)))
           : 0.0f;
-  // SMAA: without grading/FXAA/FSR, pass 3 writes directly into `salida` with inline gamma ramp.
+  // SMAA: without FXAA/FSR or the grading's extras, pass 3 writes directly into `salida` with inline gamma ramp (and
+  // saturation, in the shaders that have the ramp).
   const ImagenDk* fuente = &origen;
   if (smaa) {
     const uint32_t ancho_in = origen.H(ancho), alto_in = origen.H(alto);
     const bool tamano_exacto_origen = ancho_in == origen.ancho_h && alto_in == origen.alto_h;
-    const bool fusionar = !graduacion_ && !fxaa && !usa_fsr && nitidez >= 0.0f && (exacta || tamano_exacto_origen);
+    const float* const graduacion = rampa_valores_.data() + 256 * 4;  // mezcla, efectos
+    const bool gradua_smaa = !graduacion_ || (usa_rampa && graduacion[6] == 0.0f);
+    const bool fusionar = gradua_smaa && !fxaa && !usa_fsr && nitidez >= 0.0f && (exacta || tamano_exacto_origen);
     AplicarSmaa(origen, ancho_in, alto_in, fuente, fusionar ? &salida : nullptr, ancho_salida, alto_salida, usa_rampa,
-                nitidez > 0.0f ? nitidez : 0.0f);
+                nitidez > 0.0f ? nitidez : 0.0f, graduacion_ ? graduacion[0] : 1.0f);
     if (!fuente) {
       rop_sin_barrera_ = true;
       return true;

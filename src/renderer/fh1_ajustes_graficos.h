@@ -16,14 +16,16 @@
 
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace fh1::ajustes {
 
 // Optional post-processing in the Graficos/Posproceso category, like the one in GoldenEye-Recomp (which only
 // exists in D3D12): color grading (temperature, brightness, contrast, tint, saturation, vibrance and gamma),
-// vignette and scanlines. Off by default: the output stays bit-identical. Applied by the output pass of the
-// native renderer.
+// vignette and scanlines. Neutral by default (activo = false): the output stays bit-identical. Applied by the output
+// pass of the native renderer; the settings menu's LIGHTING page sets the five it offers (fh1_menu_filas.h).
 struct Posproceso {
   bool activo = false;
   float brillo = 0.0f;
@@ -38,6 +40,23 @@ struct Posproceso {
   float tinte = 0.0f;
   float vineta = 0.0f;
   float lineas = 0.0f;
+  bool operator==(const Posproceso&) const = default;
+
+  // One channel (0 red, 1 green, 2 blue) of a value: everything but what mixes channels. The output table holds it.
+  float Canal(int canal, float x) const {
+    if (!activo) {
+      return x;
+    }
+    x += canal == 0 ? temperatura * 0.10f : canal == 2 ? -temperatura * 0.10f : 0.0f;
+    x += brillo;
+    x = (x - 0.5f) * contraste + 0.5f;
+    x = x + (x * (canal == 0 ? tinte_r : canal == 1 ? tinte_g : tinte_b) - x) * tinte;
+    return std::clamp(std::pow(std::max(x, 0.0001f), gamma > 0.0f ? 1.0f / gamma : 1.0f), 0.0f, 1.0f);
+  }
+  // Vibrance, vignette or scanlines (not on the LIGHTING page): SMAA's fused output does not have them.
+  bool Extras() const { return activo && (vibracion != 0.0f || vineta > 0.0f || lineas > 0.0f); }
+  // Work in the pixel shader after the table.
+  bool PorPixel() const { return activo && (saturacion != 1.0f || Extras()); }
 };
 
 // Values in effect (the chosen preset or the custom ones). Reads the cvars with the registry lock: call

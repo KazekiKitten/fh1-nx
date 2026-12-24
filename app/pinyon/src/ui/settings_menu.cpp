@@ -39,7 +39,7 @@ bool SteamInputHidesDualSense();
 #include "cheats.h"
 #if defined(__SWITCH__)
 #include "fh1_dlc.h"         // FH1-nx: DLC & Title Update 4 page
-#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE and DEVELOPER rows (app/src)
+#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE, LIGHTING and DEVELOPER rows (app/src)
 #include "live/online_ui.h"  // FH1-nx: the ONLINE settings & Forza Live social pages
 #endif
 #include "config/default_keys.h"
@@ -186,6 +186,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   // FH1-nx: the Switch's own pages (app/src/fh1_menu_filas.h, app/src/live/online_ui.h, app/src/fh1_dlc.h).
   MenuRow FilaDeTabla(const fh1nx::menu::Fila& fila);
   std::unique_ptr<MenuScreen> Performance();
+  std::unique_ptr<MenuScreen> Lighting();
   std::unique_ptr<MenuScreen> Online();
   std::unique_ptr<MenuScreen> Dlc();
   std::unique_ptr<MenuScreen> Developer();
@@ -586,6 +587,28 @@ std::unique_ptr<MenuScreen> SettingsPages::Performance() {
   rows.push_back(Toggle(fh1nx::menu::kMotionBlur.etiqueta, fh1nx::menu::kMotionBlur.cvar, false));
   auto note = RestartNote(rows);
   return std::make_unique<MenuScreen>("PERFORMANCE", std::move(rows), std::move(note));
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Lighting() {
+  std::vector<MenuRow> rows;
+  for (const auto& fila : fh1nx::menu::kIluminacion) rows.push_back(FilaDeTabla(fila));
+  MenuRow reset;
+  reset.label = "RESET TO DEFAULT";
+  reset.activate = [this] {
+    for (const auto& fila : fh1nx::menu::kIluminacion) {
+      for (const auto& [cvar, literal] : fila.opciones[0].valores) {
+        const auto* flag = cvar ? rex::cvar::GetFlagInfo(cvar) : nullptr;
+        if (!flag) continue;
+        const std::string value = flag->default_value;
+        config_.Set(cvar, config::Quote(value));
+        rex::cvar::SetFlagByName(cvar, value);
+      }
+    }
+    Save();
+  };
+  rows.push_back(std::move(reset));
+  return std::make_unique<MenuScreen>("LIGHTING", std::move(rows),
+                                      [] { return std::string("CHANGES THE WHOLE PICTURE, HUD INCLUDED"); });
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Online() {
@@ -2162,9 +2185,10 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   resume.activate = [self = shared_from_this()] { self->host_ui_.Close(); };
   rows.push_back(std::move(resume));
 #if defined(__SWITCH__)
-  // FH1-nx: PERFORMANCE replaces GRAPHICS (the Vulkan renderer's); ONLINE exposes Forza Live settings & Social;
-  // DLC exposes Title Update 4 status, Treasure Map, and installed Marketplace DLC toggles.
+  // FH1-nx: PERFORMANCE replaces GRAPHICS (the Vulkan renderer's); LIGHTING is the colour grade;
+  // ONLINE exposes Forza Live settings & Social; DLC exposes Title Update 4 status, Treasure Map, and installed Marketplace DLC toggles.
   rows.push_back(Page("PERFORMANCE", &SettingsPages::Performance));
+  rows.push_back(Page("LIGHTING", &SettingsPages::Lighting));
   rows.push_back(Page("ONLINE", &SettingsPages::Online));
   rows.push_back(Page("DLC", &SettingsPages::Dlc));
   rows.push_back(Page("DISPLAY", &SettingsPages::Display));

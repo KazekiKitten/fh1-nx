@@ -708,15 +708,15 @@ class RenderDk final : public DestinosNativos {
   CuboRenderDirecto cubo_render_directo_{};
   void MaterializarCuboRenderDirecto(const ImagenDk* destino_o_null);
   // SMAA on the output (fh1_dk_smaa.cpp): origen (ancho x alto) smoothed into smaa_salida_, or directly into
-  // destino_directo (ancho_salida x alto_salida, with optional DR upscale, clamped sharpen, and inline gamma ramp)
-  // to skip the extra full-screen output pass at both 1.0x and dynamic resolution.
+  // destino_directo (ancho_salida x alto_salida, with optional DR upscale, clamped sharpen, and inline gamma ramp and
+  // saturation) to skip the extra full-screen output pass at both 1.0x and dynamic resolution.
   bool CrearShadersSmaa();
-  bool CrearShadersSmaaRampa();
-  bool CrearShadersSmaaDr(bool con_rampa, bool con_nitidez);
+  bool CrearShadersSmaaRampa(bool con_saturacion);
+  bool CrearShadersSmaaDr(bool con_rampa, bool con_nitidez, bool con_saturacion);
   bool CrearImagenesSmaa(uint32_t ancho, uint32_t alto);
   bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
                    DkImage* destino_directo = nullptr, uint32_t ancho_salida = 0, uint32_t alto_salida = 0,
-                   bool con_rampa = false, float nitidez = 0.0f);
+                   bool con_rampa = false, float nitidez = 0.0f, float saturacion = 1.0f);
   void RecalcularRampa();
   void GuardarCacheSiHaceFalta(bool ya);
   void InformePeriodico();
@@ -1889,16 +1889,18 @@ class RenderDk final : public DestinosNativos {
   bool rampa_gamma_ = true;
   // SMAA (fh1_dk_smaa.cpp): the three passes' shaders, the lookup textures and the targets.
   DkShader fs_smaa_[3]{};
-  DkShader fs_smaa_rampa_[3]{};   // passes 0 and 2 with inline gamma ramp for direct-to-output fusion at 1.0x
+  // passes 0 and 2 with inline gamma ramp for direct-to-output fusion at 1.0x; [1]: and saturation
+  DkShader fs_smaa_rampa_[2][3]{};
   DkShader fs_smaa_dr_bordes_{};  // pass 0 without colour copy (edges + depth mask only) for DR-fused output
-  DkShader fs_smaa_dr_mezcla_[4]{};  // pass 2 at output resolution: index = (rampa ? 1 : 0) | (nitidez ? 2 : 0)
+  // pass 2 at output resolution: index = (rampa ? 1 : 0) | (nitidez ? 2 : 0) | (saturacion ? 4 : 0)
+  DkShader fs_smaa_dr_mezcla_[8]{};
   bool smaa_shaders_valido_ = false;
-  bool smaa_rampa_valido_ = false;
-  bool smaa_rampa_fallo_ = false;
+  bool smaa_rampa_valido_[2]{};
+  bool smaa_rampa_fallo_[2]{};
   bool smaa_dr_bordes_valido_ = false;
   bool smaa_dr_bordes_fallo_ = false;
-  bool smaa_dr_mezcla_valido_[4]{};
-  bool smaa_dr_mezcla_fallo_[4]{};
+  bool smaa_dr_mezcla_valido_[8]{};
+  bool smaa_dr_mezcla_fallo_[8]{};
   bool smaa_fallo_ = false;  // a compile or image failure: SMAA stays off for the run
   bool smaa_tamano_avisado_ = false;
   bool smaa_subir_ = false;  // the lookup textures are uploaded in the pre-list at the first use

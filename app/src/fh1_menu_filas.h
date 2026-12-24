@@ -1,6 +1,6 @@
 // FH1-nx: the rows the settings menu adds on the Switch (docs/superpowers/specs/2026-11-05-switch-settings-menu-design.md):
-// PERFORMANCE for players, DEVELOPER for the test switches of each build. Data only: settings_menu.cpp makes the rows,
-// tools/tests/host_config_fh1nx_test.cpp checks the tables. A new test switch is one line in kDesarrollo.
+// PERFORMANCE and LIGHTING for players, DEVELOPER for the test switches of each build. Data only: settings_menu.cpp
+// makes the rows, tools/tests/host_config_fh1nx_test.cpp checks the tables. A new test switch is one line in kDesarrollo.
 #pragma once
 
 #include <array>
@@ -17,7 +17,7 @@ struct OpcionFila {
 // A row of choices. Unused options have no label.
 struct Fila {
   const char* etiqueta = nullptr;
-  std::array<OpcionFila, 9> opciones{};
+  std::array<OpcionFila, 10> opciones{};
 };
 // An on/off row.
 struct Interruptor {
@@ -135,6 +135,63 @@ inline constexpr std::array<Fila, 2> kControles = {{
     // Also L + R + right stick click (fh1_menu.cpp).
     {"RIGHT STICK TRIGGERS",
      {{{"OFF", {{{"input_right_stick_triggers", "false"}}}}, {"ON", {{{"input_right_stick_triggers", "true"}}}}}}},
+}};
+
+// LIGHTING, both consoles, live: the colour grade of the finished picture, HUD included (fh1_ajustes_graficos.h,
+// Posproceso). Each value is one of its cvar's allowed ones. With every row at its default nothing is graded.
+inline constexpr const char* kPersonalizado = "\"personalizado\"";
+inline constexpr std::array<Fila, 5> kIluminacion = {{
+    // The only row with GPU work: a few instructions a pixel in the last pass (the others are in the output table).
+    {"SATURATION",
+     {{{"0%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"0.00\""}}}},
+       {"25%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"0.25\""}}}},
+       {"50%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"0.50\""}}}},
+       {"75%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"0.75\""}}}},
+       {"100%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"1.00\""}}}},
+       {"110%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"1.10\""}}}},
+       {"120%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"1.20\""}}}},
+       {"135%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"1.35\""}}}},
+       {"150%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"1.50\""}}}},
+       {"200%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_saturacion", "\"2.00\""}}}}}}},
+    {"CONTRAST",
+     {{{"70%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"0.70\""}}}},
+       {"80%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"0.80\""}}}},
+       {"90%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"0.90\""}}}},
+       {"100%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"1.00\""}}}},
+       {"110%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"1.10\""}}}},
+       {"120%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"1.20\""}}}},
+       {"130%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"1.30\""}}}},
+       {"140%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_contraste", "\"1.40\""}}}}}}},
+    // Added to the picture: 100% adds nothing.
+    {"BRIGHTNESS",
+     {{{"80%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"-0.20\""}}}},
+       {"85%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"-0.15\""}}}},
+       {"90%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"-0.10\""}}}},
+       {"95%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"-0.05\""}}}},
+       {"100%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"0.00\""}}}},
+       {"105%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"+0.05\""}}}},
+       {"110%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"+0.10\""}}}},
+       {"115%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"+0.15\""}}}},
+       {"120%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_brillo", "\"+0.20\""}}}}}}},
+    // Over 1.0 the mid tones are lighter.
+    {"GAMMA",
+     {{{"0.7", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"0.70\""}}}},
+       {"0.8", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"0.80\""}}}},
+       {"0.9", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"0.90\""}}}},
+       {"1.0", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"1.00\""}}}},
+       {"1.1", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"1.10\""}}}},
+       {"1.2", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"1.20\""}}}},
+       {"1.3", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_gamma", "\"1.30\""}}}}}}},
+    {"COLOUR TEMPERATURE",
+     {{{"COOL 100%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"-1.00\""}}}},
+       {"COOL 75%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"-0.75\""}}}},
+       {"COOL 50%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"-0.50\""}}}},
+       {"COOL 25%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"-0.25\""}}}},
+       {"NEUTRAL", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"0.00\""}}}},
+       {"WARM 25%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"+0.25\""}}}},
+       {"WARM 50%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"+0.50\""}}}},
+       {"WARM 75%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"+0.75\""}}}},
+       {"WARM 100%", {{{"fh1_posproceso", kPersonalizado}, {"fh1_posproceso_temperatura", "\"+1.00\""}}}}}}},
 }};
 
 // After the PERFORMANCE table: ON draws trees, bushes and wire fences into the shadow maps (the cvar's false).
