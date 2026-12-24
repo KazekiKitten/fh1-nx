@@ -212,15 +212,19 @@ def resolve_stubs(lines):
 # the instruction, so the call that follows the test in the same instruction was never seen, and the writes of that
 # call's arguments looked dead (the crash of tools/dead_ctx_defs.py). A hook's names are the generator's externs.
 HOOK_DECL = re.compile(r'^extern (?:void|bool) (\w+)\(', re.M)
-HOOK_CALL = re.compile(r'^(?:if \()?!?(\w+)\(')
+# FH1-nx (2026-12-24): a hook that takes the whole ctx is tested as `if ([&] { const bool rex_hook_result = (name(ctx, base,
+# ...` and may read any register. Not seen as a hook, its `return;` ended the function: TU4's SubmitCarChallenge seemed to
+# read nothing and its callers lost their arguments.
+HOOK_CALL = re.compile(r'^(?:if \()?!?(?:\[&\] \{ const bool rex_hook_result = \()?(\w+)\(')
 MID_ASM_HOOKS = None
 
 
 def load_mid_asm_hooks(gen=None):
     """The mid-asm hook names of the generated tree (its `extern void|bool name(...)` declarations)."""
     global MID_ASM_HOOKS
-    # FH1-nx: the tree is generated/<module>, not renut-nx's app/generated; the default takes every module's hooks.
-    gen = gen or os.path.join(ROOT, 'generated', '*')
+    # FH1-nx: the trees are generated/<module> and generated-v4/<module> (Title Update 4 has hooks of its own), not renut-nx's
+    # app/generated; the default takes every module's hooks.
+    gen = gen or os.path.join(ROOT, 'generated*', '*')
     names = set()
     for path in glob.glob(os.path.join(gen, '*_recomp.*.cpp')):
         names |= set(HOOK_DECL.findall(open(path, encoding='utf-8').read()))
@@ -307,7 +311,7 @@ def parse_function(lines):
                     continue
                 h = HOOK_CALL.match(line)
                 if h and h.group(1) in MID_ASM_HOOKS:
-                    node.use |= regs(line[h.end():])  # the registers it takes by reference
+                    node.use |= ALL if '(ctx, base' in line else regs(line[h.end():])  # else those it takes by reference
                     if line.startswith('if'):
                         skip_to = hook_block(chunk, k, node, targets)
                     continue
