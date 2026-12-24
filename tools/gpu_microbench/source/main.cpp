@@ -54,7 +54,7 @@ uint8_t* cpu() { return static_cast<uint8_t*>(dkMemBlockGetCpuAddr(mData)); }
 DkGpuAddr gpu(uint32_t o) { return dkMemBlockGetGpuAddr(mData) + o; }
 
 // One full-screen pass as the renderer draws it. z: 0 no depth, 1 writes it (ALWAYS), 2 tests LESS against `ref`, 3 blends,
-// 4 blends with the depth test on and the stencil written.
+// 4 blends with the depth test on and the stencil written, 5 blends with One/Zero.
 struct Pass {
   const char* name; const char* fs; Img* t0; Img* t1; Img* zb; int z; float ref; int tex[6]; uint32_t bpp; uint32_t verts; bool clear;
 };
@@ -74,7 +74,7 @@ void submit() { dkQueueSubmitCommands(q, dkCmdBufFinishList(cmd)); dkQueueWaitId
 void state(const Pass& p) {
   DkRasterizerState rs; dkRasterizerStateDefaults(&rs); rs.cullMode = DkFace_None;
   DkColorState cs; dkColorStateDefaults(&cs); DkColorWriteState cw; dkColorWriteStateDefaults(&cw);
-  DkDepthStencilState ds; dkDepthStencilStateDefaults(&ds); ds.depthTestEnable = p.z && p.z != 3; ds.depthWriteEnable = p.z == 1;
+  DkDepthStencilState ds; dkDepthStencilStateDefaults(&ds); ds.depthTestEnable = p.z && p.z != 3 && p.z != 5; ds.depthWriteEnable = p.z == 1;
   ds.depthCompareOp = p.z == 1 ? DkCompareOp_Always : DkCompareOp_Less;
   if (p.z == 4) {
     ds.depthCompareOp = DkCompareOp_Lequal; ds.stencilTestEnable = true;
@@ -83,6 +83,7 @@ void state(const Pass& p) {
   }
   if (p.z >= 3) {
     cs.blendEnableMask = 1; DkBlendState bs; dkBlendStateDefaults(&bs);
+    if (p.z == 5) dkBlendStateSetFactors(&bs, DkBlendFactor_One, DkBlendFactor_Zero, DkBlendFactor_One, DkBlendFactor_Zero);
     dkCmdBufBindBlendStates(cmd, 0, &bs, 1);
   }
   dkCmdBufBindRasterizerState(cmd, &rs); dkCmdBufBindColorState(cmd, &cs); dkCmdBufBindColorWriteState(cmd, &cw);
@@ -212,6 +213,10 @@ int main() {
       {"n1194 blend", "n1194_w7", &outHdr, nullptr, nullptr, 3, 0, {0}, 8, 6, false},
       {"n1194 bl+Z+S late", "n1194_w7", &outHdr, nullptr, &depth2, 4, 0, {0}, 8, 6, false},
       {"n1194 bl+Z+S early", "n1194_ez", &outHdr, nullptr, &depth2, 4, 0, {0}, 8, 6, false},
+      // The cars blend with an alpha of 1: does One/Zero, the same picture, save the read of the target? Equal hashes.
+      {"HDR alpha 1 opaque", "copia_color", &outHdr, nullptr, nullptr, 0, 0, {PIC}, 8, 6, false},
+      {"HDR alpha 1 blend", "copia_color", &outHdr, nullptr, nullptr, 3, 0, {PIC}, 8, 6, false},
+      {"HDR alpha 1 1/0", "copia_color", &outHdr, nullptr, nullptr, 5, 0, {PIC}, 8, 6, false},
       {"SMAA edges ramp3", "smaa_a0", &edges, &out, &mask, 1, 0, {PIC, PIC, PIC, RAMP}, 2, 6, false},
       {"SMAA edges ramp2", "smaa_r2", &edges, &out, &mask, 1, 0, {PIC, PIC, PIC, RAMP, 10}, 2, 6, false},
       {"SMAA edges ramp0", "smaa_r0", &edges, &out, &mask, 1, 0, {PIC, PIC, PIC, RAMP}, 2, 6, false}};
