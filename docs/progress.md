@@ -3896,3 +3896,11 @@ changed: their profile is stale until a new capture.
   profile off). First look, nine screenshots of a daylight race start, read from the overlay: 26.8 fps at 4,944 draws (GPU 35.6 ms,
   recorder 29.9), 28.5 at 4,558 (35.0 / 28.5), 30.0 at 4,142 (32.8 / 26.5); picture correct. W8 averaged 41.1 ms (24.3 fps) at 4,500+.
   Above about 4,200 draws the GPU is now over 33 ms by itself. The drive's log decides; W10 capture NRO is in `.local/old-builds/w10-capture`.
+- 2026-12-24 11:55, **the square shadow under the car** (known from Xenia, https://github.com/xenia-project/game-compatibility/issues/509):
+  it is the game's own Cars/DropShadow effect, not a wrong sun shadow. In frame 1560 of 2026-11-15 each car gets a 64x64 map drawn from
+  above and blurred, then two stencil boxes and a black alpha-blended fan on the ground; the fan covers the car's box and darkens the sun
+  shadow a second time. State, stencil values and blend looked consistent with the game's commands; there is no picture of a real 360 to
+  compare with, so whether the console shows it as strongly is not known. Skipping the two vertex shaders on the console removed it (the
+  user confirmed, `.local/sessions/2026-12-24-w10-final/contact_shadow_off.jpg`): now the default of `fh1_dk_saltar_vs`, "" brings it back.
+  Limit: cars standing in shade, and far cars past the sun shadow's reach (the game fades the fan up from 76 to 84 m), have no
+  shadow under them. The 64x64 maps are still drawn (small, could be skipped too).

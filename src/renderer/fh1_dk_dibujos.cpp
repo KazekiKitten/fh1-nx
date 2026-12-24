@@ -53,9 +53,9 @@ REXCVAR_DEFINE_BOOL(fh1_dk_alfa_constante, true, "FH1",
                     "deko3d: la funcion de la prueba de alfa como constante 903 de los pixel shaders (sin ella la leen "
                     "en marcha y conservan su discard)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
-// Default: "" (skip nothing). Previously defaulted to 6E099F7CC5089164 before CorregirVfetchMiniSobrescrito
-// fixed the XenosRecomp vfetch_mini overwritten-index bug in all 24 tire morph/blur vertex shaders.
-REXCVAR_DEFINE_STRING(fh1_dk_saltar_vs, "", "FH1",
+// Default: Cars/DropShadow, the soft contact shadow the game blends over the real sun shadow (Xenia's "Square Shadow").
+// (6E099F7CC5089164, a tire vertex shader, was the default until CorregirVfetchMiniSobrescrito fixed those shaders.)
+REXCVAR_DEFINE_STRING(fh1_dk_saltar_vs, "05334518A789E132,B0CD06EAA9E53F77", "FH1",
                       "deko3d: hashes de VS (hex, separados por comas) cuyos dibujos no se emiten; el primero de cada "
                       "uno vuelca al registro su primitiva, cuenta y constantes compartidas. \"\" = ninguno")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);

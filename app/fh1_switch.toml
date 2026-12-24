@@ -168,11 +168,9 @@
 # held together, with the system's screenshots as usual. Each dump is about 75 MB; 8 a session.
 #fh1_volcado_disparo = "captura"
 
-# Skips every draw of these vertex shaders (container hashes, comma separated). The first skipped draw of each is logged.
-# The black lines under the AI cars (2026-11-17) are the spinning-tire blur's draws (shaders_v16: tireRotation,
-# tireDeformation): skipping 6E099F7CC5089164 removes them (its wheels are then not drawn while blurred). On in the
-# the default; "" skips nothing (the lines come back).
-#fh1_dk_saltar_vs = "6E099F7CC5089164"
+# Vertex shaders whose draws are skipped. Default: the soft contact shadow the game blends under every car, over the real sun
+# shadow (Xenia's "Square Shadow"). "" draws everything.
+#fh1_dk_saltar_vs = ""
 
 # ---- Online (Forza Live — configurable in Settings > ONLINE with Server Browser & Switch keyboard) ---------------
 # Server address host[:port]. Defaults to the public Forza Live server so Multiplayer & Xbox LIVE Gold features
