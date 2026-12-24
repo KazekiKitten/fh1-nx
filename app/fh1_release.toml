@@ -8,9 +8,49 @@ fh1_fisica_ia_factor = 2.0
 
 # Less detail on cars other than yours, and their detail levels switched nearer: fewer draws in traffic. Without
 # these lines the game's own values are used (best level 0; switches at 15, 25 and 50).
-fh1_coches_ia_lod_min = 2
-fh1_coches_lod_cerca = 8.0
-fh1_coches_lod_lejos = 13.0
-fh1_coches_lod_muy_lejos = 25.0
+fh1_coches_ia_lod_min = 3
+fh1_coches_lod_cerca = 4.0
+fh1_coches_lod_lejos = 7.0
+fh1_coches_lod_muy_lejos = 14.0
 
+# The crowd's size, and how far the crowd's pictures, the traffic's detail and the grass reach (1.0 is the game's).
+fh1_publico_cantidad = 0.20
+fh1_publico_sprites_distancia = 0.30
+fh1_trafico_lod_distancia = 0.30
+fh1_hierba_distancia = 0.30
+
+# Objects smaller than this on the screen are not drawn: in the scene and in the reflections. -1 is the game's.
+fh1_area_pantalla_escena = 0.50
+fh1_area_pantalla_reflejos = 0.35
+
+# Always 1280x720. true lets the resolution drop in heavy scenes (never below fh1_dk_dr_min).
+fh1_dk_dr = false
+fh1_dk_dr_min = 0.5
+fh1_upscale = "bilinear"
 fh1_antialiasing = "smaa"
+
+# The game's Direct3D draw calls written natively, and the command thread's callbacks run as it decodes.
+pinyon_shift_d3d_draw = 2
+pinyon_shift_d3d_draw_scope = 1
+gpu_decode_time_callbacks = true
+
+# Texture memory, in MB, and the sound decoder's thread away from the console's own core.
+fh1_nativo_texturas_mb_max = 384
+switch_system_core_xma = false
+
+# Title Update 4 plays by itself once its files are in title-update-v4/ ("off": always the base game).
+fh1_title_update = "auto"
+
+# ---- Log (shipped with the release) ------------------------------------------------------------------------------
+# Only warnings and errors are written. Before you report a problem, set log_level = "info" and reproduce it.
+log_level = "warn"
+log_to_file = true
+
+# Measuring tools, all off: each one costs speed. Leave them off to play.
+# Without the first line the stack sampler runs, which stops the game's threads for a moment every few milliseconds.
+switch_profile_stacks = false
+switch_log_waits = false
+switch_perf_count_calls = false
+fh1_show_profiler = false
+fh1_dk_perfil_gpu_s = 0
+fh1_capture_every = 0

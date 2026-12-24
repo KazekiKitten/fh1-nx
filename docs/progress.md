@@ -4052,3 +4052,25 @@ changed: their profile is stale until a new capture.
   minimap, HUD and world fine, 30 fps at about 2,380 draws. No "not read as a colour clear"; causes 8 and 12 did not appear at all this time (42 and
   28 in fh1nx_053; not explained). The user's lost minimap and black scene did not come back in those two trips; their cause was never found.
   Not run: a race or a long drive on this build, frame generation, the LIGHTING page, the benchmark grid.
+
+## 2026-12-25: v1.0.0 (single4, console tests, release files)
+
+The same build as `single4`, not rebuilt: only the version text in the NRO's header went from 0.2.0 to 1.0.0 (2 bytes).
+
+Console tests, stock clocks, handheld:
+
+- **Title Update 4, race and free roam** (log 055, `.local/sessions/2026-12-25-single4-races`): no crash. 30.0 FPS median up to
+  2,499 draws a frame, 29.9 at 2,500-3,499, 28.2 above that.
+- **Base game, 14 minutes** (log 057, `.local/sessions/2026-12-25-single4-base`): no crash, the picture is right. 30.0, 30.0, 30.0,
+  29.7, 28.0. The start grid of Brembo Midnight Blast: 27.7-28.4 FPS at 4,310-4,340 draws (`single2`: 24.5 at 4,260).
+- **Horizon Rally on Title Update 4** (log 058): opens, and Beaumont's stage 1 runs at 30 FPS. It crashed before because the
+  installer had cut the pack short. One thing is wrong: the Lancer Evo's picture in the rally's CAR SELECT is empty.
+
+The release's `fh1nx.toml` has the tested settings, `log_level = "warn"` and the measuring tools off. That exact file has not
+run on the console; it differs from the tested one in the log level, the FPS overlay and personal settings.
+
+Not tested: frame generation for 30 minutes or more, external controllers, docked, a race of 10 minutes, and the Switch 2 build
+of this source. The lost minimap after the paint shop did not come back; its cause is not known.
+
+For the next build: make `switch_profile_stacks` false in the source (only the release's settings turn it off now), and a
+setting for the 10-second profile report.

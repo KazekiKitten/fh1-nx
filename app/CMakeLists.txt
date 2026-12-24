@@ -687,5 +687,5 @@ endif()
 rexglue_switch_add_nro(${FH1_TARGET}
     NAME "${_fh1_nro_name}"
     AUTHOR "KazekiKitten"
-    VERSION "0.2.0"
+    VERSION "1.0.0"
     ICON "${CMAKE_CURRENT_SOURCE_DIR}/icon.jpg")

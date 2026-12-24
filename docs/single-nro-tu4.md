@@ -2,7 +2,7 @@
 
 2026-12-24. Players get one `fh1nx.nro`. It runs the base game (0.0.0.10), or Title Update 4 (TU4) when the update's files
 are in `title-update-v4/`; base players lose nothing. Implemented as design B below, after the user's yes to its costs.
-**Nothing of it has run on a console**, and no session log shows the TU4 program ever starting on one.
+It runs on the console since 2026-12-24 and is in the release since v1.0.0 ([progress.md](progress.md)).
 
 ## How it works
 

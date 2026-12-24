@@ -41,12 +41,14 @@ rates depend a lot on where you drive, so each one says where it was taken.
 | 25. The command split back on, the audio on core 3, dynamic resolution (2026-11-16 to 20) | heavy races 3,000+ draws 14.2 -> 19.9-20.5 FPS; 1,500-2,000 draws 21.7 -> 26.0 FPS with dynamic resolution on |
 | 26. Release 0.2.0 against the current build, the same event | the Mustang vs Mustang event on a new save: 20.4 -> 22.2 FPS (dynamic resolution mostly off), 25.0 FPS with it on |
 | 27. The GPU found as the limit: the governor's floor, the draw count, the copies at the fill limit (2026-11-21 to 22) | low-draw scenes locked at 30.0 FPS; heavy races declared GPU-bound (the decoder line closed); the governor allowed to reach its floor for ~1 FPS (the scene pass is geometry-bound); copies measured at the console's fill limit, the copy engine retired, one duplicated resolve made free (0.43 ms a frame when it fires) |
+| 28-32. Baked variants, partial submits, the mosaic cache, priorities (2026-11-23 to 24) | 3,500+ draws 13.6 -> 18.4 FPS; the freeze once a minute gone |
+| 33. Waves 1-8: a leaner pipeline from end to end (2026-12-19 to 23) | 4,500-5,100 draws 44.4 -> 41.1 ms a frame (waves 6-8 alone) |
+| 34. Waves 9 and 10: the shader compiler, depth copies, prefetches (2026-12-24) | 4,500+ draws 41.1 -> 34.7 ms a frame |
+| 35. v1.0.0: Title Update 4 at the base game's speed, and one more round (2026-12-25) | the heaviest start grid 24.5 -> 27-28 FPS; most of free roam a steady 30 |
 
-Where it stands (2026-11-05, fh1nx-renut): at stock clocks in handheld mode, scenes with 1,500-2,800 draws run about
-49 ms a frame (17-25 FPS by load), light ones 24-28 FPS. Per frame, the renderer's command thread takes 35 ms (16 us
-a draw), the game's main thread 22 and its render thread 17. The GPU at 460.8 MHz is busy 36-42 ms a frame and,
-in the 1,500-1,750 draw scenes, idle only about 5 ms between works: it is close to being the limit again, and it caps
-those scenes near 25 FPS even with no CPU cost.
+Where it stands (v1.0.0, 2026-12-25, stock clocks, native 720p): scenes up to about 2,500 draws run at 30 FPS, 2,500-3,500
+at 30 with dips, 3,500 and up at about 27-29. Both sides are near the limit there: the GPU is busy about 30-34 ms a frame and the
+four cores are nearly full. A locked 30 FPS (p99 of 33.5 ms or less over a 10-minute drive) is not reached yet.
 
 ## 1. The GPU budget, before any renderer code
 
@@ -571,7 +573,70 @@ Console run **`Latest 46`** (`fh1nx_001.log`, 117 gameplay 10 s windows, ~22 min
   4. **GPU `34.0-35.8 ms` (exceeding 33.33 ms budget by ~1.7-2.4 ms):** `copies 4.21-4.79 ms` with **`0.00` swaps instead of copies** (because `DestinoColor`/`DestinoProfundidad` allocated oversized `1280x1280` / `1040x1040` textures instead of exact `1280x720` / `1024x1024`, preventing zero-copy whole-target & 3-band clearing swaps), `~64-71` fragment barriers/frame, software-bilinear `kFsCopiaEstirada`, separate full-screen `PintarSalida` pass after SMAA, and 1-slot lazy front cache missing FH1's double-buffered front targets (`1D728000` / `1C149000`).
   5. **System noise:** `DelayExecution(0)` yield storm (`2,070-3,389/s`) and 311 `XmaContext` warning log lines on Core 3.
 
-## What's next (`veinte47`)
+## 33. Waves 1-8: a leaner pipeline from end to end (2026-12-19 to 2026-12-23)
+
+- **Waves 1-3 (the first work after v0.3.0):** exact-size render targets, so more resolves are swapped instead of copied; uam patches 16-19;
+  less work a draw in the decoder and the recorder.
+- **Waves 4-8 ([PR 8](https://github.com/KazekiKitten/fh1-nx/pull/8)):** new passes over the generated code (values, fences,
+  interlocked operations, unaligned loads), the game's Direct3D register writes, physics and FMOD paths written natively, draws
+  handed over in chunks with their texture slots, the scene-cull threads at a higher priority.
+- Race windows of equal draws, wave 5 against wave 8: 3,500-4,000 draws 41.1 -> 38.4 ms, 4,000-4,500 42.7 -> 40.9, 4,500-5,100
+  44.4 -> 41.1. Heavy windows still had a p99 of 50-69 ms.
+
+## 34. Waves 9 and 10: the shader compiler, depth copies, prefetches (2026-12-24)
+
+[PR 12](https://github.com/KazekiKitten/fh1-nx/pull/12). What did it:
+
+- **Shaders:** uam patches 20-26 and three GLSL passes, for the same picture with fewer instructions. One form (a texture size
+  query with its level in RZ) passed every check on the PC and drew a black world on the console: a new instruction form needs the console.
+- **GPU:** depth resolves copied to R32F, the XDK's clear rectangles as real clears, nothing restored before a whole clear.
+- **CPU:** native versions of the main thread's most executed functions, 24 prefetch rules found by a search over recordings, one
+  compare for an indirect call, a new profile.
+
+| Draws a frame | Wave 8 | Wave 10 |
+|---|---|---|
+| 4,500 and up, whole frame | 41.1 ms (24.3 FPS) | 34.7 ms (28.8 FPS) |
+| 2,500-3,000, GPU | 33.3 ms | 28.0 ms |
+| 3,000-3,500, GPU | 33.4 ms | 29.7 ms |
+| 3,500-4,000, GPU | 33.9 ms | 30.8 ms |
+| 4,000-4,500, GPU | 36.0 ms | 33.3 ms |
+
+Averages of different drives: a guide, not a strict A/B.
+
+## 35. v1.0.0: Title Update 4 at the base game's speed, and one more round (2026-12-25)
+
+The first builds with Title Update 4 ran it without the base game's work: no profile, no passes, no natives, thread priorities that
+named the base game's addresses. At equal clocks it did 25.9 FPS where the base game did 29.9. It has the whole chain now.
+Then six changes, each modelled at 1-3 ms and measured together:
+
+- the headlight pools are cut to the light's depth range as well as its rectangle;
+- the recorder keeps a pixel shader's textures across frames (about 440 -> 110 full texture binds a frame in the replay);
+- the decoder replays Direct3D's window blocks as one state, evaluated once a tile;
+- the code that runs sits in one range, mapped in 2 MB blocks;
+- the crowd's shadow loop is native;
+- the car physics' natives and larger steps work in Title Update 4 too.
+
+**The same start grid, car standing** (the race "Brembo Midnight Blast", stock clocks, native 720p):
+
+| Build | Program | Draws | FPS | GPU |
+|---|---|---|---|---|
+| before the six changes | Title Update 4 | 4,260 | 24.5 | 36.2 ms |
+| v1.0.0 | base game | 4,310-4,340 | 27.7-28.4 | 32.7-33.3 ms |
+
+**Drives by draws a frame** (medians of 10 s reports, stock clocks):
+
+| Draws a frame | Title Update 4 (race and roaming, 8 min): FPS, p99 | Base game (race start and night festival, 14 min): FPS, p99 | GPU, both |
+|---|---|---|---|
+| 800-1,499 | 30.0, 33.5 ms | 30.0, 33.4 ms | 18-27 ms |
+| 1,500-1,999 | 30.0, 33.6 ms | 30.0, 33.6 ms | 26-27 ms |
+| 2,000-2,499 | 30.0, 35.2 ms | 30.0, 33.6 ms | 26-29 ms |
+| 2,500-3,499 | 29.9, 45.1 ms | 29.7, 46.9 ms | 28-30 ms |
+| 3,500 and up | 28.2, 48.6 ms | 28.0, 46.3 ms (2 reports) | 30-34 ms |
+
+The scenes differ between the drives, so compare rows, not builds. Draws alone do not make two scenes equal: a reflection draw costs
+much less than a scene draw.
+
+## What was next after `veinte46` (kept for the record)
 
 See `docs/opt-plan-veinte47.md` for the 4-batch audited optimization push targeting **locked 30.0 FPS across all scenes including 3,500-4,145+ draw heavy races** with **zero picture quality compromise** and **zero game-logic risk**:
 - **Batch 1 (Compiler Starvation & `CacheMosaico` Turbo):** Lower background compiler priority `0x2B -> 0x30` (temporary `0x2B` boost only during synchronous blocking compiles) and pass `urgente = false` on all async `Encolar` calls; replace `XXH3` in `HuellaBufferMosaico` with ARM64 hardware CRC32C (`__crc32cd`/`__crc32d`) + guarded sampled/interval verification + cached `host_ptr` + host-endian `PacketWriteRegistersHost` replay (eliminating double byte-swaps).

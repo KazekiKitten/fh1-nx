@@ -51,19 +51,18 @@ DXC_SRC=... DXC_BUILD=... tools/installer_wasm/link_dxc_wasm.sh   # dxc (the DXC
 
 ## A new release
 
-A release is a GitHub release of this repository: `fh1-nx-<version>.zip` (`fh1-nx/` with the NRO, the three shader
-files, `fh1nx.toml` and `game_root/PUT_YOUR_GAME_FILES_HERE.txt`), the same files loose, and `SHA256SUMS.txt`
-(staged in `out/release/<version>/` with NOTES.md). The NRO goes out with the shader files it was tested with (since
-v0.2.0 the banjo-nx passes package `out/switch/shaders_p2/deko3d_glsl.bin`, its cache
-`out/switch/dksh_p2/shadercache_dksh.bin`, and `out/switch/shaders/fh1_shaders.nfsspv`). `fh1nx.toml` is
-`cat app/fh1_switch.toml app/fh1_release.toml`: what the game writes on its first start, plus the settings the release
-was tested with. The installer page already writes `title-update-v4/`. It needs nothing for a release; only a new supported disc changes its manifest.
+A release is a GitHub release of this repository. Since v1.0.0 it is one zip, `fh1-nx-v1.zip`: a folder `fh1-nx/` with the NRO,
+the three shader files, `fh1nx.toml` and `cache/` (`fh1_dksh.bin` and `fh1_variants.txt` of the console that tested it; never
+`vfs_index_*.bin`, which lists that console's own files), staged in `out/release/<version>/`. The NRO goes out with the shader files
+it was tested with. `fh1nx.toml` is `cat app/fh1_switch.toml app/fh1_release.toml`: what the game writes on its first start, plus the
+settings the release was tested with, `log_level = "warn"` and the measuring tools off. Keep `switch_profile_stacks = false` in it: the
+program's own default is true, and the stack sampler costs speed. The version in the homebrew menu is `VERSION` in `app/CMakeLists.txt`.
+The installer page already writes `title-update-v4/`. It needs nothing for a release; only a new supported disc changes its manifest.
 
 **Title Update 4 in the release's NRO** ([single-nro-tu4.md](single-nro-tu4.md)), two things to do:
 
-1. **The default.** Until Title Update 4 has passed a drive on a real console, a public release ships with it off: set
-   `kTitleUpdateDefault` to `"off"` in `app/src/fh1_tu4_launch_core.h`. That one line is the only place the default is set
-   (the repository has `"auto"`, for the console test). Everything reads it: the start, the setting and the menu.
+1. **The default** is `"auto"` since v1.0.0: Title Update 4 passed its drives on a real console. `kTitleUpdateDefault` in
+   `app/src/fh1_tu4_launch_core.h` is the only place it is set; the start, the setting and the menu read it.
 2. The NRO is `out/single/fh1nx.nro` from `tools/switch/build_single_nro.sh`, not the one in the base build folder. Keep
    **both** ELFs of the build for crash reports (`fh1nx` and `fh1nx_v4`).
 
