@@ -4000,7 +4000,7 @@ changed: their profile is stale until a new capture.
   copied in the first 8 frames of a run (`EsFormaDePintura`, `RachaPintura`), and a missing shader is waited for while such a picture is made.
   Driving resolves none of those shapes, so no cost there. The user's five pictures are from 2026-12-18, before the texture eviction and
   `ResueltaPisada` fixes: the lost minimap fits the latter (depth data shown as a picture); the black scene is not explained.
-- 2026-12-25, **paint shop, layer editor: the lower half is black** (not fixed in single3; cause found later, see below). Seen live on single2: rows 360-719
+- 2026-12-25, **paint shop, layer editor: the lower half is black** (cause found later the same day, see below; the fix is in single3). Seen live on single2: rows 360-719
   over the full width are one flat (5,5,5), the interface is drawn right on top. What was ruled out: a panel of the game's own (scene
   `506_C_LIV_LAYER_SELECT`: every quad was listed, none is an upright black one of that size) and our tile borders (360 is not a multiple of 16).
   Whether the console's own picture has it is unknown: no footage found. Suspects, unproven: a partial clear or a resolve of 1280x360 that hits
