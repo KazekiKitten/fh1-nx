@@ -901,8 +901,19 @@ void Presentacion::Crear(Dispositivo& disp, uint32_t ancho, uint32_t alto, uint3
   const uint32_t alineacion = dkImageLayoutGetAlignment(&disposicion);
   const uint32_t bytes = Alinear(uint32_t(dkImageLayoutGetSize(&disposicion)), alineacion);
   Registro("[dk] creating the swapchain: %u RGBA8 images of %ux%u", kImagenes, ancho, alto);
-  memoria_ = disp.CrearBloque(kImagenes * bytes, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image,
-                              "swapchain images");
+  // Switch Frame Tap finds the swapchain as the memory map entry of exactly its size (docs/switch-frame-tap.md). The kernel
+  // joins neighbouring GPU memory into one entry, so the block has memory the GPU never gets on both sides.
+  constexpr uint32_t kMargen = 64u << 10;
+  const uint32_t total = Alinear(kImagenes * bytes, DK_MEMBLOCK_ALIGNMENT);
+  respaldo_ = memalign(kMargen, total + 2 * kMargen);
+  void* const memoria = respaldo_ ? static_cast<uint8_t*>(respaldo_) + kMargen : nullptr;  // null: deko3d's own
+  memoria_ = disp.CrearBloque(total, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "swapchain images", memoria);
+  MemoryInfo info{};
+  u32 pagina = 0;
+  if (memoria && R_SUCCEEDED(svcQueryMemory(&info, &pagina, reinterpret_cast<u64>(memoria)))) {
+    Registro("[dk] swapchain block: %u bytes, memory map entry %llu bytes (equal: Switch Frame Tap can find it)", total,
+             static_cast<unsigned long long>(info.size));
+  }
   const DkImage* imagenes[kImagenes];
   for (uint32_t i = 0; i < kImagenes; ++i) {
     dkImageInitialize(&imagenes_[i], &disposicion, memoria_, i * bytes);
@@ -922,8 +933,10 @@ void Presentacion::Destruir() {
   }
   disp_->DestruirCadena(cadena_);
   disp_->DestruirBloque(memoria_);
+  std::free(respaldo_);
   cadena_ = nullptr;
   memoria_ = nullptr;
+  respaldo_ = nullptr;
   ventana_ = nullptr;
 }
 

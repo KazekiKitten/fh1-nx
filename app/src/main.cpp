@@ -41,6 +41,11 @@ REXCVAR_DEFINE_BOOL(fh1_prefetch_selftest, true, "FH1",
                     "handling (set false on Ryujinx)")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 extern "C" uint32_t RexSpecLoadSelfTest(void);
+// The game runs on handled faults, and libnx hands none to the program while a debugger is attached unless this is set.
+// Switch Frame Tap and Atmosphere's cheats attach as one. "used": the SDK reads it from assembly, which LTO cannot see.
+extern "C" {
+__attribute__((used)) uint32_t __nx_exception_ignoredebug = 1;
+}
 #endif
 
 namespace {
