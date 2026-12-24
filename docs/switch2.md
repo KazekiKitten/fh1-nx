@@ -204,6 +204,9 @@ As of 2026-12-23, with FH1-nx's changes up to its commit `5d2c685` (v0.3.0 and p
 with the screen at 120 Hz and a variable refresh rate. The menus ran at 120 FPS, and races between 40 and 56, with 14 to
 15 ms of GPU work a frame.
 
+The route to the festival appears after resuming a save made during the opening's drive (`sub_828D8AB0` in
+`app/src/fh1_guest_fixes.cpp`).
+
 **On the PC**, with the current code:
 
 - the whole program compiles and links, and `check_binary.py` finds no undefined symbols, no system call the console refuses
@@ -216,8 +219,6 @@ with the screen at 120 Hz and a variable refresh rate. The menus ran at 120 FPS,
 **Not checked on a console yet:**
 
 - the frame rates since the merge;
-- the route to the festival after resuming a save made during the opening's drive (`sub_828D8AB0` in
-  `app/src/fh1_guest_fixes.cpp`);
 - glitches and long sessions, which nobody has looked at closely.
 
 The newest `logs/fh1nx_NNN.log` has the frame times and any error.
