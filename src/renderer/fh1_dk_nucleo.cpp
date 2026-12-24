@@ -964,6 +964,13 @@ void Presentacion::Crear(Dispositivo& disp, uint32_t ancho, uint32_t alto, uint3
 #endif
 }
 
+void Presentacion::PonerIntervalo(uint32_t intervalo) {
+  if (intervalo != intervalo_) {
+    intervalo_ = intervalo;
+    dkSwapchainSetSwapInterval(cadena_, intervalo);
+  }
+}
+
 void Presentacion::Destruir() {
   if (!cadena_) {
     return;

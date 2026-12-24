@@ -45,10 +45,13 @@ class MenuFh1 {
   void Instalar();
   // UI thread: closes the open menu, or opens the settings menu (the host UI and the config on first use).
   void Alternar();
+  // UI thread: turns input_right_stick_triggers on or off, saves it and says so on screen (L + R + right stick click).
+  void AlternarGatillosStick();
   // UI thread: opens a Forza Live Social screen directly in HostUi (Friends/Chat/Clubs/Invites).
   void AbrirSocial(int page);
 
  private:
+  bool CargarConfig();  // fh1nx.toml as it is on the card now
   bool AsegurarHostUi();
   rex::ReXApp& app_;
   Partes partes_;

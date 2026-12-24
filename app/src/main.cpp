@@ -13,6 +13,8 @@
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
+#include <rex/input/device_assignment.h>
+#include <rex/input/input_system.h>
 #include <rex/logging.h>
 #include <rex/rex_app.h>
 #include <rex/ui/imgui_dialog.h>
@@ -68,6 +70,15 @@ class Fh1NxApp : public rex::ReXApp {
       config.graphics = std::make_unique<fh1nx::Deko3dGraphicsSystem>();
       REXLOG_INFO("graphics: deko3d renderer");
     }
+    // Every controller plays as user 0, the only one signed in (as PinyonShiftApp::OnPreSetup does): with the SDK's
+    // one user a pad, a Pro Controller connected beside the handheld's Joy-Cons was user 1 and got NO GAMER PROFILES.
+    config.input_factory = [base = config.input_factory](bool tool_mode) {
+      auto input = base(tool_mode);
+      if (auto* system = dynamic_cast<rex::input::InputSystem*>(input.get())) {
+        system->SetDeviceAssignment(std::make_unique<rex::input::SharedAssignment>());
+      }
+      return input;
+    };
   }
 
   // Without --game_data_root: game_root/ next to the NRO (sdmc:/switch/fh1-nx/game_root), the folder itself or only

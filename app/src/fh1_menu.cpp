@@ -23,6 +23,8 @@
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
 
+REXCVAR_DECLARE(bool, input_right_stick_triggers);  // the SDK's switch_input_driver.cpp
+
 REXCVAR_DEFINE_BOOL(fh1_menu_combo, true, "FH1",
                     "The controller chord pad_chord_game_menu (L + R + Minus) opens the settings menu anywhere; B or "
                     "RESUME closes it (the pause menu's SETTINGS row opens it too: pinyon_shift_pause_settings)")
@@ -38,6 +40,7 @@ MenuFh1::~MenuFh1() {
   if (combo_registrado_) {
     rex::ui::UnregisterBind("bind_game_menu");
   }
+  rex::ui::UnregisterBind("bind_stick_triggers");
   PinyonShiftSetPauseSettingsHandler(nullptr);
   host_ui_.reset();  // before the drawer and the presenter go
 }
@@ -65,9 +68,37 @@ void MenuFh1::Instalar() {
     });
     combo_registrado_ = true;
   }
+  // The SDK's input driver presses F8 for L + R + right stick click.
+  rex::ui::RegisterBind("bind_stick_triggers", "F8", "Right stick as analog triggers", [this] {
+    if (rex::ui::Window* window = partes_.window()) {
+      window->app_context().CallInUIThreadDeferred([this] { AlternarGatillosStick(); });
+    }
+  });
   pinyon_shift::ui::ApplyMasterVolume();
   rex::cvar::RegisterChangeCallback("pinyon_shift_master_volume",
                                     [](std::string_view, std::string_view) { pinyon_shift::ui::ApplyMasterVolume(); });
+}
+
+bool MenuFh1::CargarConfig() {
+  if (!config_) {
+    config_ = std::make_unique<pinyon_shift::config::HostConfig>(config_path_);
+  }
+  return config_->Load();
+}
+
+void MenuFh1::AlternarGatillosStick() {
+  const char* const valor = REXCVAR_GET(input_right_stick_triggers) ? "false" : "true";
+  rex::cvar::SetFlagByName("input_right_stick_triggers", valor);
+  bool guardado = CargarConfig();
+  if (guardado) {
+    config_->Set("input_right_stick_triggers", valor);
+    guardado = config_->Save();
+  }
+  REXLOG_INFO("[menu] input_right_stick_triggers = {}{}", valor, guardado ? "" : " (NOT saved to fh1nx.toml)");
+  if (AsegurarHostUi()) {
+    host_ui_->ShowToast("RIGHT STICK TRIGGERS", REXCVAR_GET(input_right_stick_triggers) ? "ON" : "OFF",
+                        guardado ? "L + R + RIGHT STICK CLICK" : "COULD NOT WRITE FH1NX.TOML ON THE SD CARD", nullptr);
+  }
 }
 
 bool MenuFh1::AsegurarHostUi() {
@@ -84,10 +115,7 @@ bool MenuFh1::AsegurarHostUi() {
     REXLOG_WARN("[menu] presentation is not ready yet");
     return false;
   }
-  if (!config_) {
-    config_ = std::make_unique<pinyon_shift::config::HostConfig>(config_path_);
-  }
-  if (!config_->Load()) {
+  if (!CargarConfig()) {
     return fallar(("cannot read " + config_path_.string()).c_str());
   }
   if (!host_ui_) {
