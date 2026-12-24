@@ -2,6 +2,7 @@
 
 #include "fh1_dk_nucleo.h"
 
+#include "fh1_dk_memoria_control.h"
 #include "fh1_dk_trozo.h"
 
 #include <rex/cvar.h>
@@ -146,6 +147,14 @@ void Dispositivo::Crear(bool zcull) {
   DkDeviceMaker dm;
   dkDeviceMakerDefaults(&dm);
   dm.cbDebug = ManejarMensaje;
+#if !defined(__SWITCH2__)
+  // deko3d's own two functions, except inside a MemoriaControl::Uso. drako3d keeps its own.
+  dm.cbAlloc = [](void*, size_t alineacion, size_t bytes, void** salida) {
+    *salida = MemoriaControl::Pedir(alineacion, bytes);
+    return *salida ? DkResult_Success : DkResult_OutOfMemory;
+  };
+  dm.cbFree = [](void*, void* memoria) { MemoriaControl::Soltar(memoria); };
+#endif
   dm.flags = DkDeviceFlags_OriginUpperLeft | DkDeviceFlags_DepthZeroToOne;
   dispositivo_ = dkDeviceCreate(&dm);
 

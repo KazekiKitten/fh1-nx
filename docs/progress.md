@@ -4027,3 +4027,7 @@ changed: their profile is stale until a new capture.
   that empty scissor and `CalcularEncuadre` dropped it. Now such a draw takes its viewport's rectangle (`fh1_dk_tijera.h`, `tijera_test`; the log
   says "cause 69" once). `f7c7703` does not cover this. Known limit: a game scissor rectangle inside a viewport that starts below the first
   row is not known there, so that draw is cut to the viewport only.
+- 2026-12-25, PRs #16 and #19 (santiagax99) merged into `main`, and `main` into `settings-menu`. #16: our branch had the same line already. #19:
+  deko3d 0.5.0's `CmdBuf::clear` keeps only the newest 1 KB control chunk and forgets the others (confirmed in the disassembly of the installed
+  library; drako3d's splices the whole list). Frame generation's 100 dispatches lost about 22 MB a minute, which fits issue #15's "frame generation
+  goes off by itself". Its list now has its own pool. The renderer's own lists fit in one chunk and lose nothing. Part of single3.
