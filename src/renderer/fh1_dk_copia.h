@@ -41,6 +41,14 @@ struct UltimaCopia {
     dy = c.dy;
     escala = c.escala;
   }
+  // The image still holds, texel for texel from 0,0, what the depth target `serie_z` holds: a whole copy of it, not
+  // written since, and no depth written into the target since (`escritura_z`: its last depth write).
+  bool SigueComo(uint64_t serie_destino, uint64_t escritura_destino, uint64_t serie_z, uint64_t escritura_z,
+                 uint32_t ancho_z, uint32_t alto_z) const {
+    return viva && destino_serie == serie_destino && destino_escritura == escritura_destino && origen == serie_z &&
+           escritura_z <= origen_escritura && !x0 && !y0 && !dx && !dy && ancho >= ancho_z && alto >= alto_z &&
+           escala == 1.0f;
+  }
 };
 
 }  // namespace fh1::nativo

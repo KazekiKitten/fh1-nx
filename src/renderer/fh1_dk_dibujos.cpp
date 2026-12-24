@@ -223,7 +223,8 @@ constexpr uint64_t kHuellaCielo = 0x28AA3CDAC6C19705ull;
 constexpr uint32_t kIndicesDomoCielo = 480;
 // fh1_dk_recorte_faros: the cars' headlight pools on the road (PS n54). The game draws each light as a full-screen
 // triangle; the shader writes exp2(-cookie * colour * ramp(|L| / range) * att) with blend src * dst, which is 1 (no
-// change) outside the light's frustum. The scissor is cut to that frustum's screen rectangle.
+// change) outside the light's frustum. The scissor is cut to that frustum's screen rectangle, and the depth bounds test
+// to its depth range where the pass can have the scene's depth.
 constexpr uint64_t kHuellaFaroProyectado = 0x032DEA5937773AFFull;
 // W4-2: cubemap mip downsample shader (n1479): samples tex0 (VistaDeSliceCubo s) and writes slice s+1.
 constexpr uint64_t kHuellaCuboMip = 0x600CF8C0A970DD2Dull;
@@ -233,9 +234,10 @@ constexpr uint64_t kHuellaCuboMip = 0x600CF8C0A970DD2Dull;
 // L = M view + t with rows c3 (x), c2 (y), c4 (z); lit only where L.z > c5.w, |L.x c5.y| <= L.z, |L.y c5.x| <= L.z
 // (the cookie clamps to a black border) and |L| < 1 / c6.y (the ramp's last texel is 0). False: no safe rectangle
 // (the frustum reaches behind the camera, or a constant is not as expected), the draw keeps its scissor.
+// limites_z: the stored depths (reversed: near is 1) the frustum spans, from the same z.
 // Why RectanguloFaro refused: the report breaks down the full-screen headlight passes by cause.
 enum class MotivoRecorteFaro : uint8_t { kOk, kConstantes, kDet, kVte, kDetrasCamara, kVacia };
-bool RectanguloFaro(const uint32_t* r, float rect[4], MotivoRecorteFaro& motivo) {
+bool RectanguloFaro(const uint32_t* r, float rect[4], float limites_z[2], MotivoRecorteFaro& motivo) {
   auto c = [r](uint32_t n, uint32_t k) { return Flotante(r[kRegConstantesPs + n * 4 + k]); };
   const float c0x = c(0, 0), c0y = c(0, 1), c0z = c(0, 2), c0w = c(0, 3);
   const float rango = c(6, 1) > 0.0f ? 1.0f / c(6, 1) : 0.0f;
@@ -289,8 +291,9 @@ bool RectanguloFaro(const uint32_t* r, float rect[4], MotivoRecorteFaro& motivo)
     }
   }
   constexpr float kZMin = 1e-3f;
-  float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0;
+  float x0 = std::numeric_limits<float>::max(), y0 = x0, x1 = -x0, y1 = -x0, z0 = x0, z1 = 0.0f;
   auto proyecto = [&](const float p[3]) {
+    z0 = std::min(z0, p[2]), z1 = std::max(z1, p[2]);
     const float nx = p[0] / (p[2] * c0x) + c(1, 0), ny = p[1] / (p[2] * c0y) + c(1, 1);
     const float wx = nx * sx + ox, wy = ny * sy + oy;
     x0 = std::min(x0, wx), x1 = std::max(x1, wx), y0 = std::min(y0, wy), y1 = std::max(y1, wy);
@@ -327,6 +330,9 @@ bool RectanguloFaro(const uint32_t* r, float rect[4], MotivoRecorteFaro& motivo)
   }
   // Two pixels around it: the half-pixel centre and rounding.
   rect[0] = x0 - 2.0f, rect[1] = y0 - 2.0f, rect[2] = x1 + 2.0f, rect[3] = y1 + 2.0f;
+  // 1 % and 5 cm around it: float error of both sides (the light fades to 0 at its ends, so nothing visible is near).
+  limites_z[0] = std::clamp(c0w / (z1 * 1.01f + 0.05f) + 1.0f - c0z, 0.0f, 1.0f);
+  limites_z[1] = z0 > 0.1f ? std::clamp(c0w / (z0 * 0.99f - 0.05f) + 1.0f - c0z, 0.0f, 1.0f) : 1.0f;
   motivo = MotivoRecorteFaro::kOk;
   return true;
 }
@@ -3146,6 +3152,24 @@ void RenderDk::RefrescarCalientes() {
   if (necesarios > rebanada) {
     return Rechazar(13, "draw larger than the upload ring");
   }
+  // fh1_dk_recorte_faros: the pool samples a copy of the depth target the game leaves bound (its own tests are off). While
+  // that target still holds the copied depth, the pass takes it, for the depth bounds test below.
+  if (hot_.recorte_faros && ps && ps->shader->huella == kHuellaFaroProyectado && claves[0] && !claves[4] && n_texturas &&
+      muestras_pase == 1 && !en_oclusion) {
+    const uint32_t info = r[gr::XE_GPU_REG_RB_DEPTH_INFO];
+    const uint64_t base = info & 0xFFF, formato = (info >> 16) & 0x1;
+    const auto z = profundidades_.find((base << 20) | (formato << 16) | pitch);
+    const auto copia = resueltas_.find(r[kRegFetch + 1] & 0x1FFFF000);
+    if (z != profundidades_.end() && copia != resueltas_.end() && !z->second.contenido_invalido &&
+        !z->second.borrado_pendiente && z->second.escala == escala_muestras) {
+      const ImagenDk& t = copia->second.imagen;
+      if (t.EsZ() && t.serie == SerieDeRanura(texturas_ptr[0] & 0xFFFFFu) && t.escala == z->second.escala &&
+          t.ultima_copia.SigueComo(t.serie, t.escritura, z->second.serie, z->second.escritura_z, z->second.ancho,
+                                   z->second.alto)) {
+        claves[4] = (uint64_t(1) << 62) | (base << 24) | (formato << 16) | pitch;
+      }
+    }
+  }
   const bool cambio_pase = !g_.pase_valido ||
                            ((g_.pase[0] ^ claves[0]) | (g_.pase[1] ^ claves[1]) | (g_.pase[2] ^ claves[2]) |
                             (g_.pase[3] ^ claves[3]) | (g_.pase[4] ^ claves[4])) != 0 ||
@@ -3303,6 +3327,8 @@ void RenderDk::RefrescarCalientes() {
   const float* viewport = encuadre_viewport_;
   const EncuadreRenut& renut = encuadre_renut_;
   DkScissor tijera = encuadre_tijera_;
+  float limites_z[2] = {};
+  bool con_limites_z = false;
   // fh1_dk_recorte_faros: a headlight pool's pass only over its light's frustum (the cached framing keeps the game's
   // scissor; only this draw's is cut). Guarded by what makes it exact: the cookie clamps to a black border, the ramp's
   // last texel is 0, blend src * dst, no window offset. The rectangle is in guest pixels; the pass may be scaled (dynamic
@@ -3331,7 +3357,7 @@ void RenderDk::RefrescarCalientes() {
       ++faros_galleta_;
     } else if (!rampa_a_cero) {
       ++faros_rampa_;
-    } else if (RectanguloFaro(r, rect, motivo)) {
+    } else if (RectanguloFaro(r, rect, limites_z, motivo)) {
       const float e = pase_escala_;
       const int32_t margen = e == 1.0f ? 0 : 1;
       const int32_t x0 = std::max(int32_t(tijera.x), int32_t(std::floor(rect[0] * e)) - margen);
@@ -3345,6 +3371,8 @@ void RenderDk::RefrescarCalientes() {
       }
       faros_pixeles_ahorrados_ += uint64_t(tijera.width) * tijera.height - uint64_t(x1 - x0) * (y1 - y0);
       tijera = DkScissor{uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0)};
+      con_limites_z = claves[4] != 0;
+      faros_con_z_ += con_limites_z;
     } else {
       ++faros_sin_recorte_;
       switch (motivo) {
@@ -3829,7 +3857,7 @@ void RenderDk::RefrescarCalientes() {
     bool temprana = false;
     if (z_temprana && claves[4] && !(ps->salidas & 0x10)) {
       const bool sin_stencil = !(control_profundidad & 0x1) || stencil_inerte;
-      if (prueba_z_dibujo && !escribe_z_dibujo && sin_stencil && !en_oclusion) {
+      if ((prueba_z_dibujo && !escribe_z_dibujo && sin_stencil && !en_oclusion) || con_limites_z) {
         temprana = true;
       } else if (hot_.z_temprana_opacos && (prueba_z_dibujo || !sin_stencil) && !info_ps->descarta_glsl &&
                  !info_ps->escribe_z_glsl && compartidas[kPalabraFuncionAlfa] == 7u &&
@@ -4998,6 +5026,9 @@ void RenderDk::RefrescarCalientes() {
   }
 
   // --- The draw
+  if (con_limites_z) [[unlikely]] {
+    dkCmdBufSetDepthBounds(cmd, true, limites_z[0], limites_z[1]);
+  }
   if (es_cielo) {
     // Deferred: its state is what g_ holds now; its buffers stay in this slot's ring until the work is submitted, and
     // the work is not closed with it pending (CerrarTrabajo emits it).
@@ -5156,6 +5187,9 @@ void RenderDk::RefrescarCalientes() {
     }
     ++dibujos_en_pase_;
   }
+  if (con_limites_z) [[unlikely]] {
+    dkCmdBufSetDepthBounds(cmd, false, 0.0f, 1.0f);
+  }
   ++dibujados_;
   if (es_cubo_mip_directo) {
     // Already synchronized against cubo_mip_img->serie before binding the slice RT.
@@ -5212,7 +5246,7 @@ void RenderDk::RefrescarCalientes() {
                       peligros_pase_escrito_serie_ != g_.pase_serie);
     for (ImagenDk* destino : imagenes_pase_) {
       if (destino) {
-        Escribio(*destino);
+        Escribio(*destino, destino != imagenes_pase_[4] || escribe_z_dibujo);
         if (registrar_escrituras) {
           peligros_.RegistrarEscrituraNoCopia(destino->serie);
         }
