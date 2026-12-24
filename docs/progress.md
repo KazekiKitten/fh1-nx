@@ -4000,3 +4000,22 @@ changed: their profile is stale until a new capture.
   copied in the first 8 frames of a run (`EsFormaDePintura`, `RachaPintura`), and a missing shader is waited for while such a picture is made.
   Driving resolves none of those shapes, so no cost there. The user's five pictures are from 2026-12-18, before the texture eviction and
   `ResueltaPisada` fixes: the lost minimap fits the latter (depth data shown as a picture); the black scene is not explained.
+- 2026-12-25, **paint shop, layer editor: the lower half is black** (open, cause not found, not fixed in single3). Seen live on single2: rows 360-719
+  over the full width are one flat (5,5,5), the interface is drawn right on top. What was ruled out: a panel of the game's own (scene
+  `506_C_LIV_LAYER_SELECT`: every quad was listed, none is an upright black one of that size) and our tile borders (360 is not a multiple of 16).
+  Whether the console's own picture has it is unknown: no footage found. Suspects, unproven: a partial clear or a resolve of 1280x360 that hits
+  the scene's target (`BorradoDeBanda` had such a bug before). Next: `fh1_capture_every = 900` on that screen; the trace lists every resolve and
+  clear of a frame, and the saved resolved textures show the stage where the half is lost.
+- 2026-12-25, `feature/lighting-tab` merged: LIGHTING page in the settings menu (saturation, contrast, brightness, gamma, temperature). Part of single3.
+- 2026-12-25, **the paint shop's log (fh1nx_052, single2) refutes (1) above and shows three real faults.** The shadow mask was never given up in
+  that session (only `1D728000`, a real load, and the shadow map `1D6C5000`, twice). What the log does show:
+  (a) **Pieces.** FH1 makes a paint job from pieces: each side in bands of 160 rows (4x MSAA, 1632-1824 wide), then every side into the 2048x2048
+  (editor) or 1024x1024 layout. A piece's resolve gives its own address and the rows LEFT below it as the height (2048, 1536, 1024, 512); `Copiar`
+  only took a piece with the texture's full height, so each became a texture of its own and the side or layout kept its first band. Every such
+  resolve of the log fits a parent exactly (`PiezaDeTextura`, addresses in `frescura_test`). Same height at an x offset also exists (`1B7B9000` in
+  `1B7B0000`), but so do two storefront pictures a second apart (`1EF40000` over `1EF2D000`): there the parent must be 2 frames old at most.
+  (b) **The image heap ran out** (736 MB, 01:24:33; causes 8, 10 and 12 then grow in every visit, about 0.3 a frame in the editor): pieces were 285 of
+  the 529 MB of resolved textures made; sides' targets were as high as wide (now 768 rows, `kAltoCostado`); a resolved texture was never freed (now
+  `RecortarResueltas`, only with little room: idle 300 frames and its memory reused). (c) **k_8 resolves** were refused (cause 202): now R8, the red.
+  Also the first tile's scissor stopped at 720 rows, also in the 2048 layout: a target wider than the screen now gets its full height.
+  Not proven on the console: that the pink and the black half come from these. The pink fits (the car is painted from that layout).

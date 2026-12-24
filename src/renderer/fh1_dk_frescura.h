@@ -26,8 +26,8 @@ inline uint64_t PruebaDeFrescura(bool fresco, uint64_t fotograma) {
 inline constexpr uint32_t kFotogramasDestinoPropio = 30;
 
 // Whether a fetch of an old resolve is the game reading its own render target, not a texture it loaded there: the same
-// shape and format, and depth (never loaded) or resolved frame after frame. The shadow mask (1CE2D000) is not resolved in
-// the workshop but still sampled: read from memory it turned the car pink (2026-12-25). A car picture is resolved once.
+// shape and format, and depth (never loaded) or resolved frame after frame. The shadow map
+// (1D6C5000) was given up wrongly in the paint shop (2026-12-25). A car picture is resolved once.
 inline bool EsDestinoPropio(bool misma_forma, uint32_t formato_resuelta, uint32_t formato_fetch, uint32_t fotogramas_resuelta) {
   const bool profundidad = formato_resuelta == 22 || formato_resuelta == 23;  // k_24_8, k_24_8_FLOAT
   return misma_forma && formato_resuelta == formato_fetch &&

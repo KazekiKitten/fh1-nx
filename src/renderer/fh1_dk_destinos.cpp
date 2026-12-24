@@ -374,6 +374,10 @@ using deko::ContextoSalidaDeko3d;
 #endif
 
 constexpr uint32_t kAltoMaximoDestino = 2048;
+// FH1-nx: the targets wider than the screen are the sides of a car's paint, up to 1882x724, but for the 1600 shadow map and
+// the 2048 layout. As high as wide, a car's five sides took over 100 MB and the image heap ran out (2026-12-25).
+constexpr uint32_t kAltoCostado = 768;
+constexpr bool EsPitchDeCostado(uint32_t pitch) { return pitch > 1280 && pitch < 2048 && pitch != 1600; }
 constexpr uint32_t kRanuras = 3;
 // Read-backs per work slot: a frame has two of 64x64 (32 KB); room for 16 of them.
 constexpr uint32_t kBytesLecturaRanura = 256u << 10;
@@ -2706,6 +2710,8 @@ DkImageFormat FormatoResuelta(uint32_t formato) {
       return DkImageFormat_RGB10A2_Unorm;
     case uint32_t(xenos::ColorFormat::k_32_FLOAT):
       return DkImageFormat_R32_Float;
+    case uint32_t(xenos::ColorFormat::k_8):  // FH1-nx: a mask of the paint shop, the target's red
+      return DkImageFormat_R8_Unorm;
     // FH1-nx: the 16-bit formats. A resolve into k_16_16 / k_16_16_16_16 is not a raw copy: the Xenos unpacks the
     // target's value (-32..32 for the fixed-point targets), applies the exponent bias and packs it as an unsigned
     // fraction, saturated (copy_dest_number 0; masseffect-nx's me_fixed16_spirv.h from xenia's resolve.xesli). A
@@ -2892,7 +2898,9 @@ ImagenDk* RenderDk::DestinoColor(uint32_t base, uint32_t formato, uint32_t pitch
   // at exact 1280x720 saves ~45% VRAM per target and allows zero-copy image swaps with 1280x720 resolved textures.
   const uint32_t alto = (muestras > 1 || pitch == 1280u)
                             ? 720u
-                            : std::min(kAltoMaximoDestino, std::max<uint32_t>(720, (pitch + 15) & ~15u));
+                            : EsPitchDeCostado(pitch)
+                                  ? kAltoCostado
+                                  : std::min(kAltoMaximoDestino, std::max<uint32_t>(720, (pitch + 15) & ~15u));
   ImagenDk imagen;
   uint32_t flags = DkImageFlags_UsageRender | (muestras > 1 ? 0u : DkImageFlags_Usage2DEngine);
   if (REXCVAR_GET(fh1_dk_compresion_color)) {
@@ -2947,6 +2955,7 @@ ImagenDk* RenderDk::DestinoProfundidad(uint32_t base, uint32_t formato, uint32_t
   const uint32_t alto = (muestras > 1 || pitch == 1280u)
                             ? 720u
                             : (pitch == 1040u) ? 1024u
+                            : EsPitchDeCostado(pitch) ? kAltoCostado
                                                : std::min(kAltoMaximoDestino, std::max<uint32_t>(720, (pitch + 15) & ~15u));
   ImagenDk imagen;
   // Both guest depth formats (24-bit fixed and float) as D24S8, as the Vulkan path does on the console. No
@@ -3133,7 +3142,8 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
           ? DkImageFlags_UsageRender |
                         (REXCVAR_GET(fh1_dk_compresion_profundidad) ? DkImageFlags_HwCompression : 0u)
                   : DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine |
-                        (REXCVAR_GET(fh1_dk_compresion_color) ? DkImageFlags_HwCompression : 0u);
+                        (REXCVAR_GET(fh1_dk_compresion_color) && formato_host != DkImageFormat_R8_Unorm
+                             ? DkImageFlags_HwCompression : 0u);
   if (!CrearImagen(r.imagen, DkImageType_2D, formato_host, ancho, alto, 1, 1, flags, "resolved texture", 1, escala)) {
     if (destruir_previa) {
       DestruirImagen(imagen_previa);
@@ -3671,6 +3681,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
     uint32_t base_resuelta = 0;
     uint32_t pitch_destino = 0, alto_destino = 0;
     bool espera_lectura = false;
+    float escala_entera = 0.0f;  // not 0: a piece of a texture of that scale
     if ((info_destino >> 3) & 0x1) {
       Rechazar(3, "copy to a 3D or array texture: not yet");
     } else if (FormatoResuelta(formato_destino) == DkImageFormat_None) {
@@ -3681,7 +3692,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // The base in multiples of 32 texels (GetResolveInfo), 4 or 8 bytes each.
       const DkImageFormat fmt_destino = FormatoResuelta(formato_destino);
       const auto Log2Texel = [](DkImageFormat f) -> uint32_t {
-        return f == DkImageFormat_RGBA16_Float || f == DkImageFormat_RGBA16_Unorm ? 3 : 2;
+        return f == DkImageFormat_RGBA16_Float || f == DkImageFormat_RGBA16_Unorm ? 3 : f == DkImageFormat_R8_Unorm ? 0 : 2;
       };
       const uint32_t log2_texel = Log2Texel(fmt_destino);
       const uint32_t base_x = uint32_t(x0) & ~uint32_t(31);
@@ -3701,6 +3712,44 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // 96x64). nfsmw-nx's narrower texture was for its internal resolution, which FH1-nx does not have.
       uint32_t ancho_textura = pitch_destino;
       uint32_t base_textura = base & 0x1FFFFFFF;
+      // FH1-nx: a piece of a texture whose height is given as the rows left below it (PiezaDeTextura). FH1 makes a car's
+      // paint that way: each panel in bands, then every panel into the 2048x2048 or 1024x1024 layout. Each piece became a
+      // texture of its own and the layout kept its first band only (2026-12-25). A texture of its own at that address
+      // wins while it is the newer one; the same height says little, so then the whole texture has to be fresh (two car
+      // pictures of the storefront, a second apart, overlap like that).
+      {
+        const uint32_t destino = reg.rb_copy_dest_base & 0x1FFFFFFF;
+        const auto propia = resueltas_.find(base_textura);
+        const uint64_t propia_en = propia == resueltas_.end() ? 0 : propia->second.ultima_resolucion;
+        const bool sigue = propia != resueltas_.end() && propia->second.imagen.ancho == ancho_textura &&
+                           propia->second.imagen.alto == alto_destino && propia_en + 1 >= fotograma_;
+        const Resuelta* entera = nullptr;
+        uint32_t direccion_entera = 0, pieza_x = 0, pieza_y = 0;
+        for (auto it = resueltas_.begin(); !sigue && it != resueltas_.end(); ++it) {
+          const Resuelta& r = it->second;
+          uint32_t x, y;
+          if (it->first >= destino || r.imagen.EsZ() || r.pisada || r.formato_guest != formato_destino ||
+              r.imagen.ancho != ancho_textura || r.imagen.alto < alto_destino || r.ultima_resolucion < propia_en ||
+              (r.imagen.alto == alto_destino && r.ultima_resolucion + 2 < fotograma_) ||
+              (entera && (r.ultima_resolucion < entera->ultima_resolucion ||
+                          (r.ultima_resolucion == entera->ultima_resolucion && r.imagen.alto <= entera->imagen.alto))) ||
+              !PiezaDeTextura(destino - it->first, pitch_destino, r.imagen.alto, alto_destino, log2_texel, x, y)) {
+            continue;
+          }
+          entera = &r;
+          direccion_entera = it->first;
+          pieza_x = x;
+          pieza_y = y;
+        }
+        if (entera) {
+          base_textura = base_resuelta = direccion_entera;
+          alto_destino = entera->imagen.alto;
+          escala_entera = entera->imagen.escala;
+          dx = pieza_x + uint32_t(x0);
+          dy = pieza_y + uint32_t(y0);
+          ++piezas_resueltas_;
+        }
+      }
       // FH1-nx: a piece of a texture already resolved whole. FH1 resolves its scene in three 256-row tiles into one
       // texture (1C4E1000, 1280x720): each later tile's RB_COPY_DEST_BASE is the texture's base plus the tiled offset
       // of its first row (1C621000 = + row 256, 1C761000 = + row 512), so each became a texture of its own and the
@@ -3773,6 +3822,9 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         escala_destino = 1.0f;
       }
 #endif
+      if (escala_entera != 0.0f) {
+        escala_destino = escala_entera;  // or the whole texture would be made again for a narrow piece
+      }
       resuelta = ObtenerResuelta(base_textura, ancho_textura, alto_destino, formato_destino,
                                  (info_destino >> 24) & 0x1, false, SesgoDeCopia(info_destino), escala_destino);
       if (resuelta) {
@@ -3816,7 +3868,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
                       destino_render->ancho, destino_render->alto, pitch, fy1);
         }
       }
-      const bool encoger = !ms && cabe_ancho && cabe_alto &&
+      const bool encoger = !ms && cabe_ancho && cabe_alto && escala_entera == 0.0f &&
                            (pedido_ancho * 4 >= cabe_ancho * 5 || pedido_alto * 4 >= cabe_alto * 5);
       // fh1_nativo_frontal_perezoso: the whole scene to the front buffer of either of the last two Swaps, not read back.
       const int32_t maximo_lectura = REXCVAR_GET(fh1_nativo_leer_resueltas_texels);
@@ -5925,6 +5977,56 @@ bool RenderDk::CompilarCopiasMs() {
   return fs_copia_ms_valido_;
 }
 
+// FH1-nx: resolved textures whose memory the game has used for something else since: a newer resolve over it, or bytes of
+// its own (as in ResueltaPisada; a target of the driving frame is left out). They stayed for good, and each visit to the
+// paint shop left its pictures at other addresses.
+void RenderDk::RecortarResueltas() {
+  if (fotograma_ < siguiente_recorte_resueltas_) {
+    return;
+  }
+  siguiente_recorte_resueltas_ = fotograma_ + 60;
+  constexpr uint64_t kFotogramasInactiva = 300;
+  const auto fin = [](uint32_t base, const Resuelta& r) {
+    FormatoDk f;
+    const uint32_t bytes = FormatoDe(r.formato_guest, f) ? f.bytes : 4;
+    return uint64_t(base) + uint64_t((r.imagen.ancho + 31) & ~31u) * ((r.imagen.alto + 31) & ~31u) * bytes;
+  };
+  uint32_t soltadas = 0;
+  uint64_t bytes = 0;
+  for (auto it = resueltas_.begin(); it != resueltas_.end();) {
+    const uint32_t base = it->first;
+    Resuelta& r = it->second;
+    if (r.ultima_resolucion + kFotogramasInactiva >= fotograma_ || r.en_cubo_directo ||
+        (frontal_.pendiente && frontal_.resuelta == &r) || base == ultimos_frontales_[0] || base == ultimos_frontales_[1]) {
+      ++it;
+      continue;
+    }
+    bool muerta = !r.imagen.EsZ() && (r.fotogramas_racha < kFotogramasDestinoPropio || r.imagen.ancho > 1280) &&
+                  MuestraBajoResuelta(base, r) != r.muestra_memoria;
+    for (auto otra = resueltas_.begin(); !muerta && otra != resueltas_.end(); ++otra) {
+      muerta = otra->second.ultima_resolucion > r.ultima_resolucion && otra->first < fin(base, r) &&
+               base < fin(otra->first, otra->second);
+    }
+    if (!muerta) {
+      ++it;
+      continue;
+    }
+    OlvidarBandasDe(&r.imagen);
+    bytes += r.imagen.memoria.bytes;
+    DestruirImagen(r.imagen);
+    it = resueltas_.erase(it);
+    SombraMinimoResueltaEscrita(base);
+    ++soltadas;
+  }
+  if (soltadas) {
+    InvalidarResueltasRapida();
+    ++generacion_resueltas_;
+    ++generacion_texturas_;  // those addresses are sampled from the game's memory again
+    REXLOG_INFO("[deko3d] resolved textures: {} freed whose memory the game has reused ({:.1f} MB)", soltadas,
+                double(bytes) / 1048576.0);
+  }
+}
+
 // At the end of a Swap (nothing bound): the single-sample twins of the multisampled targets are freed. A twin whose
 // image a resolve without a copy gave away (contenido_invalido) stays: its bookkeeping points at it.
 void RenderDk::RecortarDestinosSiHaceFalta() {
@@ -5966,6 +6068,7 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
   };
   recortar(destinos_);
   recortar(profundidades_);
+  RecortarResueltas();
   if (soltados) {
     siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps, only after a trim that freed something
     std::fill(std::begin(claves_pase_previo_), std::end(claves_pase_previo_), uint64_t{0});

@@ -1300,6 +1300,11 @@ uint32_t RenderDk::CalcularEncuadre(const PeticionDibujo& p, uint32_t vte, uint3
   }
   if (p.primer_mosaico) {
     y1 = std::max(y1, int32_t(p.alto_destilado));
+    // A target wider than the screen is a car's paint (its sides, up to 1882x724, and the 2048x2048 layout): its tiles go
+    // on below the screen's 720 rows.
+    if (ancho_guest > 1280.0f) {
+      y1 = std::max(y1, int32_t(alto_guest));
+    }
   }
   // A screen-space draw's clip space spans the whole target: what a partly enabled transform would clip is cut by the
   // scissor instead.

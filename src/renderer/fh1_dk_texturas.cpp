@@ -830,7 +830,9 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
       // The emulation's copy swaps channels in memory (copy_dest_swap) and the fetch swizzle undoes it; here the copy
       // is image to image, so the swap goes into the host channels.
       prueba(true);
-      return VistaDe(*resuelta, swizzle, resuelta->intercambio_rb ? kSwizzleBGRA : kSwizzleRGBA);
+      return VistaDe(*resuelta, swizzle, resuelta->formato == DkImageFormat_R8_Unorm ? kSwizzleRRRR
+                                         : resuelta->intercambio_rb                  ? kSwizzleBGRA
+                                                                                     : kSwizzleRGBA);
     }
   }
   // Early fast-hit path for already-created, unchanged memory textures: avoids FormatoDe, 16-level mip layout
