@@ -5,7 +5,7 @@
 # Evidence and the rationale for every entry are recorded in the milestone
 # boundary reports under docs/research/.
 
-includes = ["fh1-post-processing.toml", "v4-additions.toml"]
+includes = ["fh1-post-processing.toml", "v4-additions.toml", "fh1-nx-codegen.toml", "fh1-nx-hot.toml", "fh1-nx-renut.toml", "fh1-nx-nonarg.toml"]
 
 # Microsoft CRT non-local jump pair. Keep these root keys before any table:
 # longjmp restores the host-side PPCContext captured at the setjmp call site.

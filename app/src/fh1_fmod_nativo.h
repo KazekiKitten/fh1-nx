@@ -24,6 +24,7 @@
 #include <rex/system/xmemory.h>
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_8301CC08);
 extern "C" REX_FUNC(__imp__sub_82FAE0B8);
@@ -749,7 +750,7 @@ inline void MixConnection(PPCContext& ctx, uint8_t* base) {
       ctx.r6.u64 = static_cast<uint32_t>(outch);
       ctx.r7.u64 = static_cast<uint32_t>(inch);
       ctx.r8.u64 = ramp_n;
-      ctx.lr = 0x82FAE140;
+      ctx.lr = FH1_ADDR(0x82FAE140);
       __imp__sub_82FAB740(ctx, base);
       ctx.r1.u32 = r1_orig;
       ctx.lr = saved_lr;
@@ -1101,7 +1102,7 @@ inline void MpegSynthWindow(PPCContext& ctx, uint8_t* base) {
   const int32_t stride = ctx.r5.s32;
   const uint32_t out_addr = ctx.r6.u32;
 
-  constexpr uint32_t kDecwinPtrAddr = 0x834DFAC8u;
+  constexpr uint32_t kDecwinPtrAddr = FH1_ADDR(0x834DFAC8u);
   const uint32_t decwin_base = L32(base, kDecwinPtrAddr);
   if ((b0_addr & 0xFu) != 0u || (decwin_base & 3u) != 0u || bo > 16u || stride <= 0) [[unlikely]] {
     __imp__sub_8302A1B8(ctx, base);

@@ -1,0 +1,14 @@
+# FH1-nx (2026-11-04): renut-nx's generator options (docs/codegen-enhancements.md there; the helpers are
+# rex/ppc/diet_ops.h, bit-identical lowerings). One line each; false gives the old form at the next codegen.
+
+# fctid / fctiw / fctidz as rex::ppc::fctid ... (frinti + fcvtzs). Also a CORRECTION: simde's portable conversion
+# rounded halves away from zero (0.5 -> 1) at FH1's 593 fctid sites; the 360 rounds in the current mode (to even).
+fcti_inline = true
+# fctiwz (1,492 sites) as fcvtzs plus a NaN select.
+fctiwz_inline = true
+# divw / divwu / divd / divdu as sdiv / udiv (defined for a zero divisor on AArch64) without the C guard's branch.
+div_inline = true
+# dcbt / dcbtst (498 sites) as the host's prefetch of the same address (RA|0) + RB. A hint: no value changes.
+dcbt_prefetch = true
+# The lwarx reservation as a C++ local instead of ctx.reserved.
+reserved_as_local = true

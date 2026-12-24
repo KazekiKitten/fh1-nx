@@ -33,6 +33,7 @@
 #pragma once
 
 #include "fh1_nativo_comun.h"
+#include "fh1_tu4_natives.h"
 
 namespace fh1::mezcla {
 
@@ -194,7 +195,7 @@ inline float Suma(const Biquad& k, float xin, float x1, float x2, float y1, floa
   return -std::fma(k.c596, y2, -t);
 }
 
-constexpr uint32_t kDesnormal = 0x832C1008;  // the shared offset
+constexpr uint32_t kDesnormal = FH1_ADDR(0x832C1008);  // the shared offset
 
 // What sub_82FCD580 would run: 0 the native can, 1 the copy must (6/8 channels all on, or overlaps). Writes nothing.
 template <typename M>

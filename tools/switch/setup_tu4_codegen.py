@@ -329,6 +329,25 @@ def extract_tu4_from_zip(zip_path: Path, pkg_dest: Path) -> Path:
         return pkg_dest
 
 
+def write_patched_headers(repo_root: Path, stage_dir: Path) -> None:
+    """The program headers as TU4 leaves them, for tools/codegen_post.sh --tu4 (see tools/switch/tu4_header.cpp)."""
+    sdk = Path(os.environ.get("REXSDK_DIR") or repo_root.parent / "sdk-fh1nx")
+    mspack = sdk / "thirdparty" / "libmspack" / "libmspack" / "mspack"
+    build = repo_root / "out" / "tmp"
+    build.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["gcc", "-c", "-O1", "-w", "-DHAVE_INTTYPES_H=1", "-DHAVE_STRING_H=1", f"-I{mspack}",
+                    str(mspack / "lzxd.c"), "-o", str(build / "lzxd.o")], check=True)
+    subprocess.run(["g++", "-std=c++20", "-O1", "-fpermissive", f"-I{mspack}",
+                    str(repo_root / "tools" / "switch" / "tu4_header.cpp"), str(build / "lzxd.o"),
+                    "-o", str(build / "tu4_header")], check=True)
+    patched = stage_dir / "patched"
+    patched.mkdir(exist_ok=True)
+    for xex in BASE_XEX_FILES:
+        subprocess.run([str(build / "tu4_header"), str(stage_dir / xex), str(stage_dir / (xex + "p")),
+                        str(patched / xex)], check=True)
+    print(f"Wrote TU4's program headers in {patched}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Stage FH1 Title Update 4 inputs and run ShiftGlue codegen.")
     parser.add_argument("--game-root", required=True, type=Path, help="Extracted FH1 USA 0.0.0.10 game_root directory")
@@ -418,6 +437,7 @@ def main() -> int:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
     print(f"Staged TU4 codegen inputs in {stage_dir}")
+    write_patched_headers(repo_root, stage_dir)
 
     # 5. Run or print ShiftGlue rexglue codegen
     rexglue = find_rexglue(args.rexglue, repo_root)
@@ -441,7 +461,7 @@ def main() -> int:
     if not rexglue:
         print(
             "NOTE: 'rexglue' binary not found automatically. Run the command above with your ShiftGlue "
-            "rexglue executable, then run tools/switch/build_title_v4.sh.",
+            "rexglue executable, then tools/codegen_post.sh --tu4 and tools/switch/build_title_v4.sh.",
             file=sys.stderr,
         )
         return 0
@@ -465,7 +485,7 @@ def main() -> int:
         )
 
     print("Title Update 4 codegen complete -> generated-v4/{default,speech,xmedia}")
-    print("Next step: tools/switch/build_title_v4.sh")
+    print("Next steps: tools/codegen_post.sh --tu4, then tools/switch/build_title_v4.sh")
     return 0
 
 

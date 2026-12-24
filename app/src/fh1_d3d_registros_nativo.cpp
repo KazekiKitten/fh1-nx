@@ -63,6 +63,7 @@ extern "C" REX_FUNC(sub_82450160) {
   fh1::d3d_registros::ProcesarListaComandos(ctx, base);
 }
 
+#if !FH1_IS_TITLE_UPDATE_V4  // TU4: fh1_crt_nativo.cpp replaces it
 extern "C" REX_FUNC(sub_82435E78) {
   if (!D3dRegistrosActivo()) [[unlikely]] {
     __imp__sub_82435E78(ctx, base);
@@ -70,6 +71,7 @@ extern "C" REX_FUNC(sub_82435E78) {
   }
   fh1::d3d_registros::CopiarConstantesShader(ctx, base);
 }
+#endif
 
 extern "C" REX_FUNC(sub_8243EB10) {
   if (!D3dRegistrosActivo()) [[unlikely]] {

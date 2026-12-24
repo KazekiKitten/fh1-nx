@@ -71,14 +71,6 @@ REXCVAR_DEFINE_STRING(fh1_title_update, fh1nx::tu4::kTitleUpdateDefault, "DLC",
 #define FH1_TU4_LAUNCHER 0
 #endif
 
-#if FH1_IS_TITLE_UPDATE_V4
-// Keep shared fh1nx.toml / Settings menu CVars registered cleanly when base-disc native override TUs are excluded.
-REXCVAR_DEFINE_DOUBLE(fh1_fisica_ia_factor, 1.0, "FH1",
-                      "AI vehicle physics step factor (base-disc native override; unused on TU4)");
-REXCVAR_DEFINE_INT32(fh1_audio_mezcla_hz, 48000, "FH1",
-                     "FMOD mix sample rate in Hz (base-disc override; unused on TU4)");
-#endif
-
 namespace fh1nx::dlc {
 namespace {
 

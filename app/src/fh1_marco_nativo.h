@@ -26,6 +26,7 @@
 #endif
 
 #include "fh1_nativo_comun.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_824E3B38);
 extern "C" REX_FUNC(__imp__sub_82462098);
@@ -71,7 +72,7 @@ inline void MezclarTablasColor(PPCContext& ctx, uint8_t* base) {
   const float w1 = float(ctx.f1.f64), w0 = float(ctx.f2.f64), w2 = float(ctx.f3.f64);
   // The first call also builds a constant (its guard bit); weights this small keep every value finite, so the guest's
   // min / max / pack order for NaN never matters.
-  if (!PPCFPSCRRegister::FixedMode() || !(L32(MemGuest{base}, 0x832E2960u) & 1) ||
+  if (!PPCFPSCRRegister::FixedMode() || !(L32(MemGuest{base}, FH1_ADDR(0x832E2960u)) & 1) ||
       !(std::fabs(w0) < 1e6f && std::fabs(w1) < 1e6f && std::fabs(w2) < 1e6f)) [[unlikely]] {
     __imp__sub_824E3B38(ctx, base);
     return;
@@ -84,10 +85,10 @@ inline void MezclarTablasColor(PPCContext& ctx, uint8_t* base) {
   E32(MemGuest{base}, ctx.r1.u32, r1.u32);
   ctx.r3.u64 = ctx.r1.u32 + 224;
   ctx.r4.s64 = -1;
-  ctx.lr = 0x824E3B78;
+  ctx.lr = FH1_ADDR(0x824E3B78);
   __imp__sub_82462098(ctx, base);
   ctx.r3.u64 = ctx.r1.u32 + 224;
-  ctx.lr = 0x824E3B80;
+  ctx.lr = FH1_ADDR(0x824E3B80);
   __imp__sub_82C014C0(ctx, base);
 
   float t[16];
@@ -122,7 +123,7 @@ inline void MezclarTablasColor(PPCContext& ctx, uint8_t* base) {
   }
 
   ctx.r3.u64 = ctx.r1.u32 + 224;
-  ctx.lr = 0x824E3F5C;
+  ctx.lr = FH1_ADDR(0x824E3F5C);
   __imp__sub_82C01530(ctx, base);
   ctx.r1 = r1;
   ctx.lr = lr;
@@ -177,12 +178,12 @@ inline void DentroDeLimites(PPCContext& ctx, uint8_t* base) {
   std::memcpy(&banderas, Hp(base, nodo + 28), 2);
   if (!(banderas & 0x0200)) return;
   const uint32_t tabla = TablaPropiedades(base, nodo), n = *Hp(base, nodo + 31);
-  const uint32_t minimo = BuscarEntrada(base, tabla, n, L32(m, 0x834BE690u));
+  const uint32_t minimo = BuscarEntrada(base, tabla, n, L32(m, FH1_ADDR(0x834BE690u)));
   if (minimo && valor < int32_t(L32(m, minimo + 4))) {
     ctx.r3.u64 = 0;
     return;
   }
-  const uint32_t maximo = BuscarEntrada(base, tabla, n, L32(m, 0x834BE720u));
+  const uint32_t maximo = BuscarEntrada(base, tabla, n, L32(m, FH1_ADDR(0x834BE720u)));
   if (maximo && valor > int32_t(L32(m, maximo + 4))) ctx.r3.u64 = 0;
 }
 
@@ -353,7 +354,7 @@ inline void TriangulosDeCaja(PPCContext& ctx, uint8_t* base) {
   ctx.r3.u64 = objeto + 16;
   ctx.r5.u64 = 1000;
   ctx.r6.u64 = sp + 80;
-  ctx.lr = 0x82D14E24;
+  ctx.lr = FH1_ADDR(0x82D14E24);
   __imp__sub_82D132B0(ctx, base);
   ctx.r1 = r1;
   ctx.lr = lr;

@@ -37,6 +37,7 @@
 #include <rex/system/xmemory.h>
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_82FB76C0);
 extern "C" REX_FUNC(__imp__sub_82FAC780);
@@ -50,11 +51,11 @@ namespace fh1::dsp_grafo {
 
 // FH1 default.xex indirect dispatch table layout (matches pinyon_shift_pch.h REX_LOOKUP_FUNC).
 constexpr uint64_t kImagenBase = 0x82000000ull;
-constexpr uint64_t kImagenTam = 0x1620000ull;
-constexpr uint64_t kCodigoBase = 0x823E0000ull;
-constexpr uint64_t kCodigoTam = 0xE0F59Cull;
+constexpr uint64_t kImagenTam = FH1_ADDR(0x1620000ull);
+constexpr uint64_t kCodigoBase = FH1_ADDR(0x823E0000ull);
+constexpr uint64_t kCodigoTam = FH1_ADDR(0xE0F59Cull);
 constexpr uint64_t kReservaThunks = 0x10000ull;
-constexpr uint32_t kAddrDspRead = 0x82FB76C0u;
+constexpr uint32_t kAddrDspRead = FH1_ADDR(0x82FB76C0u);
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
 #if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
@@ -208,7 +209,7 @@ inline void CeroMem(MarcoPila& marco, uint32_t dst, uint32_t bytes) {
   marco.ctx.r3.u64 = dst;
   marco.ctx.r4.s64 = 0;
   marco.ctx.r5.u64 = bytes;
-  marco.ctx.lr = 0x82FB7958;
+  marco.ctx.lr = FH1_ADDR(0x82FB7958);
   __imp__sub_8245E938(marco.ctx, marco.base);
 }
 
@@ -224,7 +225,7 @@ inline void CopiaMem(MarcoPila& marco, uint32_t dst, uint32_t src, uint32_t byte
   marco.ctx.r3.u64 = dst;
   marco.ctx.r4.u64 = src;
   marco.ctx.r5.u64 = bytes;
-  marco.ctx.lr = 0x82FB7AE4;
+  marco.ctx.lr = FH1_ADDR(0x82FB7AE4);
   sub_823F3138(marco.ctx, marco.base);
 }
 
@@ -280,7 +281,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
     ctx.r7.u64 = speakermode_u64;
     ctx.r8.u64 = speakermodechannels_u64;
     ctx.r9.u64 = tick;
-    ctx.lr = 0x82FB7804;
+    ctx.lr = FH1_ADDR(0x82FB7804);
     __imp__sub_82FB76C0(ctx, base);
     return ctx.r3.u64;
   }
@@ -479,7 +480,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
       ctx.r7.u64 = speakermode_u64;
       ctx.r8.u64 = speakermodechannels_u64;
       ctx.r9.u64 = tick;
-      ctx.lr = 0x82FB7804;
+      ctx.lr = FH1_ADDR(0x82FB7804);
       LlamarIndirecta(ctx, base, fn);
       res = ctx.r3.u64;
     }
@@ -509,7 +510,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
             ctx.r3.u64 = conn;
             ctx.r4.u64 = L32(base, outchannels_ptr);
             ctx.r5.u64 = speakermodechannels_u64;
-            ctx.lr = 0x82FB78A8;
+            ctx.lr = FH1_ADDR(0x82FB78A8);
             __imp__sub_82FAC780(ctx, base);
             if (ctx.r3.s32 != 0) {
               need_mix = true;
@@ -537,7 +538,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
         if ((spk_ch == outch || outch == 0) && double(Lf(base, conn + 148)) == 1.0) {
           marco.Asegurar();
           ctx.r3.u64 = conn;
-          ctx.lr = 0x82FB7918;
+          ctx.lr = FH1_ADDR(0x82FB7918);
           __imp__sub_82FAB640(ctx, base);
         } else {
           marco.Asegurar();
@@ -546,7 +547,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
           ctx.r5.u64 = speakermodechannels_u64;
           ctx.r6.u64 = static_cast<uint32_t>(outch);
           ctx.r7.u64 = speakermode_u64;
-          ctx.lr = 0x82FB7930;
+          ctx.lr = FH1_ADDR(0x82FB7930);
           __imp__sub_82FAC8A8(ctx, base);
         }
         E16(base, conn + 146, 1);
@@ -563,7 +564,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
       ctx.r6.u64 = speakermodechannels_u64;
       ctx.r7.u64 = L32(base, outchannels_ptr);
       ctx.r8.u64 = L32(base, length_ptr);
-      ctx.lr = 0x82FB7974;
+      ctx.lr = FH1_ADDR(0x82FB7974);
       sub_82FAE0B8(ctx, base);
       has_mixed = true;
     } else if (L16(base, conn + 144) != 0) {
@@ -647,7 +648,7 @@ inline uint64_t DspReadRec(MarcoPila& marco, uint32_t self, uint32_t outbuffer_p
     ctx.r6.u64 = L32(base, length_ptr);
     ctx.r7.u64 = outch_cb;
     ctx.r8.u64 = outch_cb;
-    ctx.lr = 0x82FB7B80;
+    ctx.lr = FH1_ADDR(0x82FB7B80);
     LlamarIndirecta(ctx, base, cb);
 
     E32(base, outbuffer_ptr, L32(base, self + 272));

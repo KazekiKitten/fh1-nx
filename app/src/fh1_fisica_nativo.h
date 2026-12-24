@@ -23,6 +23,8 @@
 
 #include "pinyon_shift_pch.h"
 
+#include "fh1_tu4_natives.h"
+
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -140,6 +142,7 @@ inline V Sel(V a, V b, V m) {  // vsel: b where the mask is set, a elsewhere
 // vspltw (word 0: 0xFF, 1: 0xAA, 2: 0x55) and vpermwi (135: 0x78, 99: 0x9C), as shuffles of the host lanes.
 #define FH1_SHUF(v, imm) simde_mm_castsi128_ps(simde_mm_shuffle_epi32(simde_mm_castps_si128(v), (imm)))
 
+#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs: base game only
 // What sub_82D21DB0 writes, computed before anything is written (the verify mode compares it with the generated
 // copy's writes).
 struct Neumatico {
@@ -157,6 +160,8 @@ struct Regiones21DB0 {
   const uint8_t* k0d28;   // 0x82000D28
 };
 
+#endif
+
 inline bool UnaRegion(uint32_t a, uint32_t n) {
   const uint64_t ultimo = uint64_t(a) + n - 1;
   return ultimo <= 0xFFFFFFFFull &&
@@ -168,6 +173,7 @@ inline bool Solapan(uint32_t a, uint32_t na, uint32_t b, uint32_t nb) {
   return uint64_t(a) < uint64_t(b) + nb && uint64_t(b) < uint64_t(a) + na;
 }
 
+#if !FH1_IS_TITLE_UPDATE_V4
 inline bool Resolver21DB0(uint8_t* base, uint32_t o, uint32_t a, uint32_t b, uint32_t sp, Regiones21DB0& r) {
   constexpr uint32_t kO = 10512 + 4, kPilaBajo = 544, kPilaAlto = 40;
   const uint32_t ab = a & ~0xFu, bb = b & ~0xFu;
@@ -883,6 +889,8 @@ inline double SeparacionMarco(const Regiones1D4E8& m) {
 }
 
 
+#endif  // !FH1_IS_TITLE_UPDATE_V4
+
 // ---- sub_82D123D0: which side of a four-plane box a point projects to (Planos)
 //
 // r3-r10 hold four planes by value, v1 the point. The point is pushed onto each plane it is behind, the results go to
@@ -967,7 +975,7 @@ inline bool Resolver145B8(uint8_t* base, uint32_t o, uint32_t sp, Regiones145B8&
   const uint32_t pa = (Load32(r.o + 160) + 16) & ~0xFu;
   if (!UnaRegion(pa, 16)) return false;
   r.p = Hp(base, pa);
-  r.k2 = Hp(base, 0x834A9930u);
+  r.k2 = Hp(base, FH1_ADDR(0x834A9930u));
   return true;
 }
 
@@ -1077,8 +1085,8 @@ inline Choque145B8 ChoqueCaja(const Regiones145B8& m) {
 }
 
 // The generated code's dispatch table (pinyon_shift_pch.h's REX_LOOKUP_FUNC; FH1's default.xex layout).
-constexpr uint64_t kImagenBase = 0x82000000ull, kImagenTam = 0x1620000ull, kCodigoBase = 0x823E0000ull;
-constexpr uint64_t kCodigoTam = 0xE0F59Cull, kReservaThunks = 0x10000ull;
+constexpr uint64_t kImagenBase = 0x82000000ull, kImagenTam = FH1_ADDR(0x1620000ull), kCodigoBase = FH1_ADDR(0x823E0000ull);
+constexpr uint64_t kCodigoTam = FH1_ADDR(0xE0F59Cull), kReservaThunks = 0x10000ull;
 
 inline void LlamarIndirecta(PPCContext& ctx, uint8_t* base, uint32_t destino) {
   PPCFunc* f = nullptr;
@@ -1107,7 +1115,7 @@ inline bool DespacharContacto145B8(PPCContext& ctx, uint8_t* base, const Choque1
   ctx.r1.u64 = sp_nuevo;
   ctx.r3.u64 = col;
   simde_mm_store_ps(ctx.v1.f32, c.normal);
-  ctx.lr = 0x82D147F4u;
+  ctx.lr = FH1_ADDR(0x82D147F4u);
   LlamarIndirecta(ctx, base, fn4);
   // Reload vtable after call 1 matching the recompiled code (lwz r11,0(r30); lwz r11,8(r11)).
   const uint32_t vt2 = Load32(Hp(base, col));
@@ -1115,13 +1123,14 @@ inline bool DespacharContacto145B8(PPCContext& ctx, uint8_t* base, const Choque1
   ctx.r3.u64 = col;
   simde_mm_store_ps(ctx.v1.f32, c.punto_c);
   simde_mm_store_ps(ctx.v2.f32, c.dist_c);
-  ctx.lr = 0x82D1481Cu;
+  ctx.lr = FH1_ADDR(0x82D1481Cu);
   LlamarIndirecta(ctx, base, fn8);
   ctx.r1.u64 = sp;
   ctx.lr = lr_orig;
   return true;
 }
 
+#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs: base game only
 // ---- sub_82D2EC70: a wheel's contact load (CargaContacto), around one virtual call
 //
 // r3 the car (O), r4 and r5 two vec3 outputs (zeroed first, the force and torque at the end), r6 an array of 56-byte
@@ -1427,6 +1436,7 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
   ctx.v126 = ev126;
   ctx.v127 = ev127;
 }
+#endif  // !FH1_IS_TITLE_UPDATE_V4
 
 #undef FH1_SHUF
 

@@ -33,6 +33,7 @@
 #include <rex/system/xmemory.h>
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_82413240);
 extern "C" REX_FUNC(__imp__sub_82415EA8);
@@ -66,11 +67,11 @@ namespace fh1::d3d_registros {
 
 // FH1 default.xex indirect dispatch table layout (matches pinyon_shift_pch.h REX_LOOKUP_FUNC).
 constexpr uint64_t kImagenBase = 0x82000000ull;
-constexpr uint64_t kImagenTam = 0x1620000ull;
-constexpr uint64_t kCodigoBase = 0x823E0000ull;
-constexpr uint64_t kCodigoTam = 0xE0F59Cull;
+constexpr uint64_t kImagenTam = FH1_ADDR(0x1620000ull);
+constexpr uint64_t kCodigoBase = FH1_ADDR(0x823E0000ull);
+constexpr uint64_t kCodigoTam = FH1_ADDR(0xE0F59Cull);
 constexpr uint64_t kReservaThunks = 0x10000ull;
-constexpr uint32_t kAddrAdd140 = 0x82C09C08u;
+constexpr uint32_t kAddrAdd140 = FH1_ADDR(0x82C09C08u);
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
 #if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
@@ -222,7 +223,7 @@ inline void ComprobarObjetoSuperficie(PPCContext& ctx, uint8_t* base) {
   E32(base, sp, r1_orig);
   ctx.r1.u32 = sp;
   ctx.r3.u64 = obj;
-  ctx.lr = 0x82413268u;
+  ctx.lr = FH1_ADDR(0x82413268u);
   LlamarIndirecta(ctx, base, L32(base, L32(base, obj) + 52u));
   ctx.r3.u64 = ((ctx.r3.u32 & 0xFFu) == 0u) ? 1u : 0u;
   ctx.r1.u32 = r1_orig;
@@ -277,7 +278,7 @@ inline void ProcesarEstados(PPCContext& ctx, uint8_t* base) {
       ctx.r6.u64 = shadow_m4;
       ctx.r7.u64 = run_count;
       ctx.r8.u64 = 1u;
-      ctx.lr = 0x82415F14;
+      ctx.lr = FH1_ADDR(0x82415F14);
       __imp__sub_824679E8(ctx, base);
       write = ctx.r3.u32;
       shadow_m4 += run_bytes;
@@ -370,7 +371,7 @@ inline void ProcesarFetch(PPCContext& ctx, uint8_t* base) {
       ctx.r6.u64 = shadow_m4;
       ctx.r7.u64 = run_dwords;
       ctx.r8.u64 = 6u;
-      ctx.lr = 0x82415DCC;
+      ctx.lr = FH1_ADDR(0x82415DCC);
       __imp__sub_824679E8(ctx, base);
       write = ctx.r3.u32;
       shadow_m4 += run_bytes;
@@ -384,7 +385,7 @@ inline void ProcesarFetch(PPCContext& ctx, uint8_t* base) {
       E32(base, device + 48, write);
       if (write > seg_limit) {
         ctx.r3.u64 = device;
-        ctx.lr = 0x82415E04;
+        ctx.lr = FH1_ADDR(0x82415E04);
         __imp__sub_8240CF68(ctx, base);
         write = ctx.r3.u32;
       }
@@ -502,7 +503,7 @@ inline void ProcesarListaComandos(PPCContext& ctx, uint8_t* base) {
       ctx.r3.u64 = L32(base, node + 4u);
       ctx.r4.u64 = L32(base, node + 8u);
       ctx.r11.u64 = fn;
-      ctx.lr = 0x8245032C;
+      ctx.lr = FH1_ADDR(0x8245032C);
       LlamarIndirecta(ctx, base, fn);
     }
   }
@@ -659,7 +660,7 @@ inline void ConstruirMapaVisibilidad(PPCContext& ctx, uint8_t* base) {
   if (L8(base, self + 20u) == 0u || L8(base, self + 21u) == 0u) {
     ctx.r4.u64 = L32(base, self + 12228u);
     ctx.r3.u64 = L32(base, self + 13844u);
-    ctx.lr = 0x82D65648;
+    ctx.lr = FH1_ADDR(0x82D65648);
     __imp__sub_82D5C9D0(ctx, base);
   }
 
@@ -688,7 +689,7 @@ inline void ConstruirMapaVisibilidad(PPCContext& ctx, uint8_t* base) {
     ctx.r3.u64 = bmp;
     ctx.r4.u64 = 0;
     ctx.r5.u64 = bmp_len;
-    ctx.lr = 0x82D65698;
+    ctx.lr = FH1_ADDR(0x82D65698);
     rexcrt_memset(ctx, base);
   }
 
@@ -739,7 +740,7 @@ inline void ConstruirMapaVisibilidad(PPCContext& ctx, uint8_t* base) {
       E32(base, p, 0u);
     }
 
-    constexpr uint32_t kViewBucketTable = 0x82239998u;
+    constexpr uint32_t kViewBucketTable = FH1_ADDR(0x82239998u);
     if (L32(base, self + 176u) > 0u) {
       uint32_t i = 0;
       do {
@@ -768,13 +769,13 @@ inline void ConstruirMapaVisibilidad(PPCContext& ctx, uint8_t* base) {
     for (uint32_t k = 0; k < 2u; ++k) {
       ctx.r3.u64 = self + 14372u + k * 344u;
       ctx.r4.u64 = 1u;
-      ctx.lr = 0x82D65874;
+      ctx.lr = FH1_ADDR(0x82D65874);
       __imp__sub_82C00E50(ctx, base);
     }
     for (uint32_t k = 0; k < 2u; ++k) {
       ctx.r3.u64 = self + 14376u + k * 344u;
       ctx.r4.s64 = -1;
-      ctx.lr = 0x82D65894;
+      ctx.lr = FH1_ADDR(0x82D65894);
       __imp__sub_823E91C0(ctx, base);
     }
   } else {
@@ -792,7 +793,7 @@ inline void ConstruirMapaVisibilidad(PPCContext& ctx, uint8_t* base) {
       ctx.r3.u64 = sp + 104u;
       ctx.r4.u64 = self + 48u;
       ctx.r5.u64 = 128u;
-      ctx.lr = 0x82D658F8;
+      ctx.lr = FH1_ADDR(0x82D658F8);
       __imp__sub_82A7DBB8(ctx, base);
     }
     E32(base, sp + 232u, L32(base, self + 176u));
@@ -802,7 +803,7 @@ inline void ConstruirMapaVisibilidad(PPCContext& ctx, uint8_t* base) {
     ctx.r6.u64 = sp + 96u;
     ctx.f1.f64 = f30;
     ctx.f2.f64 = f31;
-    ctx.lr = 0x82D65924;
+    ctx.lr = FH1_ADDR(0x82D65924);
     __imp__sub_82440CF8(ctx, base);
   }
 
@@ -1000,7 +1001,7 @@ inline void ActualizarArbolObjetos(PPCContext& ctx, uint8_t* base) {
     ctx.r1.u32 = saved_r1 - 112u;
     ctx.r3.u64 = obj;
     ctx.f1.f64 = dt;
-    ctx.lr = 0x825265E8u;
+    ctx.lr = FH1_ADDR(0x825265E8u);
     __imp__sub_82526248(ctx, base);
     ctx.r1.u32 = saved_r1;
     fin = L32(base, arbol + 4u);
@@ -1034,17 +1035,17 @@ inline void PruebaDistanciaAabbLista(PPCContext& ctx, uint8_t* base) {
   const uint32_t obj = ctx.r3.u32;
   const uint32_t aabb = L32(base, obj + 4u);
   if (aabb == 0u) {
-    ctx.r3.u64 = L8(base, 0x832B9CC5u);
+    ctx.r3.u64 = L8(base, FH1_ADDR(0x832B9CC5u));
     return;
   }
   const uint32_t lista = L32(base, obj + 124u);
   if (lista == 0u) {
-    ctx.r3.u64 = L8(base, 0x832B9CC5u);
+    ctx.r3.u64 = L8(base, FH1_ADDR(0x832B9CC5u));
     return;
   }
   const uint32_t count = L32(base, lista + 12u);
   if (count == 0u) {
-    ctx.r3.u64 = L8(base, 0x832B9CC5u);
+    ctx.r3.u64 = L8(base, FH1_ADDR(0x832B9CC5u));
     return;
   }
   const simde__m128 pt = LoadV(Hp(base, ctx.r4.u32 & ~0xFu));
@@ -1066,11 +1067,11 @@ inline void PruebaDistanciaAabbLista(PPCContext& ctx, uint8_t* base) {
     const double rad2 = double(float(rad * rad));
     // Matches PPC `fcmpu cr6, f0, f13; ble cr6, hit` (!cr6.gt): true on d2 <= rad2 OR NaN.
     if (!(d2 > rad2)) {
-      ctx.r3.u64 = L8(base, 0x832B9CC4u);
+      ctx.r3.u64 = L8(base, FH1_ADDR(0x832B9CC4u));
       return;
     }
   }
-  ctx.r3.u64 = L8(base, 0x832B9CC5u);
+  ctx.r3.u64 = L8(base, FH1_ADDR(0x832B9CC5u));
 }
 
 // -----------------------------------------------------------------------------
@@ -1085,7 +1086,7 @@ inline void PruebaDistanciaAabbLista(PPCContext& ctx, uint8_t* base) {
 inline void ClasificarFrustumAabb8(PPCContext& ctx, uint8_t* base) {
   ctx.fpscr.enableFlushMode();
   const uint32_t planes = ctx.r3.u32 & ~0xFu;
-  const simde__m128 sign = LoadV(Hp(base, 0x832AF770u));
+  const simde__m128 sign = LoadV(Hp(base, FH1_ADDR(0x832AF770u)));
   const simde__m128 ones = simde_mm_set1_ps(1.0f);
   const simde__m128 zero = simde_mm_setzero_ps();
   const simde__m128 v1 = simde_mm_load_ps(ctx.v1.f32);
@@ -1151,7 +1152,7 @@ inline void ClasificarFrustumAabb8(PPCContext& ctx, uint8_t* base) {
 inline void ClasificarFrustumAabb6(PPCContext& ctx, uint8_t* base) {
   ctx.fpscr.enableFlushMode();
   const uint32_t planes = ctx.r3.u32 & ~0xFu;
-  const simde__m128 sign = LoadV(Hp(base, 0x832AF770u));
+  const simde__m128 sign = LoadV(Hp(base, FH1_ADDR(0x832AF770u)));
   const simde__m128 ones = simde_mm_set1_ps(1.0f);
   const simde__m128 zero = simde_mm_setzero_ps();
   const simde__m128 v1 = simde_mm_load_ps(ctx.v1.f32);
@@ -1227,7 +1228,7 @@ inline void EmpaquetarNodoRender(PPCContext& ctx, uint8_t* base) {
   const simde__m128 v60 = simde_mm_set_ps(f0s, ctx.v2.f32[1], ctx.v2.f32[2], ctx.v2.f32[3]);
   const simde__m128 neg_one = simde_mm_set1_ps(-1.0f);
   const simde__m128 pos_one = simde_mm_set1_ps(1.0f);
-  const simde__m128 scale = LoadV(Hp(base, 0x8223A6E0u));  // {127.0f, 127.0f, 127.0f, 127.0f}
+  const simde__m128 scale = LoadV(Hp(base, FH1_ADDR(0x8223A6E0u)));  // {127.0f, 127.0f, 127.0f, 127.0f}
 
   const simde__m128 clamped =
       rex::ppc::simde_mm_vminfp(pos_one, rex::ppc::simde_mm_vmaxfp(neg_one, v60));

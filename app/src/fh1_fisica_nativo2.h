@@ -32,6 +32,7 @@
 #endif
 
 #include "fh1_mem_invitado.h"
+#include "fh1_tu4_natives.h"
 
 extern "C" REX_FUNC(__imp__sub_823F3DF0);
 extern "C" REX_FUNC(__imp__sub_82D2F348);
@@ -61,10 +62,13 @@ extern "C" REX_FUNC(sub_82CB7A88);
 namespace fh1::fisica2 {
 
 constexpr uint64_t kImagenBase = 0x82000000ull;
-constexpr uint64_t kImagenTam = 0x1620000ull;
-constexpr uint64_t kCodigoBase = 0x823E0000ull;
-constexpr uint64_t kCodigoTam = 0xE0F59Cull;
+constexpr uint64_t kImagenTam = FH1_ADDR(0x1620000ull);
+constexpr uint64_t kCodigoBase = FH1_ADDR(0x823E0000ull);
+constexpr uint64_t kCodigoTam = FH1_ADDR(0xE0F59Cull);
 constexpr uint64_t kReservaThunks = 0x10000ull;
+#if FH1_IS_TITLE_UPDATE_V4  // fh1_tu4_natives.h must follow the generated image
+static_assert(kImagenTam == REX_IMAGE_SIZE && kCodigoBase == REX_CODE_BASE && kCodigoTam == REX_CODE_SIZE);
+#endif
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
 #if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
@@ -342,7 +346,7 @@ inline void ActualizarEstadoHorario(PPCContext& ctx, uint8_t* base) {
     E32(base, frame_r1, orig_r1);
     ctx.r1.u32 = frame_r1;
     ctx.r3.u64 = obj;
-    ctx.lr = 0x82D04C60u;
+    ctx.lr = FH1_ADDR(0x82D04C60u);
     __imp__sub_82D004E0(ctx, base);
     ctx.r1.u32 = orig_r1;
     ctx.lr = orig_lr;
@@ -353,13 +357,14 @@ inline void ActualizarEstadoHorario(PPCContext& ctx, uint8_t* base) {
     E32(base, frame_r1, orig_r1);
     ctx.r1.u32 = frame_r1;
     ctx.r3.u64 = obj;
-    ctx.lr = 0x82D04C80u;
+    ctx.lr = FH1_ADDR(0x82D04C80u);
     __imp__sub_82D03AB0(ctx, base);
     ctx.r1.u32 = orig_r1;
     ctx.lr = orig_lr;
   }
 }
 
+#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs the rest reads: base game only
 // ---------------------------------------------------------------------------
 // 3. Forza tire lookup & slip/camber force evaluator (sub_82D2F348)
 //    Generated: generated/default/pinyon_shift_recomp.105.cpp:27388-28904
@@ -1412,5 +1417,7 @@ inline void EvaluarFuerzasRuedaCompleta(PPCContext& ctx, uint8_t* base) {
   ctx.r1.u32 = orig_r1;
   ctx.lr = orig_lr;
 }
+
+#endif  // !FH1_IS_TITLE_UPDATE_V4
 
 }  // namespace fh1::fisica2

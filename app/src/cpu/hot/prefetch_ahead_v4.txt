@@ -1,0 +1,29 @@
+# Made by tools/switch/tu4_map.py lists from app/src/cpu/hot/prefetch_ahead.txt; do not edit.
+# The base game's memory predictor rules at Title Update 4's addresses, only loads in functions whose code is exactly the same.
+# 19 rules carried over, 5 dropped. The gains in the notes were measured on the base game, and so were the offsets behind the
+# loaded pointer: other functions use them, whose objects may have grown.
+# dropped (sub_82439B70 is changed): 8243AB60 path2 20 4 44 40 372 160 252
+# dropped (sub_82439B70 is changed): 8243AB60 via 20 16 16f 80f 96f 208f
+# dropped (sub_82BC6120 is changed): 82BC7EE8 array 8 12
+# dropped (sub_82439B70 is changed): 8243AB60 array 60 4
+# dropped (sub_82439B70 is changed): 8243AB60 via 40 4 44
+
+82F1BF98 array 16 16 56 112 128f                     # base 82E5A3D8; sub_82F1BF78 lwz r3,0(r30): 0.54 %
+82FE3D5C lines 76 116 168                            # base 82F22DAC; sub_82FE3CF0 lwz r31,216(r31): 0.30 %
+82FF3518 lines 64 160f 240f                          # base 82F32488; sub_82FF3418 lwz r30,20(r31): 0.24 %
+82FE3D30 lines 80 140 172                            # base 82F22D80; sub_82FE3CF0 lwz r31,220(r31): 0.24 %
+824290C8 array 16 0 152                              # base 823F9130; sub_82428F40 lwzx r31,r11,r29: 0.22 %
+82C95428 ahead 64                                    # base 82CD08F8; sub_82C953F8 lbz r9,45(r11): 0.19 %
+824469D0 ahead 192                                   # base 82416A20; sub_824469B0 lwz r11,0(r4): 0.19 %
+82C95428 ahead -64                                   # base 82CD08F8; sub_82C953F8 lbz r9,45(r11): 0.17 %
+82CCAD28 ahead 512f                                  # base 82C0B568; sub_82CCACF0 lwz r11,20(r11): 0.17 %
+8247DC4C array -240 228f                             # base 8244E58C; sub_8247DA28 lwz r30,0(r30): 0.17 %
+82FF3480 ahead 512f                                  # base 82F323F0; sub_82FF3418 lhz r11,28(r31): 0.13 %
+82CC9E20 lines 196 600                               # base 82C0A660; sub_82CC9E08 lwz r11,8(r11): 0.12 %
+82FE3330 ahead 512f                                  # base 82F22328; sub_82FE3308 lfs f0,4(r4): 0.09 %
+82F1B010 ahead 384f                                  # base 82E594F8; sub_82F1AF40 lwz r4,0(r30): 0.09 %
+82FE3894 lines 188 112                               # base 82F228E4; sub_82FE3878 lwz r4,0(r4): 0.07 %
+82440A44 ahead 64                                    # base 82410A94; sub_82440A20 lwz r10,24(r5): 0.05 %
+82DA731C array 256 0                                 # base 82CE520C; sub_82DA7300 lwz r27,20(r4): 0.05 %
+830C5294 lines 16f 48f 112f 144f 192f 352f 432f      # base 8300410C; sub_830C49D8 lwz r11,272(r31): 0.05 %
+82E55D84 ahead 256                                   # base 824AFB4C; sub_82E55D58 lwz r11,0(r31): 0.03 %

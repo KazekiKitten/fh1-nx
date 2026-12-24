@@ -84,11 +84,13 @@ struct Guardia {
   }
 };
 
+#if !FH1_IS_TITLE_UPDATE_V4
 Guardia g21DB0{"tyre forces sub_82D21DB0"};
 Guardia g2B168{"moving averages sub_82D2B168"};
 Guardia g2F070{"two-body impulse sub_82D2F070"};
 Guardia g1D4E8{"frame separation sub_82D1D4E8"};
 Guardia g2EC70{"contact load sub_82D2EC70"};
+#endif
 Guardia g123D0{"box planes sub_82D123D0"};
 Guardia g145B8{"box contact sub_82D145B8", true};
 // While sub_82D145B8's check runs the copy, sub_82D123D0 inside it must not run its own copy (which writes below the
@@ -111,6 +113,7 @@ bool MismoVector(const uint8_t* memoria, V calculado) {
 
 }  // namespace
 
+#if !FH1_IS_TITLE_UPDATE_V4  // TU4 changed the wheel and car structs these read: base game only
 extern "C" REX_FUNC(sub_82D21DB0) {
   const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
   Guardia& g = g21DB0;
@@ -361,6 +364,8 @@ extern "C" REX_FUNC(sub_82D2EC70) {
   g.nativas.fetch_add(1, std::memory_order_relaxed);
 }
 
+#endif  // !FH1_IS_TITLE_UPDATE_V4
+
 // The box planes write two vectors and return r3: a verified call runs the copy and compares the three.
 extern "C" REX_FUNC(sub_82D123D0) {
   const int32_t modo = REXCVAR_GET(fh1_nativo_fisica);
@@ -523,12 +528,14 @@ extern "C" REX_FUNC(sub_82D145B8) {
 // rate is CarPhysicsUpdateHz (359) by the car's class (+20504: 1 reads global +372, others +368). Multiplying f2 by
 // fh1_fisica_ia_factor for class 0 cars gives them that many times fewer, longer steps. That class 0 are the AI cars is
 // a reading of sub_82D4CFF8 (class 0 go to the list run as a job), not confirmed: the log counts the cars of each class.
+// Title Update 4 only keeps the setting (its car class is at another offset, so the hook below is the base game's).
 REXCVAR_DEFINE_DOUBLE(fh1_fisica_ia_factor, 1.0, "FH1",
                       "Physics steps of the class 0 cars (taken to be the AI cars) divided by this: 1 the game's "
                       "(359 a second), 2 half. Larger steps can make springs and contacts less stable")
     .range(1.0, 4.0)
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
 
+#if !FH1_IS_TITLE_UPDATE_V4
 REXCVAR_DEFINE_BOOL(fh1_fisica_censo, false, "FH1",
                     "Log every 30 s how many cars of each class sub_82D3A528 updates. Off: the hook takes no lock "
                     "(it runs for every car update, on the game's main thread)")
@@ -577,3 +584,4 @@ extern "C" REX_FUNC(sub_82D3A528) {
   }
   __imp__sub_82D3A528(ctx, base);
 }
+#endif  // !FH1_IS_TITLE_UPDATE_V4
