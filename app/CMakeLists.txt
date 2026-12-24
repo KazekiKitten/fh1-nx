@@ -461,6 +461,7 @@ add_executable(${FH1_TARGET}
     ${FH1_BASE_ONLY_SOURCES}
     ${FH1_ORPHAN_SOURCE}
     src/fh1_pgo.cpp
+    src/fh1_code_blocks.cpp
     src/fh1_small_alloc.cpp
     ${FH1_LIVE_SOURCES}
     ${FH1_RENDERER_SOURCES}
@@ -585,7 +586,8 @@ target_compile_options(${FH1_TARGET} PRIVATE -g1)
 target_link_options(${FH1_TARGET} PRIVATE -g1)
 # nfsmw-nx's performance history, step 6 (porting guide 9.2): the functions that ran most on the console grouped at the
 # start of .text (app/hot_functions.ld, tools/hot_order.py over console stack samples), for the A57's 48 KB
-# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file).
+# instruction cache and its TLB. The start-up code stays first (KEEP .crt0 in the file). After the sampled functions come
+# the others that run, by the PGO counts, and the end marker of what fh1_code_blocks.cpp moves to 2 MB blocks.
 option(FH1_HOT_ORDER "hot functions first in .text (app/hot_functions.ld)" ON)
 set(_fh1_hot_order "${CMAKE_CURRENT_SOURCE_DIR}/hot_functions.ld")
 if(FH1_TITLE_UPDATE_V4)
