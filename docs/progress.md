@@ -4031,3 +4031,7 @@ changed: their profile is stale until a new capture.
   deko3d 0.5.0's `CmdBuf::clear` keeps only the newest 1 KB control chunk and forgets the others (confirmed in the disassembly of the installed
   library; drako3d's splices the whole list). Frame generation's 100 dispatches lost about 22 MB a minute, which fits issue #15's "frame generation
   goes off by itself". Its list now has its own pool. The renderer's own lists fit in one chunk and lose nothing. Part of single3.
+- 2026-12-25 03:00, **single3 built and uploaded** (user asked): commit 178aa2a, base + TU4, NRO sha256 cfb9a01c..., 130,386,997 bytes, with the shader package of
+  `out/switch/shaders_single3`. Not run yet. To check: car not pink, designs right in the paint shop, storefront and on the track; the layer editor's
+  lower half (log: cause 69 once); "resolved textures: N freed" and nothing missing after it; frame generation on for a long drive (heap level);
+  the LIGHTING page; then the "Brembo Midnight Blast" start grid against single2 (24.5 fps, 40.9 ms, p99 58.8 at 4,260 draws).
