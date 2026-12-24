@@ -31,6 +31,7 @@
 #include "fh1_dk_render.h"
 #include "fh1_dk_ritmo.h"
 #include "fh1_dk_salidas.h"
+#include "fh1_dk_tijera.h"
 #include "fh1_nativo_shaders.h"
 #ifndef FH1_REPLAY
 #include "live/readback_wait.h"
@@ -1304,6 +1305,10 @@ uint32_t RenderDk::CalcularEncuadre(const PeticionDibujo& p, uint32_t vte, uint3
     // on below the screen's 720 rows.
     if (ancho_guest > 1280.0f) {
       y1 = std::max(y1, int32_t(alto_guest));
+    }
+    if ((vte & 0x0F) == 0x0F &&
+        fh1::nativo::TijeraBajoElPrimerMosaico(tl, br, centro_x, escala_x, centro_y, escala_y, x0, y0, x1, y1)) {
+      Avisar(69, "a viewport below the first tile: drawn with the viewport's rectangle, not that tile's empty scissor");
     }
   }
   // A screen-space draw's clip space spans the whole target: what a partly enabled transform would clip is cut by the

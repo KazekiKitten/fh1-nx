@@ -4000,7 +4000,7 @@ changed: their profile is stale until a new capture.
   copied in the first 8 frames of a run (`EsFormaDePintura`, `RachaPintura`), and a missing shader is waited for while such a picture is made.
   Driving resolves none of those shapes, so no cost there. The user's five pictures are from 2026-12-18, before the texture eviction and
   `ResueltaPisada` fixes: the lost minimap fits the latter (depth data shown as a picture); the black scene is not explained.
-- 2026-12-25, **paint shop, layer editor: the lower half is black** (open, cause not found, not fixed in single3). Seen live on single2: rows 360-719
+- 2026-12-25, **paint shop, layer editor: the lower half is black** (not fixed in single3; cause found later, see below). Seen live on single2: rows 360-719
   over the full width are one flat (5,5,5), the interface is drawn right on top. What was ruled out: a panel of the game's own (scene
   `506_C_LIV_LAYER_SELECT`: every quad was listed, none is an upright black one of that size) and our tile borders (360 is not a multiple of 16).
   Whether the console's own picture has it is unknown: no footage found. Suspects, unproven: a partial clear or a resolve of 1280x360 that hits
@@ -4019,3 +4019,11 @@ changed: their profile is stale until a new capture.
   `RecortarResueltas`, only with little room: idle 300 frames and its memory reused). (c) **k_8 resolves** were refused (cause 202): now R8, the red.
   Also the first tile's scissor stopped at 720 rows, also in the 2048 layout: a target wider than the screen now gets its full height.
   Not proven on the console: that the pink and the black half come from these. The pink fits (the car is painted from that layout).
+- 2026-12-25, **paint shop, layer editor: the black lower half, cause found in the guest's code** (`fix/editor-black-half`; not run on the console
+  yet). `UI_Livery.xml` is the only render scenario with `UITilingScenario` 0: there the picture itself (tone map, then the interface) is made in
+  three EDRAM tiles of 256 rows, everywhere else in one pass. fh1nx_052 shows it from 01:43: full-frame resolves of the shown picture 1.00 -> 0.00 a
+  frame, band copies merged 4 -> 6. The tone map (`sub_82432628`) is two viewports, rows 0-359 and 360-719. D3D cuts a viewport to each tile and
+  writes the scissor 0,0-0,0 for a tile it misses (`sub_82443A68`); we draw everything in the first tile's pass, so the lower half came with
+  that empty scissor and `CalcularEncuadre` dropped it. Now such a draw takes its viewport's rectangle (`fh1_dk_tijera.h`, `tijera_test`; the log
+  says "cause 69" once). `f7c7703` does not cover this. Known limit: a game scissor rectangle inside a viewport that starts below the first
+  row is not known there, so that draw is cut to the viewport only.
