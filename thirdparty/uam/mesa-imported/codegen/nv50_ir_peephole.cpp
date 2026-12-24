@@ -7044,17 +7044,11 @@ ExactForms::clampTop(Instruction *min)
    min->def(0).replace(min->getSrc(s), false);
 }
 
-// Patch 24. A texture's size as a float and back is the size (at most 16 bits), and the level 0 it is asked for is RZ.
+// Patch 24. A texture's size as a float and back is the size (at most 16 bits). The TXQ's level 0 stays in a register: from
+// RZ the console returned wrong sizes (2026-12-24).
 void
 ExactForms::query(Instruction *i)
 {
-   ImmediateValue level;
-   if (i->op == OP_TXQ) {
-      if (i->asTex()->tex.query == TXQ_DIMS && i->asTex()->tex.rIndirectSrc < 0 && i->srcCount(0xff) == 1 &&
-          i->src(0).getImmediate(level) && !level.reg.data.u32)
-         i->setSrc(0, NULL);
-      return;
-   }
    Instruction *f = i->getSrc(0)->getUniqueInsn();
    if (i->dType != TYPE_S32 && i->dType != TYPE_U32)
       return;
@@ -7126,7 +7120,7 @@ ExactForms::visit(BasicBlock *bb)
             delete_Instruction(prog, i);
       } else if (i->op == OP_MIN) {
          clampTop(i);
-      } else if (i->op == OP_TXQ || i->op == OP_CVT) {
+      } else if (i->op == OP_CVT) {
          query(i);
       } else if (i->op == OP_AND) {
          alignedMask(i);

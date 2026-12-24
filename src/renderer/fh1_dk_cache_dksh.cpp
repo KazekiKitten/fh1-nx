@@ -44,7 +44,7 @@ uint64_t HuellaId() {
 }  // namespace
 
 std::string IdCompilador() {
-  return "uam 1.1.0 + SwitchWakerHD 2d147aa (patches 1-26 + W7); SPIRV-Cross vulkan-sdk-1.4.363.0; GLSL revision " +
+  return "uam 1.1.0 + SwitchWakerHD 2d147aa (patches 1-26, 24 without RZ + W7); SPIRV-Cross vulkan-sdk-1.4.363.0; GLSL revision " +
          std::to_string(kRevisionGlsl);
 }
 

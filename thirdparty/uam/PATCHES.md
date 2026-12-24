@@ -220,7 +220,8 @@ process per shader.
    as with FLT_MAX, so the FMNMX goes. The max stays (NaN).
 
 24. **Texture sizes** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): `int(float(textureSize))` is the TXQ's
-   register (at most 16 bits: exact as a float), and the level 0 a TXQ is asked for is RZ, not a MOV.
+   register (at most 16 bits: exact as a float). The level 0 stays a MOV: a first version read it from RZ, and the console
+   returned wrong sizes (black world, shapes over the screen; 2026-12-24). `tools/uam_hazards.py` rejects a TXQ from RZ.
 
 25. **`0 < -|x|` is false** (FH1-nx, 2026-12-24; `mesa-imported/codegen/nv50_ir_peephole.cpp`, `ExactForms`): for NaN too: 0 before the select
    passes, which then fold the selects (and a level of detail that becomes 0 makes the fetch a TEX.LZ, as a 0 in the text).

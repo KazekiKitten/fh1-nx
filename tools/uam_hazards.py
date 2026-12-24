@@ -129,6 +129,7 @@ def check(x):
     while work:
         i=work.pop(); fx,bw,br=S[i]; w,s=ins[i]; wr,rd,pw,pr,b=D[i]
         fx=dict(fx);bw=dict(bw);br=dict(br)
+        if b=='TXQ' and rd[0]==255: bad.append((i,'txq level rz','r',255))  # wrong sizes on the console (2026-12-24)
         stall=s&15; wb=(s>>5)&7; rb=(s>>8)&7; wait=(s>>11)&63
         for k in range(6):
             if wait>>k&1: bw.pop(k,None); br.pop(k,None)
