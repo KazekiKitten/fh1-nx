@@ -1406,11 +1406,7 @@ inline void CargaContacto(PPCContext& ctx, uint8_t* base, const Regiones2EC70& m
   std::memcpy(&f0, &g98, 8);
   f13 = Fs(f13 / f12);
   r11b += c;
-#if FH1_IS_TITLE_UPDATE_V4
   f0 = double(-std::fma(float(f11), float(f0), -float(f13)));  // as the copy: GCC fuses it, so an exact zero is +0
-#else
-  f0 = Fnms(f11, f0, f13);  // -0 there, +0 in the copy
-#endif
   StoreF(Hp(base, r11b + 48), f0);
   if (depurar) {
     const double fin[] = {f0, f6, f11, f12, f13, f31};

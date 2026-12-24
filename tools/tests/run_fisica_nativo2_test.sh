@@ -9,7 +9,7 @@ OUT="$ROOT/out/fisica_nativo2_test"
 GEN="$ROOT/generated/default"
 FUENTES="$ROOT/app/src"
 FUNCS="sub_823F3DF0 sub_82D2F348 sub_82D49550 sub_82CFD280 sub_82CFDB38 sub_82D04C00 sub_82D2D730 sub_82D36DF8"
-DEFS=(-mno-fma)  # the base game's natives give +0 where the copies give -0 (Fnmsubs in fh1_fisica_nativo2.h)
+DEFS=()
 if [[ "${1:-}" == --tu4 || "${1:-}" == --mal ]]; then
   OUT+="_v4"
   GEN="$ROOT/generated-v4/default"

@@ -48,10 +48,9 @@ fi
 python3 "$ROOT/tools/reverb_test/extract.py" "$GEN" "$OUT/reverb.inc" sub_8300D580 sub_8300C100
 python3 "$ROOT/tools/reverb_test/extract.py" "$GEN" "$OUT/mezcla.inc" \
     sub_82F496F8 sub_83000278 sub_83000350 sub_82FCD580
-# -mno-fma: with it x86 GCC gives -0 or +0 for an fnmsubs that is exact, one in the copies and the other in the natives.
 g++ "${FLAGS[@]}" "$ROOT/tools/reverb_test/reverb_test.cpp" -x c++ "$OUT/reverb.inc" -o "$OUT/reverb_test" &
 g++ "${FLAGS[@]}" "$ROOT/tools/reverb_test/mezcla_test.cpp" -x c++ "$OUT/mezcla.inc" -o "$OUT/mezcla_test" &
-g++ "${FLAGS[@]}" -mno-fma "$ROOT/tools/reverb_test/fisica_test.cpp" -x c++ "$OUT/fisica.inc" -o "$OUT/fisica_test" &
+g++ "${FLAGS[@]}" "$ROOT/tools/reverb_test/fisica_test.cpp" -x c++ "$OUT/fisica.inc" -o "$OUT/fisica_test" &
 wait
 "$OUT/fisica_test" "${1:-20000}"
 "$OUT/mezcla_test" "${1:-20000}"

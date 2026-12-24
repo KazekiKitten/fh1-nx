@@ -385,21 +385,9 @@ inline uint32_t BuscarSuperficie284(uint8_t* base, uint32_t mgr, uint32_t idx) {
   return ini + cnt * 284u - 284u;
 }
 
-// fnmsubs, -(a * b - c), where the copy negates a double. GCC fuses the negation of a float into c - a * b, which gives +0
-// where the copy gets -0: TU4's native negates the bits. The base game's stays as it is, macros so that its code does not move.
-#if FH1_IS_TITLE_UPDATE_V4
-#define FH1_FNMSUBS(a, b, c) NegBitF(std::fmaf(a, b, -c))
-#else
-#define FH1_FNMSUBS(a, b, c) -std::fmaf(a, b, -c)
-#endif
-
-// The wheel turns the way it slides. The game skips on "below zero", so a NaN goes on; the base game's native skips a
-// NaN too, and stays as it is.
-#if FH1_IS_TITLE_UPDATE_V4
-#define FH1_GIRO_A_FAVOR(giro) !((giro) < 0.0f)
-#else
-#define FH1_GIRO_A_FAVOR(giro) (giro) >= 0.0f
-#endif
+// fnmsubs, -(a * b - c), where the copy negates a double. Negating a float, GCC fuses it into c - a * b, which gives +0
+// where the copy gets -0: so negate the bits.
+inline float Fnmsubs(float a, float b, float c) { return NegBitF(std::fmaf(a, b, -c)); }
 
 inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   if (!PPCFPSCRRegister::FixedMode()) [[unlikely]] {
@@ -482,7 +470,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   if (r27_idx >= r29_n2) r27_idx = r29_n2;
   const uint32_t r24_idx = r27_idx + 1u;
   const float r27_f = float(double(uint64_t(r27_idx)));
-  const float f25_frac = (FH1_FNMSUBS(Lf(base, r29 + 16u), r27_f, delta1)) * r29_inv;
+  const float f25_frac = (Fnmsubs(Lf(base, r29 + 16u), r27_f, delta1)) * r29_inv;
 
   // Axis 0 lookup on r30 (lateral load)
   const float r30_lo = Lf(base, r30 + 0u);
@@ -500,7 +488,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   if (r26_idx >= r30_n2) r26_idx = r30_n2;
   const uint32_t r22_idx = r26_idx + 1u;
   const float r26_f = float(double(uint64_t(r26_idx)));
-  const float f24_frac = (FH1_FNMSUBS(Lf(base, r30 + 16u), r26_f, delta2)) * r30_inv;
+  const float f24_frac = (Fnmsubs(Lf(base, r30 + 16u), r26_f, delta2)) * r30_inv;
 
   const uint32_t r20_ptr = r30 + r26_idx * 808u;
   const uint32_t r19_ptr = r30 + r22_idx * 808u;
@@ -542,19 +530,19 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
     float f12_w = (Lf(base, r28 + 5896u) - 5.0f) * F32Bits(0x3E2AAAABu);
     f12_w = ((f12_w - 1.0f) >= 0.0f) ? 1.0f : f12_w;
     if (f30_slip_x > k1p7) {
-      if (FH1_GIRO_A_FAVOR(Lf(base, r31 + 12u) * f21_sgn)) {
+      if (!((Lf(base, r31 + 12u) * f21_sgn) < 0.0f)) {  // a NaN goes on, as in the copy
         f12_w = (f12_w >= 0.0f) ? f12_w : 0.0f;
         const float f13_ex = f30_slip_x - k1p7;
         const float f11_r = 1.0f - AbsBitF(Lf(base, r28 + 2772u) / Lf(base, r28 + 2852u));
         f12_w = f11_r * f12_w;
-        f30_slip_x = FH1_FNMSUBS(f12_w, f13_ex, f30_slip_x);
+        f30_slip_x = Fnmsubs(f12_w, f13_ex, f30_slip_x);
       }
     }
   }
 
   if (int32_t(L32(base, r28 + 6184u)) != 0 && f30_slip_x > 1.0f) {
     const float w12 = Lf(base, r31 + 12u);
-    if (FH1_GIRO_A_FAVOR(w12 * f21_sgn)) {
+    if (!((w12 * f21_sgn) < 0.0f)) {  // a NaN goes on, as in the copy
       const int32_t mode = int32_t(L32(base, r28 + 5288u));
       if (mode == 2 || r31 == L32(base, r28 + 5292u) || r31 == L32(base, r28 + 5296u)) {
         const float inv_s = 1.0f / f30_slip_x;
@@ -621,7 +609,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   uint32_t s1_idx = uint32_t(rex::ppc::fctidz(double(r29_s_inv * s1_delta)));
   if (s1_idx >= r29_s_n2) s1_idx = r29_s_n2;
   const float s1_idx_f = float(double(uint64_t(s1_idx)));
-  const float s1_frac = (FH1_FNMSUBS(Lf(base, r29 + 36u), s1_idx_f, s1_delta)) * r29_s_inv;
+  const float s1_frac = (Fnmsubs(Lf(base, r29 + 36u), s1_idx_f, s1_delta)) * r29_s_inv;
 
   const float surf32 = Lf(base, r23 + 32u);
   const float w88 = Lf(base, r31 + 88u);
@@ -678,7 +666,7 @@ inline void EvaluarFuerzasNeumatico(PPCContext& ctx, uint8_t* base) {
   uint32_t s2_idx = uint32_t(rex::ppc::fctidz(double(r30_s_inv * s2_delta)));
   if (s2_idx >= r30_s_n2) s2_idx = r30_s_n2;
   const float s2_idx_f = float(double(uint64_t(s2_idx)));
-  const float s2_frac = (FH1_FNMSUBS(Lf(base, r30 + 36u), s2_idx_f, s2_delta)) * r30_s_inv;
+  const float s2_frac = (Fnmsubs(Lf(base, r30 + 36u), s2_idx_f, s2_delta)) * r30_s_inv;
 
   const float f11_lat_dir = inv_comb * f31_slip_y;
 

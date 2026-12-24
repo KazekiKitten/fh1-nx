@@ -654,7 +654,7 @@ bool TestTireEvaluator() {
 
   const prueba::Memoria memoria{{{kArena + 0x10000u, 0x14000u}}};  // everything above
   std::vector<uint32_t> campos;
-  if (FH1_IS_TITLE_UPDATE_V4) campos.push_back(wheel + 12u);  // the base game's native takes a NaN here the other way
+  campos.push_back(wheel + 12u);
   for (uint32_t c : {76u, 80u, 84u, 88u, 92u, 96u, 100u, 104u, 108u, 728u, Rueda(820u)}) campos.push_back(wheel + c);
   for (uint32_t c : {352u, 2772u, 2852u, 5896u, 6112u, 6116u, 6120u, 6124u, 6128u, 6688u}) campos.push_back(car + c);
   for (uint32_t s = 0; s < 8; ++s) {
@@ -1155,7 +1155,7 @@ bool TestFullWheelForces() {
 
   const prueba::Memoria memoria{{{kArena, 0x20000u}}};  // everything above
   std::vector<uint32_t> campos;
-  if (FH1_IS_TITLE_UPDATE_V4) campos.push_back(wheel + 12u);  // as above
+  campos.push_back(wheel + 12u);
   for (uint32_t c : {76u, 80u, 84u, 88u, 92u, 96u, 100u, 104u, 108u, 156u, 160u, 176u, 180u, 184u, 208u, 212u, 216u, 256u,
                      260u, 264u, 676u, 700u, Rueda(816u), Rueda(820u)}) {
     campos.push_back(wheel + c);
