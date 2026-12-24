@@ -3912,3 +3912,8 @@ changed: their profile is stale until a new capture.
   (older than the merge; no symptom known). New for the Switch 1 from PR 10: the route to the festival after resuming a save made in the
   opening's drive (`sub_828D8AB0`), and an output pass that uses the source's and the output's sizes (its shaders compile once
   on the console). Checked on the PC only: host tests, syntax with the release flags; no NRO of the merged tree has been built or run yet.
+- 2026-12-24, **one NRO for the base game and Title Update 4: designs compared, nothing implemented** (`docs/single-nro-tu4.md`, from the
+  hbloader, libnx and Sphaira sources). Linking both costs base players 77 MB of RAM or more (lowest room logged: 67 MB). Recommended:
+  the TU4 program compressed in `fh1nx.nro`'s RomFS (+29 MB), unpacked once to the SD card (102 MB) and started with `envSetNextLoad`
+  before the C++ constructors, with its own save folder. Waits for the user's yes to the download and the SD write. No session log shows
+  TU4 ever running on a console.
