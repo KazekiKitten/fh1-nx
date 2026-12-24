@@ -375,6 +375,7 @@ WorkloadResult RunWorkloadA(const BenchConfig& cfg, fh1::deko::PaqueteGlsl& paqu
   MockDeko3dState::ResetAll();
   auto mem = CreateBenchMemory(guest_mem);
   BenchDeko3d deko3d;
+  fh1::replay::Anillo::OlvidarShaders();
   auto destinos = fh1::nativo::CrearDestinosDeko3d(&deko3d, mem.get(), paquete);
   constexpr uint32_t kAltoPantalla = 720;
 
@@ -429,6 +430,7 @@ WorkloadResult RunWorkloadA(const BenchConfig& cfg, fh1::deko::PaqueteGlsl& paqu
     MockDeko3dState::ResetAll();
     auto gmem = CreateBenchMemory(guest_mem);
     BenchDeko3d gdeko;
+    fh1::replay::Anillo::OlvidarShaders();
     auto gdest = fh1::nativo::CrearDestinosDeko3d(&gdeko, gmem.get(), paquete);
     MockDeko3dState::SetDigestEnabled(false);
     for (const auto& v : frames) {
@@ -474,6 +476,7 @@ bool RunSelfTestVerifier(const BenchConfig& cfg, fh1::deko::PaqueteGlsl& paquete
     MockDeko3dState::SetPerturbation(pk, draw_idx);
     FillGuestFromVolcado(guest_mem, kGuestMemoryBytes, frame0);
     BenchDeko3d deko3d;
+    fh1::replay::Anillo::OlvidarShaders();
     auto destinos = fh1::nativo::CrearDestinosDeko3d(&deko3d, mem.get(), paquete);
     // Warmup 1 pass on frame 0 so targets/textures/shaders are active (tests full ~2,195-draw frame).
     if (pk != PerturbationKind::kNone) {
