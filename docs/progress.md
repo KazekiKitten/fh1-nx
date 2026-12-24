@@ -3939,5 +3939,6 @@ changed: their profile is stale until a new capture.
   files are whole (`Textures.zip`, `Thumbnails/Thumbnail_<car>.xds`: 768x288, format 6, tiled, no mips; the broken Lancia's and the good
   Mercedes' have the same header). A tiled uncompressed fetch takes any texture once resolved at its address, however old, so a picture
   loaded where the game had rendered showed the old render. Now a resolved texture not written for 60 frames gives way when the memory
-  under it changed since (64 words compared) or the fetch is larger than it (`RenderDk::ResueltaPisada`). From reading the code and the
-  picture: the log line "the game loaded another there" has to confirm it on the console. Host tests and syntax checked, not run yet.
+  under it changed since (64 words compared) or the fetch is larger than it (`RenderDk::ResueltaPisada`). That session's log
+  (`.local/sessions/2026-12-24-w10-thumbnails`) confirms the cause: `fetch 15B7A000 of 768x288 ... samples a resolved texture of 64x64`
+  for four pictures (64x64 faces of an earlier reflection cube), and once for a 128x32 texture. The fix itself has not run on a console yet.
