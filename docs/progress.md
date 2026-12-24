@@ -3979,3 +3979,12 @@ changed: their profile is stale until a new capture.
   `opt/tu4guest`, `opt/tu4audio`, `opt/recorder3`, `opt/decoder3`, `opt/gpu3`, `opt/guest3` (brief: `~/Port/wt/reports/BRIEF.md`).
   Not tested: Horizon Rally and the 1000 Club cards with the complete packs. `swkit close` fails on this console (it presses X before HOME is up):
   HOME, 4 s, X, look, A.
+- 2026-12-25, correction to the thread table above: it compared different scenes. At an equal draw mix the guest render thread costs the same in
+  both programs, and "NativeDecode 7.0" is the crowd job (82EE37A0, twin of the base's 82E217A0), not the stream decoder. At TU4's mix the
+  base game runs 24-25 fps too: both games have the same limit, not TU4 alone.
+- 2026-12-25, merged into `settings-menu` (nothing of it built or run on the console yet): `opt/gpu3`, `opt/tu4audio`, `opt/guest3`,
+  `opt/decoder3`, PR #16 and two bug fixes. **Issue 18, single frames with no HUD** (`fix/hud-flash`): our #512 wake woke a HUD worker that was
+  only slow, so it took the next step's list with a skipped pass's flag; now only a worker that is done and asleep is woken
+  (`app/src/hud_worker_wake.h`). The step gate's realignment stays on. **Issue 15, frame generation off for good** (`fix/lsfg-recover`):
+  the heap test looked only at the top of the heap, which hardly grows back in a session; it counts freed pieces now and a shortage is
+  tried again by itself (`src/renderer/fh1_dk_lsfg_reintento.h`). Why it drops out while just driving is not known: needs the player's log.
