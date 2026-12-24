@@ -22,6 +22,7 @@ if [ ! -f "$build/CMakeCache.txt" ]; then
     cmake -G Ninja -S "$root/app" -B "$build" -DCMAKE_BUILD_TYPE=Release \
         -DFH1_TITLE_UPDATE_V4=ON \
         -DFH1_GENERATED_ROOT="$root/generated-v4" \
+        -DREXGLUE_OUTPUT_DIRECTORY="$build/sdk-out" \
         -DCMAKE_TOOLCHAIN_FILE="$root/tools/switch/cmake/switch-devkitA64.cmake"
 fi
 cmake --build "$build" -j "$jobs"
