@@ -31,10 +31,18 @@
 #include "fh1_orphan_funcs.h"
 #include "fh1_perfil.h"
 #include "fh1_small_alloc.h"
+#include "fh1_thread_entries.h"
+#include "fh1_tu4_addresses.h"
 #include "ui/music.h"
 #include "live/live.h"
 
 #include "fh1_builtin_config.h"  // generated from app/fh1_switch_defaults.toml and app/fh1_switch.toml (CMake)
+
+#if defined(__SWITCH__)
+REXCVAR_DECLARE(std::string, switch_guest_priority_entries);
+REXCVAR_DECLARE(std::string, switch_system_core_entries);
+REXCVAR_DECLARE(uint32_t, switch_system_core_guest_entry);
+#endif
 
 #if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 port has no fault to recover from
 #include <rex/cvar.h>
@@ -153,6 +161,7 @@ class Fh1NxApp : public rex::ReXApp {
 
   void OnPostInitLogging() override {
     fh1nx::dlc::LogProgram();
+    TranslateThreadSettings();
     fh1::ajustes::PedirPerfilGpu();
     if (claves_migradas_) {
       REXLOG_INFO("config: {} setting(s) renamed from nfsmw_ to fh1_ in {}", claves_migradas_,
@@ -161,6 +170,21 @@ class Fh1NxApp : public rex::ReXApp {
   }
 
  private:
+  // fh1nx.toml may hold the other program's thread addresses (fh1_thread_entries.h). Before the first guest thread, when
+  // the SDK reads them.
+  static void TranslateThreadSettings() {
+#if defined(__SWITCH__)
+    constexpr bool kTu4 = FH1_IS_TITLE_UPDATE_V4;
+    for (auto* list : {&REXCVAR_GET(switch_guest_priority_entries), &REXCVAR_GET(switch_system_core_entries)}) {
+      if (std::string own = fh1nx::TranslateThreadEntries(*list, kTu4); own != *list) {
+        REXLOG_INFO("threads: {} -> {} (fh1nx.toml has the other version's addresses)", *list, own);
+        *list = std::move(own);
+      }
+    }
+    auto& mixer = REXCVAR_GET(switch_system_core_guest_entry);
+    mixer = fh1nx::TranslateThreadEntry(mixer, kTu4);
+#endif
+  }
   // The renderer's settings were named nfsmw_* (from nfsmw-nx) until 2026-10-26 and are fh1_* now. A player's
   // fh1nx.toml with the old keys is rewritten once, before the SDK reads it, so their values carry over.
   void MigrarNombresAntiguos(const std::filesystem::path& archivo) {
