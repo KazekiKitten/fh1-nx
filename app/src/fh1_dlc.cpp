@@ -4,6 +4,8 @@
 
 #include "fh1_dlc_core.h"
 #include "fh1_tu4_addresses.h"
+#include "fh1_tu4_launch_core.h"
+#include "fh1_tu4_launcher.h"
 
 #include <algorithm>
 #include <array>
@@ -55,6 +57,19 @@ REXCVAR_DEFINE_STRING(fh1_dlc_root, "", "DLC",
 REXCVAR_DEFINE_STRING(fh1_update_root, "", "DLC",
                       "Optional override for the Title Update 4 folder (default: title-update-v4/ next to the NRO)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+// Read from fh1nx.toml before the program's own start (fh1_tu4_launcher.cpp); here for the menu and the unknown-key check.
+REXCVAR_DEFINE_STRING(fh1_title_update, fh1nx::tu4::kTitleUpdateDefault, "DLC",
+                      "Title Update 4: \"auto\" plays it when its files are in title-update-v4/, \"off\" is always the base "
+                      "game, \"on\" also tries again after failed starts (fh1nx.toml or Settings > DLC only)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+// The base game program that carries the Title Update 4 one (CMakeLists.txt).
+#if defined(__SWITCH__) && !defined(__SWITCH2__) && !FH1_IS_TITLE_UPDATE_V4
+#define FH1_TU4_LAUNCHER 1
+#else
+#define FH1_TU4_LAUNCHER 0
+#endif
 
 #if FH1_IS_TITLE_UPDATE_V4
 // Keep shared fh1nx.toml / Settings menu CVars registered cleanly when base-disc native override TUs are excluded.
@@ -455,6 +470,12 @@ std::filesystem::path ResolveDlcRoot(const std::filesystem::path& app_folder,
   if (!user_data_root.empty() && HasAnyDirectoryEntry(MarketplaceContentDir(user_data_root))) {
     return user_data_root;
   }
+#if FH1_IS_TITLE_UPDATE_V4
+  // They are not copied to Title Update 4's own save folder.
+  if (HasAnyDirectoryEntry(MarketplaceContentDir(app_folder / tu4::kBaseSaves))) {
+    return app_folder / tu4::kBaseSaves;
+  }
+#endif
   return dedicated.empty() ? user_data_root : dedicated;
 }
 
@@ -505,7 +526,11 @@ void ConfigurePaths(rex::PathConfig& paths, const std::filesystem::path& app_fol
   RuntimeStatus local{};
   local.is_tu4_build = (FH1_IS_TITLE_UPDATE_V4 != 0);
 
-  const std::string configured_update = TrimAscii(REXCVAR_GET(fh1_update_root));
+  std::string configured_update = TrimAscii(REXCVAR_GET(fh1_update_root));
+#if FH1_IS_TITLE_UPDATE_V4
+  // fh1nx.toml is only loaded after this: its folder is read here, as the launcher did.
+  if (configured_update.empty()) configured_update = tu4::TomlValue(rex::path_to_utf8(paths.config_path), "fh1_update_root");
+#endif
   std::filesystem::path update_dir;
   if (!configured_update.empty()) {
     update_dir = rex::to_path(configured_update);
@@ -533,9 +558,32 @@ void ConfigurePaths(rex::PathConfig& paths, const std::filesystem::path& app_fol
         "XMediaFacade_default.xexp) in {}",
         rex::path_to_utf8(update_dir));
   }
-  // TU4 upgrades ForzaProfile/VersionFlags one-way; protect the player's pre-v4 save once before the title runs.
-  MaybeCreatePreV4SaveBackup(paths.user_data_root, app_folder, local);
+  // TU4 upgrades ForzaProfile/VersionFlags one-way: it plays its own copy of the base game's saves, made by the launcher
+  // before this program started, or here when fh1nx_v4.nro is started by itself. A save folder of the player's choice
+  // (--user_data_root) is used as it is, after the one-time backup.
+  if (!app_folder.empty() && paths.user_data_root == app_folder / tu4::kBaseSaves) {
+    if (!tu4::CopyBaseSaves(rex::path_to_utf8(app_folder))) {
+      REXLOG_ERROR("[tu4] The base game's saves could not be copied: Title Update 4 starts without them");
+    }
+    if (paths.cache_root == paths.user_data_root / "cache") paths.cache_root = app_folder / tu4::kTu4Saves / "cache";
+    paths.user_data_root = app_folder / tu4::kTu4Saves;
+  } else {
+    MaybeCreatePreV4SaveBackup(paths.user_data_root, app_folder, local);
+  }
 #else
+#if FH1_TU4_LAUNCHER
+  // A raw Title Update 4 package is unpacked by the base game; the next start plays it (fh1_tu4_launcher.cpp).
+  const std::string toml = rex::path_to_utf8(paths.config_path);
+  if (!app_folder.empty() && tu4::ParseMode(tu4::TomlValue(toml, "fh1_title_update")) != tu4::Mode::kOff) {
+    const std::string root = tu4::TomlValue(toml, "fh1_update_root");
+    const auto tu4_dir = root.empty() ? app_folder / tu4::kUpdateFolder : rex::to_path(root);
+    std::error_code ec;
+    std::string why;
+    if (std::filesystem::is_directory(tu4_dir, ec) && !tu4::CheckUpdateFiles(rex::path_to_utf8(tu4_dir), why)) {
+      local.auto_extracted_tu4 = TryAutoExtractTu4FromDir(tu4_dir);
+    }
+  }
+#endif
   if (!update_dir.empty()) {
     std::error_code ec;
     if (std::filesystem::is_directory(update_dir, ec)) {
@@ -546,6 +594,27 @@ void ConfigurePaths(rex::PathConfig& paths, const std::filesystem::path& app_fol
 
   std::lock_guard<std::mutex> lock(g_status_mutex);
   g_status = std::move(local);
+}
+
+void LogProgram() {
+#if FH1_IS_TITLE_UPDATE_V4
+  REXLOG_INFO("[tu4] program: Title Update 4 (crash reports: the ELF of fh1nx_v4)");
+#elif FH1_TU4_LAUNCHER
+  REXLOG_INFO("[tu4] program: {}", tu4::LauncherNote());
+  // The separate fh1nx_v4.nro of earlier builds wrote its saves into the base game's folder and made this backup first.
+  const auto backup = rex::filesystem::GetExecutableFolder() / "backups" / "pre-v4";
+  std::error_code ec;
+  if (std::filesystem::is_directory(backup, ec)) {
+    REXLOG_WARN("[tu4] An earlier fh1nx_v4.nro played on the base game's saves. If the base game stays on PRESS START, "
+                "replace the contents of fh1nx/ with {}", rex::path_to_utf8(backup));
+  }
+#endif
+}
+
+void TitleUpdateRuns() {
+#if FH1_IS_TITLE_UPDATE_V4
+  tu4::ClearFailedStarts(rex::path_to_utf8(rex::filesystem::GetExecutableFolder()));
+#endif
 }
 
 void InitializeRuntime(rex::Runtime* runtime, const std::filesystem::path& app_folder,
@@ -634,6 +703,31 @@ std::unique_ptr<pinyon_shift::hostui::MenuScreen> CreateDlcSettingsScreen(
     rows.push_back(std::move(row));
   }
 
+#if FH1_TU4_LAUNCHER || (FH1_IS_TITLE_UPDATE_V4 && !defined(__SWITCH2__))
+  // Which program the next start runs (fh1_tu4_launcher.cpp).
+  {
+    MenuRow row;
+    row.label = "TITLE UPDATE 4";
+    row.restart_required = true;
+    auto saved = [&config] {
+      return tu4::ParseMode(UnquoteToml(config.Get("fh1_title_update").value_or(REXCVAR_GET(fh1_title_update))));
+    };
+    row.value = [saved] {
+      const tu4::Mode mode = saved();
+      return std::string(mode == tu4::Mode::kOff ? "OFF" : mode == tu4::Mode::kOn ? "ON" : "AUTO");
+    };
+    row.adjust = [&config, &host_ui, saved](int direction) {
+      static constexpr const char* kValues[] = {"\"off\"", "\"auto\"", "\"on\""};  // in Mode's order
+      config.Set("fh1_title_update", kValues[(int(saved()) + (direction < 0 ? 2 : 1)) % 3]);
+      if (!config.Save()) {
+        host_ui.ShowToast("DLC", "NOT SAVED", "COULD NOT WRITE FH1NX.TOML", nullptr);
+      }
+    };
+    row.restart_pending = [saved, boot = tu4::ParseMode(REXCVAR_GET(fh1_title_update))] { return saved() != boot; };
+    rows.push_back(std::move(row));
+  }
+#endif
+
   // Treasure Map add-on (live hot-reloadable).
   {
     MenuRow row;
@@ -709,6 +803,9 @@ std::unique_ptr<pinyon_shift::hostui::MenuScreen> CreateDlcSettingsScreen(
     for (const auto& check : pending_checks) {
       if (check()) return std::string("RESTART THE GAME TO APPLY DLC CHANGES");
     }
+    if (!st.is_tu4_build && st.auto_extracted_tu4) {
+      return std::string("TITLE UPDATE 4 WAS UNPACKED: RESTART THE GAME TO PLAY IT");
+    }
     if (st.rejected_dlc > 0) {
       return std::string("A CORRUPT RALLY DUMP WAS SKIPPED — SEE FH1NX.LOG");
     }
@@ -720,11 +817,11 @@ std::unique_ptr<pinyon_shift::hostui::MenuScreen> CreateDlcSettingsScreen(
 
   auto screen = std::make_unique<MenuScreen>("DLC", std::move(rows), std::move(note));
   if (st.is_tu4_build) {
-    screen->set_body("Title Update 4 active (title-update-v4/). Rally and 1000 Club run natively. "
+    screen->set_body("Title Update 4 active, with its own saves (fh1nx-tu4/). Rally and 1000 Club run natively. "
                      "Place DLC packs in /switch/fh1-nx/dlc/ using the web installer or raw Xbox 360 STFS files.");
   } else {
-    screen->set_body("Base 0.0.0.10 build. Car packs work directly; 1000 Club and native Rally require the Title "
-                     "Update 4 build (fh1nx_v4.nro + title-update-v4/). Place DLC in /switch/fh1-nx/dlc/.");
+    screen->set_body("Base 0.0.0.10 build. Car packs work directly; 1000 Club and native Rally require Title "
+                     "Update 4: its files go in /switch/fh1-nx/title-update-v4/. Place DLC in /switch/fh1-nx/dlc/.");
   }
   return screen;
 }

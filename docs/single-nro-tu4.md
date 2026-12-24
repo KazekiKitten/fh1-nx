@@ -1,11 +1,95 @@
-# One NRO for the base game and Title Update 4: the designs compared
+# One NRO for the base game and Title Update 4
 
-2026-12-24. A study only: nothing here is implemented or has run on a console. Goal: players get one `fh1nx.nro`; it runs
-the base game (0.0.0.10), or Title Update 4 (TU4) when the update's files are in `title-update-v4/`, and base players lose
-nothing.
+2026-12-24. Players get one `fh1nx.nro`. It runs the base game (0.0.0.10), or Title Update 4 (TU4) when the update's files
+are in `title-update-v4/`; base players lose nothing. Implemented as design B below, after the user's yes to its costs.
+**Nothing of it has run on a console**, and no session log shows the TU4 program ever starting on one.
 
-**Recommendation: design B.** The TU4 program travels compressed in `fh1nx.nro`'s RomFS, is unpacked once to the SD card, and
-hbloader starts it. It waits for the user's yes to its costs (last section).
+## How it works
+
+The TU4 program (`fh1nx_v4.nro`) travels compressed in `fh1nx.nro`'s RomFS, is unpacked once per release to the SD card, and the
+homebrew loader starts it in the base game's place.
+
+| Part | Where |
+|---|---|
+| The start: libnx calls `userAppInit` with the SD card mounted, before the C++ constructors | `app/src/fh1_tu4_launcher.cpp` (Switch 1, base program only) |
+| The choice, the checks, the unpacker, the copy of the saves, the failed starts | `app/src/fh1_tu4_launch_core.h` (C stdio only, tested on the PC) |
+| **The default of the setting, one line** | `kTitleUpdateDefault` there |
+| TU4's folders, the log line, the menu row, a raw package | `app/src/fh1_dlc.cpp` |
+| "It got to a running game": 600 images presented, or closed by the player | `IssueSwap` in `app/src/fh1_dk_graphics.cpp`, `OnShutdown` in `main.cpp` |
+| Building both and packing | `tools/switch/build_single_nro.sh` ([building.md](building.md)) |
+| Test | `tools/tests/run_tu4_launch_test.sh` |
+
+Every start of `fh1nx.nro`, in this order; the first "no" starts the base game, and the log's `[tu4] program:` line says why:
+
+1. `fh1_title_update` in `fh1nx.toml` is not `"off"`. (Read by a small parser: the SDK loads the file much later.)
+2. `title-update-v4/` exists (or `fh1_update_root`). A base player's start ends here: two small file reads.
+3. The four files have their sizes, and the three `.xexp` their SHA-256 (4.6 MB). `media.zip` (11 MB) by size only.
+4. The loader can start a next program, and the RomFS has the payload.
+5. Not two failed starts in a row: with `"auto"` the base game then stays until the setting changes or a new release comes; with
+   `"on"` it gets one start and TU4 is tried again.
+6. `tu4/fh1nx-tu4-<hash>.bin` is there with its size (after a failed start its SHA-256 too), or is unpacked: other releases'
+   files are removed, free space checked, written to `.part`, checked against the manifest's size and SHA-256, renamed. It is not
+   named `.nro`, so hbmenu does not list it.
+7. The base saves are copied to `fh1nx-tu4/`, if that folder does not exist.
+8. The start is counted in `tu4/failed-starts.txt`. If that cannot be written, a crash could not be noticed: base game.
+9. `envSetNextLoad` with this program's own arguments, and the program ends. TU4 sees `argv[0]` = `fh1nx.nro`: the same folder,
+   `fh1nx.toml`, logs and shader files.
+
+**Saves.** TU4 loads base saves, but the base game stays on PRESS START with a TU4 save (Pinyon Shift measured it). So TU4 plays in
+`fh1nx-tu4/`, its guest `cache:` too, and only reads `fh1nx/`, once. The copy is made in `fh1nx-tu4.partial` and renamed, so an
+interrupted one is thrown away and made again. Installed DLC packs are not copied, both read the same ones. The older
+`fh1nx_v4.nro` saved into `fh1nx/` after a one-time backup to `backups/pre-v4/`: no release ever had it, so this is a log warning
+and a README paragraph, not a migration. That backup is still made when `--user_data_root` names a folder of the player's own.
+
+**A raw Xbox 360 package** in `title-update-v4/` is unpacked by the base game, and the next start plays TU4.
+
+**Crash reports.** Two ELFs per release. The `[tu4] program:` line says which one the report belongs to.
+
+**Switch 2:** no launcher, no payload, no menu row; its build is unchanged.
+
+## The shaders
+
+The release's shader files are made from the disc. TU4's containers (its `default.xex` and `media.zip`) were compared with them on
+the PC:
+
+- `default.xex`: 497 containers, 496 with a microcode the library has, 1 missing in both games (the memory-export one).
+- `media.zip` ships six car shader files again (2,530 shaders). **The renderer would have recognised none of them**: every microcode
+  ends in 8 bytes that name its file's debug information, and those are new. Every car would have been invisible. For 2,499 the
+  code, constants and header are the library's, so `ShadersNativos::Identificar` now compares a program it does not find again
+  without those 8 bytes. With the real function and packages: 0 found before, 2,499 after, all with GLSL. The base game's
+  shaders are found by the first comparison, as before.
+- **31 (28 different ones) are really new:** the pixel shaders of the cars' lights and glass (they got `alphaDirtAmount` and damage
+  textures) and one drop shadow. Their draws are skipped: on TU4 **the cars' light lenses and light glass are missing**, with
+  a log line "shader not identified". No stutter, no crash.
+
+What it needs: the shader chain of [shaders.md](shaders.md) with TU4's `media.zip` added to the containers, then new
+`fh1_shaders.nfsspv`, `deko3d_glsl.bin` and `shadercache_dksh.bin`. These are files next to the NRO; no program changes.
+
+## TU4's generated code
+
+`generated-v4/` is the generator's plain output of 2026-12-02: **no step of `tools/codegen_post.sh` has been run on it**, and the build
+keeps every guest access volatile (`FH1_GUEST_VOLATILE=ON`), without LTO or a profile. It is the form that needs no barriers and
+hides no pass's mistakes, and the slowest one. Missing against the base game:
+
+- all exact passes: volatile off with loop barriers, dead stores, locals for registers, vector and float forms, direct and
+  inlined calls, the late forms and `dform`;
+- the lists made from the base game's addresses: `config/rexglue/r1_local_choice.json`, `app/indirect_promotions.txt` and
+  `app/src/cpu/hot/prefetch_ahead.txt`;
+- the PGO profile (its own capture drive), the hot function order, and the 15 base-only native files.
+
+Not done now, on purpose. The script takes `--gen` and `--images`, but it applies those three lists to whatever tree it gets, by
+address, and reads constants from the base game's `default.xex`: on TU4 that is wrong code, not slow code. It needs a mode without
+the lists and with the patched executables, and then a console drive to check it. First TU4 should run in its plain form.
+
+## Limits
+
+- The first start is black for as long as the unpacking takes: an estimated 10 to 20 s, not measured on a console.
+- A TU4 start loads two programs (94 + 102 MB), a few seconds more than the base game's.
+- Closing TU4 from the HOME menu before 600 images were shown counts as a failed start if the program gets no time to end.
+- A fatal crash of TU4 costs two starts before `"auto"` gives the base game back; `"off"` works at once.
+- `nxlink -s` output does not reach the PC from TU4.
+
+# The study it came from
 
 ## Measured on the PC
 
@@ -22,9 +106,9 @@ The W10 base NRO (LTO, PGO, 2026-12-24) and the last TU4 NRO (no LTO, no PGO, vo
 - Room left at the top of the process heap, lowest value logged: 67 MB (2026-11-23), 149 MB (2026-11-23), 313, 356, 361, 405 and
   417 MB (2026-12-24, five sessions). The image heap is capped since, but it still takes what the scene needs.
 
-## The designs
+## The designs compared
 
-| | A: both linked into one program | **B: TU4 in RomFS, started by hbloader** | C: our own loader maps TU4 in the process |
+| | A: both linked into one program | **B: TU4 in RomFS, started by hbloader (chosen)** | C: our own loader maps TU4 in the process |
 |---|---|---|---|
 | RAM, base players | **+77 MB or more**, always | 0 | 0 |
 | `fh1nx.nro` | about 175 MB (estimate) | 123.6 MB | 123.6 MB |
@@ -61,42 +145,5 @@ nx-hbloader 82b9512, libnx 846b36e, Sphaira 201445a (its forwarders use their ow
 - Four-core mode belongs to the process, and the process stays the same. Sphaira's also resets the main thread's cores before
   every NRO.
 - Handing over must happen before the program has threads (the SDK's note in `windowed_app_main_switch.cpp`: hbmenu crashed on
-  leftover threads). libnx calls `userAppInit` before the C++ constructors, with the SD card mounted; nobody defines it yet.
+  leftover threads). libnx calls `userAppInit` before the C++ constructors, with the SD card mounted.
 - Leaving the game is unchanged: the SDK ends the process through the applet service, so TU4 closes to the HOME menu too.
-
-## How it would behave
-
-- **Choice:** `fh1_title_update = "auto"` (default), `"off"` or `"on"` in `fh1nx.toml`, read by a small parser in `userAppInit`. `auto`
-  starts TU4 when all four files have the right sizes and the three `.xexp` the right SHA-256 (`kTu4Files`; today only their
-  existence is checked). `media.zip` (11 MB) by size only. A raw STFS package is unpacked first by the base program, as
-  `fh1_dlc.cpp` does now, and TU4 starts the next time.
-- **Anything missing or wrong** (files, payload, SD space, no next-load support): the base game starts and the log says why. `"on"`
-  does the same; it cannot run what is not there.
-- **Unpacking:** to a `.part` file, renamed when its size and hash are right, without the `.nro` extension so that hbmenu does not
-  list it. The NRO's build ID tells whether a new release needs it again.
-- **Saves:** TU4 loads base saves. The base game cannot load a TU4 save: it stays on PRESS START (Pinyon Shift measured it,
-  `TITLE_UPDATE_V4_BACKLOG.md`). With an automatic choice, a deleted update file would do exactly that to a player. So TU4 gets
-  its own save folder, copied from the base one at its first start; the base saves are never touched. Progress does not travel
-  between the two afterwards.
-- **Settings:** one `fh1nx.toml`. The guest thread addresses are in the built-in defaults of each program, not in the player's file.
-- **Shader files:** shared: a cache entry's key is the shader itself, and the header names the compiler. Pinyon Shift saw TU4 use 163 shaders the base game does not; whether the release's
-  packages have them is unknown.
-- **Crash symbols:** two ELFs per release; the log must name the version in its first lines.
-- **Installer site:** no change, it already writes `title-update-v4/`. **Switch 2:** no payload, no check, same build.
-
-## What is not known
-
-- No session log in `.local/sessions` mentions TU4: **there is no record of the TU4 program ever starting on a console.**
-- TU4 would be slower than the base game: no LTO, no PGO profile (it needs its own capture drive), generated code without the later
-  passes, and none of the 15 base-only native files (FMOD, physics, D3D, videos).
-- Console times. Estimates: the unpacking 7-9 s at the 12-15 MB/s the frame dumps were written with (2026-11-15, while the game
-  ran), plus decompression (0.2 s on the PC); the second load a few seconds on every TU4 start.
-
-## The decision
-
-1. Accept B's costs? The last release zip goes from 69.7 to about 99 MB for everyone; TU4 players also get a 102 MB file on
-   the SD card, written once per release.
-2. `auto` from the first release, or `off` until TU4 has been played on a console? The installer already gives people
-   `title-update-v4/`, so with `auto` they move to TU4, today the slower and untried program, by updating the NRO.
-   Recommended: build it with `auto`, and change the default to `off` if TU4 has not passed a console test by release day.
-3. Separate saves for TU4, as above? Recommended.

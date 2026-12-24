@@ -138,6 +138,19 @@ out/host/dksh_precompile/dksh_precompile out/switch/shaders/deko3d_glsl.bin out/
 three shader files and your `game_root/` ([console-testing.md](console-testing.md)). A release goes out with the
 shader files it was tested with ([installer.md](installer.md), "A new release").
 
+**The NRO with Title Update 4** ([single-nro-tu4.md](single-nro-tu4.md)): `generated-v4/` comes from
+`tools/switch/setup_tu4_codegen.py`. Then one command builds both programs, one after the other, and packs the second into
+the first:
+
+```sh
+tools/switch/build_single_nro.sh 6                                       # out/single/fh1nx.nro
+tools/switch/build_single_nro.sh --base out/nx-lto 6                     # with an optimised base folder (section 5)
+tools/switch/build_single_nro.sh --pack-only --base out/nx-lto           # only packs what is built (20 seconds)
+```
+
+Without `generated-v4/` it is the base game alone, the same file as `build_title.sh`'s. Each program keeps its own ELF, and a
+crash report belongs to the one the log's `[tu4] program:` line names. The Switch 2 is built as before, without it.
+
 ## 5. Optimised Switch builds: LTO and PGO
 
 Each build in its own folder, configured like `out/nx-title` (`-DCMAKE_TOOLCHAIN_FILE=tools/switch/cmake/switch-devkitA64.cmake

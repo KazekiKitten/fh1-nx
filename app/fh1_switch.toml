@@ -205,6 +205,10 @@
 #fh1_hidden_dlc = ""
 # Treasure Map add-on: reveals discount signs and rumoured barn finds in free roam (live).
 #pinyon_shift_dlc_treasure_map = true
+# Title Update 4: "auto" plays it when its four files are in /switch/fh1-nx/title-update-v4/, "off" always plays the base
+# game, "on" also tries again after Title Update 4 failed to start twice. It has its own saves (fh1nx-tu4/), copied once
+# from the base game's. If it does not start, "off" is the way back. Settings > DLC shows the one in use.
+#fh1_title_update = "off"
 # Optional custom paths for DLC and Title Update 4 (default: dlc/ and title-update-v4/ next to the NRO).
 #fh1_dlc_root = ""
 #fh1_update_root = ""

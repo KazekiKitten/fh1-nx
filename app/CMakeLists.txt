@@ -427,6 +427,9 @@ set(FH1_BASE_ONLY_SOURCES
     src/fh1_fisica_nativo2.cpp
     src/fh1_video_wmv3.cpp
     src/fh1_video_nativo.cpp)
+if(NOT REXGLUE_PLATFORM_SWITCH2)
+    list(APPEND FH1_BASE_ONLY_SOURCES src/fh1_tu4_launcher.cpp)  # starts the Title Update 4 program (docs/single-nro-tu4.md)
+endif()
 if(FH1_TITLE_UPDATE_V4)
     set(FH1_BASE_ONLY_SOURCES "")
     set(FH1_ORPHAN_SOURCE src/fh1_orphan_funcs_v4.cpp)

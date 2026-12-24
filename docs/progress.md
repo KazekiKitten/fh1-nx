@@ -3926,3 +3926,12 @@ changed: their profile is stale until a new capture.
   triggers (`input_right_stick_triggers`, CONTROLS page and L + R + right stick click) and VSYNC on the PERFORMANCE page (`fh1_vsync`,
   Switch 1: swap interval 1 instead of 0; frame generation keeps its own). Both off by default. Checked on the PC: host tests, and the
   changed files' syntax with the release flags of both consoles; no NRO.
+- 2026-12-24, **one NRO for the base game and Title Update 4: implemented** (design B, branch `single-nro-tu4`,
+  [single-nro-tu4.md](single-nro-tu4.md)). `fh1nx.nro` carries the TU4 program compressed (123.6 MB against 94.3) and starts it when
+  `title-update-v4/` is complete and `fh1_title_update` allows it; TU4 has its own saves, copied once. Anything wrong starts the
+  base game, and two failed TU4 starts in a row do too. **Found on the way:** TU4 ships the car shaders with other file ids inside
+  the microcode, so the renderer recognised 0 of 2,530 (every car invisible); it now ignores the id when nothing else matches and
+  finds 2,499. The other 31, lights and glass, need the shader chain run on TU4's files. `generated-v4/` has none of
+  `codegen_post.sh`'s passes; running them needs a mode without the base game's address lists. Checked on the PC only: host tests,
+  the changed files of both programs with the release flags, the packing with the two existing builds (the unpacked program is
+  identical), a small NRO link of the launcher. No NRO of it has been built or run; TU4 has never run on a console.
