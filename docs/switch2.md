@@ -33,7 +33,7 @@ FH1-nx also builds as a native Nintendo Switch 2 program, on Windows without WSL
 `fh1_switch_defaults.toml` needs its Switch 2 value in `fh1_switch2_defaults.toml` too: configuring the Switch 2 build warns
 about each one that is missing. An `fh1nx.toml` already on the card is kept, whichever console wrote it: give each console its
 own folder, or move the file aside, when one card serves both. The settings menu's rows are one table (`app/src/fh1_menu_filas.h`), where the Switch 2 has a
-120 FPS choice and no frame generation. There are no Switch 2 settings for Title Update 4 yet, and configuring it stops.
+120 FPS choice, no frame generation and no VSYNC (a swap interval would turn the variable refresh rate off). There are no Switch 2 settings for Title Update 4 yet, and configuring it stops.
 
 **Guest memory.** Homebrew on the Switch 2 can't map the same memory twice, nor resume after a CPU fault. The Xbox 360's
 physical memory is visible at 0xA0000000, 0xC0000000 and 0xE0000000 (the last one 4 KB ahead); here only the first

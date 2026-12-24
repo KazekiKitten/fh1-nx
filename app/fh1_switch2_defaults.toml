@@ -14,6 +14,8 @@ asset_pack_build = false
 # ---- Controls
 # Face buttons by letter; true matches them by position, as on an Xbox pad.
 input_xbox_layout = false
+# true: the right stick's vertical axis is analog triggers.
+input_right_stick_triggers = false
 # The settings menu: L + R + Minus. The SDK's debug overlay chord is off.
 pad_chord_game_menu = "LB+RB+BACK"
 pad_chord_debug_overlay = ""
@@ -87,7 +89,8 @@ audio_xma_kick_without_lock = true
 switch_guest_priority_entries = "8255AE10:2B:maskD:pref2,825A6320:2E:all:pref2,82BAF5C8:2E:all:pref3,82FB4AF8,82C0C8C8:30:all:pref3,82DCA9E8:2E:all:pref3,82DBB740:2E:all:pref3,82589AE8:31:all:pref3,82E4B478:3B:all:pref3,82E217A0:3B:all:pref3"
 switch_audio_avoid_core = 1
 
-# ---- The first Switch's clocks and overlays: nothing for them to act on here
+# ---- The first Switch's clocks, overlays and vsync: nothing for them to act on here
+fh1_vsync = false
 fh1_switch_gpu_mhz = 0
 fh1_switch_saltynx = false
 fh1_switch_relojes_reverse = false

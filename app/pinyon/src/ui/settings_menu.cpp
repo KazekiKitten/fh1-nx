@@ -445,8 +445,8 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
       rows.push_back(Setting(labels[i], std::move(amounts)));
     }
   }
-  // FH1-nx: vsync, output scaling, HDR and the frame rate limits are the PC presenter's; on the Switch the
-  // frame rate limit is on PERFORMANCE.
+  // FH1-nx: vsync, output scaling, HDR and the frame rate limits are the PC presenter's; on the Switch
+  // vsync (Switch 1) and the frame rate limit are on PERFORMANCE.
 #if !defined(__SWITCH__)
   rows.push_back(Toggle("VSYNC", "vsync"));
   rows.push_back(Setting("FRAME RATE LIMIT",
@@ -1872,7 +1872,11 @@ std::unique_ptr<MenuScreen> SettingsPages::DualSense() {
 
 std::unique_ptr<MenuScreen> SettingsPages::Controls() {
   std::vector<MenuRow> rows;
-  // FH1-nx: on the Switch only RUMBLE applies (no SDL pads, wheels, mouse or keyboard; tilt is a stub there).
+  // FH1-nx: of these only RUMBLE applies on the Switch (no SDL pads, wheels, mouse or keyboard; tilt is a stub there),
+  // after its own rows.
+#if defined(__SWITCH__)
+  for (const auto& fila : fh1nx::menu::kControles) rows.push_back(FilaDeTabla(fila));
+#endif
 #if !defined(__SWITCH__)
   MenuRow controller;
   controller.label = "CONTROLLER BUTTONS";

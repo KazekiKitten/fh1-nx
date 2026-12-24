@@ -853,7 +853,7 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
     std::lock_guard lock(st.mutex);
     st.cadena = &cadena;
     st.restore_interval = cadena.intervalo();
-    if (st.interval_now < 0) {
+    if (!st.active) {  // starting: fh1_vsync may have changed it since the last time
       st.interval_now = int(st.restore_interval);
     }
     st.active = true;

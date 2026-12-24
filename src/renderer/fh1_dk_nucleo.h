@@ -369,6 +369,8 @@ class Presentacion {
   uint32_t ancho() const { return ancho_; }
   uint32_t alto() const { return alto_; }
   uint32_t intervalo() const { return intervalo_; }
+  // Another interval for the next images. Not while frame generation runs: its thread sets its own and puts this back.
+  void PonerIntervalo(uint32_t intervalo);
   bool creada() const { return cadena_ != nullptr; }
 
  private:

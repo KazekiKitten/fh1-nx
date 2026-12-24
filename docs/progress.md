@@ -3917,3 +3917,12 @@ changed: their profile is stale until a new capture.
   the TU4 program compressed in `fh1nx.nro`'s RomFS (+29 MB), unpacked once to the SD card (102 MB) and started with `envSetNextLoad`
   before the C++ constructors, with its own save folder. Waits for the user's yes to the download and the SD write. No session log shows
   TU4 ever running on a console.
+- 2026-12-24, **controls and VSync** (branch `controls-vsync`, with the SDK branch of the same name). Nothing of it has run on a console.
+  **An external controller got NO GAMER PROFILES** because the handheld's Joy-Cons were user 0 and the next pad user 1, who is not signed
+  in: `Fh1NxApp` never asked for the SDK's `SharedAssignment`, as Pinyon Shift's own app does. Now every pad is user 0 and only the one
+  used last rumbles. **`input_xbox_layout` in `fh1nx.toml` works** when the line has no `#` (PC test with the SDK's real loader and the
+  three defaults files); the template's line is commented, so changing only its value does nothing. What the player who reported it did is
+  not known. It has a menu row now (CONTROLS, FACE BUTTONS), and the template says to remove the `#`. **New:** the right stick as analog
+  triggers (`input_right_stick_triggers`, CONTROLS page and L + R + right stick click) and VSYNC on the PERFORMANCE page (`fh1_vsync`,
+  Switch 1: swap interval 1 instead of 0; frame generation keeps its own). Both off by default. Checked on the PC: host tests, and the
+  changed files' syntax with the release flags of both consoles; no NRO.

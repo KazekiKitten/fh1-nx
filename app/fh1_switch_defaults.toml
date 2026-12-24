@@ -16,6 +16,10 @@ asset_pack_build = false
 # Face buttons by letter: the Switch's A acts as the Xbox A (confirm), B as B (back), X as X, Y as Y. true would
 # match them by position instead, as on an Xbox pad (the bottom button, B, acting as A).
 input_xbox_layout = false
+# The right stick is the camera; true makes its vertical axis analog triggers (CONTROLS page; L + R + right stick click).
+input_right_stick_triggers = false
+# The swapchain presents the newest image at each refresh (interval 0); true waits for one refresh an image.
+fh1_vsync = false
 # The settings menu (app/src/fh1_menu.cpp): L + R + Minus, through the SDK's chord, which hides those buttons from the
 # game while all three are held (the SDK's default, BACK+START, is Minus + Plus).
 pad_chord_game_menu = "LB+RB+BACK"
