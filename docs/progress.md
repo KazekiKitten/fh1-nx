@@ -3933,5 +3933,5 @@ changed: their profile is stale until a new capture.
   the microcode, so the renderer recognised 0 of 2,530 (every car invisible); it now ignores the id when nothing else matches and
   finds 2,499. The other 31, lights and glass, need the shader chain run on TU4's files. `generated-v4/` has none of
   `codegen_post.sh`'s passes; running them needs a mode without the base game's address lists. Checked on the PC only: host tests,
-  the changed files of both programs with the release flags, the packing with the two existing builds (the unpacked program is
+  all TU4 files and the changed base files with the release flags (TU4's symbols compared too: none missing), the packing with the two existing builds (the unpacked program is
   identical), a small NRO link of the launcher. No NRO of it has been built or run; TU4 has never run on a console.
