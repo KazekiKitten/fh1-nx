@@ -902,6 +902,7 @@ void PrintUsage(const char* argv0) {
   std::printf("Usage: %s [options]\n"
               "  --workload all|a|b\n"
               "  --frames-dir <dir>   --frames <N>   --passes <N>\n"
+              "  --fuzz <seed>        workload A with random state between its draws (golden files are per seed)\n"
               "  --shader-dir <dir>\n"
               "  --b-warmup <N>       --b-frames <N>\n"
               "  --cold-llc           (thrash 8 MiB LLC between frames)\n"
@@ -947,6 +948,7 @@ int main(int argc, char** argv) {
       cfg.cvar_overrides.emplace_back("fh1_dk_compiled_chunks", "true");
     }
     else if (a == "--isolated-only") cfg.isolated_only = true;
+    else if (a == "--fuzz") fh1::replay::Anillo::semilla = uint32_t(std::stoul(next()));
     else if (a == "--digest-during-timing") cfg.digest_during_timing = true;
     else if (a == "--cvar") {
       const std::string kv = next();

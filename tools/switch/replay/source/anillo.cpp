@@ -2,7 +2,10 @@
 
 #include "anillo.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
+#include <iterator>
 
 #include <rex/logging.h>
 
@@ -324,7 +327,67 @@ void Anillo::Tipo3(uint32_t cabecera, const uint32_t* c, uint32_t palabras) {
   }
 }
 
+void Anillo::Azar() {
+  static constexpr uint16_t kEstado[] = {0x2000, 0x2001, 0x2002, 0x2003, 0x2080, 0x2081, 0x2082, 0x2102, 0x2104, 0x2105,
+                                         0x210C, 0x210E, 0x210F, 0x2110, 0x2111, 0x2112, 0x2200, 0x2201, 0x2202, 0x2204,
+                                         0x2205, 0x2206, 0x2208, 0x2209, 0x2280, 0x2281, 0x2293, 0x2380, 0x2381};
+  const auto tirar = [](uint32_t n) {  // xorshift32
+    azar_ ^= azar_ << 13;
+    azar_ ^= azar_ >> 17;
+    azar_ ^= azar_ << 5;
+    return azar_ % n;
+  };
+  const auto cambiar = [&](uint32_t base, uint32_t n, bool bit) {
+    std::array<uint32_t, 6> ahora{};
+    std::copy_n(registros_.begin() + base, n, ahora.begin());
+    auto& lista = vistos_[base];
+    if (std::find(lista.begin(), lista.end(), ahora) == lista.end()) {
+      if (lista.size() < 32) {
+        lista.push_back(ahora);
+      } else {
+        lista[tirar(32)] = ahora;
+      }
+    }
+    std::array<uint32_t, 6> otro = lista[tirar(uint32_t(lista.size()))];
+    if (bit) {
+      otro[0] ^= 1u << tirar(32);
+    }
+    for (uint32_t k = 0; k < n; ++k) {
+      Escribir(base + k, otro[k]);
+    }
+  };
+  if (tirar(4)) {
+    return;
+  }
+  switch (tirar(5)) {
+    case 0:
+      cambiar(kRegFetch + tirar(16) * 6, 6, false);
+      break;
+    case 1:
+      cambiar(0x4900 + tirar(8), 1, true);
+      break;
+    case 2: {  // the byte order of a vertex stream (slots 80-95, the ones the game uses)
+      const uint32_t reg = kRegFetch + 161 + tirar(16) * 2;
+      Escribir(reg, registros_[reg] ^ (1 + tirar(3)));
+      break;
+    }
+    default: {
+      const uint32_t reg = kEstado[tirar(uint32_t(std::size(kEstado)))];
+      // A bit only where any value draws: blending, depth and stencil, alpha test, culling.
+      cambiar(reg, 1, reg >= 0x2200 && reg <= 0x2205 && !tirar(4));
+      break;
+    }
+  }
+  if (!tirar(16)) {
+    static constexpr uint8_t kTipos[] = {4, 6, 8, 13, 5, 1};
+    Escribir(kRegDrawInitiator, (registros_[kRegDrawInitiator] & ~0x3Fu) | kTipos[tirar(6)]);
+  }
+}
+
 void Anillo::Dibujar() {
+  if (semilla) {
+    Azar();
+  }
   if (alto_destilado_) {
     // A later tile's draw: the first tile drew its objects over the whole height.
     const int32_t ventana_y = int32_t(((registros_[kRegWindowOffset] >> 16) & 0x7FFF) << 17) >> 17;

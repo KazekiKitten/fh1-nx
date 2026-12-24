@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <map>
+#include <unordered_map>
 #include <vector>
 
 #include "volcado.h"
@@ -50,7 +51,15 @@ class Anillo {
   CuentasAnillo Reproducir();
   // The vertex shaders seen, with what the renderer keeps in each (PeticionDibujo::vs_entrada_cache): to be forgotten
   // when a renderer is destroyed.
-  static void OlvidarShaders() { vertices_.clear(); }
+  static void OlvidarShaders() {
+    vertices_.clear();
+    vistos_.clear();
+    azar_ = semilla;
+  }
+  // The bench's --fuzz: before one draw in four, a state register, a fetch constant, a boolean word or the
+  // primitive becomes another value seen there (or that value with a bit changed). The same seed makes the same draws,
+  // so two versions of the renderer can be compared on orders of state the captures do not have. 0: off.
+  static inline uint32_t semilla = 0;
 
  private:
   // The front end's shader object (ShaderDk): one per microcode, kept for the whole run.
@@ -86,6 +95,9 @@ class Anillo {
   std::array<uint64_t, 8> constantes_sucias_{};  // PeticionDibujo::constantes_sucias
   static inline uint64_t generacion_fetch_ = 0, generacion_encuadre_ = 0;
   static inline uint64_t generacion_bucles_ = 0, generacion_booleanos_ = 0;
+  void Azar();
+  static inline uint32_t azar_ = 0;
+  static inline std::unordered_map<uint32_t, std::vector<std::array<uint32_t, 6>>> vistos_;  // Azar: by first register
   uint32_t fetch_sucias_ = 0, estado_sucio_ = 0;  // PeticionDibujo::fetch_sucias_mask, estado_sucio_mask
   CuentasAnillo cuentas_;
 };
