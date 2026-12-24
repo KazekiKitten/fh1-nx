@@ -84,6 +84,16 @@ std::string Variante(std::string_view glsl, std::span<const ConstanteEspecializa
 
 uint64_t Fnv1a64(std::string_view texto);
 
+// The pixel shader constant that is its alpha, whole and unchanged (FH1's cars: their fade), as 4 * register +
+// component; -1 if its alpha is anything else. The alpha test then gives every pixel of a draw the same answer.
+int32_t ConstanteDeAlfa(std::string_view glsl);
+
+// The alpha test as the shaders' dk_alpha_pass does it (function: bit 0 less, 1 equal, 2 greater).
+inline bool PasaPruebaAlfa(uint32_t funcion, float alfa, float referencia) {
+  return ((funcion & 1) && alfa < referencia) || ((funcion & 2) && alfa == referencia) ||
+         ((funcion & 4) && alfa > referencia);
+}
+
 // Fixes the XenosRecomp vfetch_mini bug where a preceding vfetch_full overwrote the vertex-index register (e.g.
 // r0.x -> _416 = _415.x) before vfetch_mini consumed the latched index (24 tire/morph VS in FH1). Returns true
 // if `glsl` was patched (which also produces a distinct FNV-1a DKSH cache key automatically).

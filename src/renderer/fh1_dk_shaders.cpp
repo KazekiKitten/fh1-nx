@@ -271,6 +271,32 @@ std::vector<ConstanteEspecializacion> ConstantesDeclaradas(std::string_view glsl
   return r;
 }
 
+int32_t ConstanteDeAlfa(std::string_view glsl) {
+  static constexpr std::string_view kLlamada = "dk_alpha_pass(g_UboShared.v[34u].w, ";
+  static constexpr std::string_view kConstante = "g_UboPixel.v[";
+  size_t p = glsl.find(kLlamada);
+  if (p == std::string_view::npos || glsl.find(kLlamada, p + 1) != std::string_view::npos) {
+    return -1;
+  }
+  std::string_view resto = glsl.substr(p + kLlamada.size());
+  if (!resto.starts_with(kConstante)) {
+    return -1;
+  }
+  resto.remove_prefix(kConstante.size());
+  uint32_t registro = 0;
+  size_t n = 0;
+  for (; n < resto.size() && n < 3 && resto[n] >= '0' && resto[n] <= '9'; ++n) {
+    registro = registro * 10 + uint32_t(resto[n] - '0');
+  }
+  resto.remove_prefix(n);
+  // "57u].x," : nothing after the component but the call's next argument.
+  if (!n || registro > 255 || resto.size() < 5 || !resto.starts_with("u].") || resto[4] != ',') {
+    return -1;
+  }
+  const size_t componente = std::string_view("xyzw").find(resto[3]);
+  return componente == std::string_view::npos ? -1 : int32_t(registro * 4 + componente);
+}
+
 uint64_t Fnv1a64(std::string_view texto) {
   uint64_t h = 0xcbf29ce484222325ull;
   for (const char c : texto) {

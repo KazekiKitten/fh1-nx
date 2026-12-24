@@ -7642,13 +7642,13 @@ void RenderDk::InformePeriodico() {
   if (faros_shader_ || faros_vistos_ || faros_sin_recorte_) {
     FH1_INFORME_ANILLO("[deko3d] headlight pools (fh1_dk_recorte_faros), in total: {} pools, {} cut to their light ({} "
                        "of them off screen, not drawn), {} left full screen; {:.1f} Mpx not drawn ({:.0f} % of the cut "
-                       "passes' pixels); full-screen reasons: {} gate (blend/window/tiled), {} cookie, {} ramp, {} "
+                       "passes' pixels), {} with depth bounds; full-screen reasons: {} gate (blend/window/tiled), {} cookie, {} ramp, {} "
                        "rect constants, {} det, {} VTE, {} behind camera, {} empty rect",
                        faros_shader_, faros_vistos_, faros_fuera_, faros_sin_recorte_,
                        double(faros_pixeles_ahorrados_) / 1e6,
                        faros_vistos_ ? 100.0 * double(faros_pixeles_ahorrados_) / (double(faros_vistos_) * 1280.0 * 720.0)
                                      : 0.0,
-                       faros_gate_, faros_galleta_, faros_rampa_, faros_rect_const_, faros_rect_det_, faros_rect_vte_,
+                       faros_con_z_, faros_gate_, faros_galleta_, faros_rampa_, faros_rect_const_, faros_rect_det_, faros_rect_vte_,
                        faros_rect_camara_, faros_rect_vacia_);
   }
   {

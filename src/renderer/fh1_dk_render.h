@@ -98,6 +98,7 @@ struct ImagenDk {
   // a target, a clear, a copy into it). It only ever goes up; 0 = never written. A copy whose source has not moved
   // since the previous one into the same image is the same copy twice.
   uint64_t escritura = 0;
+  uint64_t escritura_z = 0;  // the last of them that could write depth: a draw that only tests it or writes stencil cannot
   // The last copy made into this image: if the guest asks for the same region of the same source again and nothing has
   // written either image since, the image already holds those pixels and the copy is not repeated (Copiar3D).
   using UltimaCopia = fh1::nativo::UltimaCopia;
@@ -752,6 +753,7 @@ class RenderDk final : public DestinosNativos {
     bool saltar_vs = false;             // precomputed fh1_dk_saltar_vs match (InfoDe)
     bool descarta_glsl = true;          // PS has intrinsic discard beyond 903 alpha-test & 900 blend-skip
     bool escribe_z_glsl = false;        // PS writes gl_FragDepth
+    int32_t constante_alfa = -1;        // PS whose alpha is one of its constants (ConstanteDeAlfa)
     bool txq_sin_normalizar = false;    // PS divides unnormalized pixel coords by textureSize (DR needs guest dims via UBO 3)
     uint16_t mascara_entradas = 0;      // bit n: declares input unpack constant 940 + n
     uint8_t n_texturas_pre = 0;
@@ -1058,6 +1060,7 @@ class RenderDk final : public DestinosNativos {
   // fh1_dk_recorte_faros: headlight pool passes cut to their light, off screen, left full screen; pixels not drawn.
   // faros_shader_ counts every pool pass; faros_sin_recorte_ is broken down by the check that refused it.
   uint64_t faros_vistos_ = 0, faros_fuera_ = 0, faros_sin_recorte_ = 0, faros_pixeles_ahorrados_ = 0;
+  uint64_t faros_con_z_ = 0;  // of the cut ones, with the depth bounds test too
   uint64_t faros_shader_ = 0, faros_gate_ = 0, faros_galleta_ = 0, faros_rampa_ = 0;
   uint64_t faros_rect_const_ = 0, faros_rect_det_ = 0, faros_rect_vte_ = 0, faros_rect_camara_ = 0,
            faros_rect_vacia_ = 0;
@@ -1541,7 +1544,12 @@ class RenderDk final : public DestinosNativos {
            hitch_espera_ns_ = 0, hitch_copias_ = 0;
   uint64_t enlaces_vs_ = 0, enlaces_ps_ = 0, informe_enlaces_vs_ = 0, informe_enlaces_ps_ = 0;
   // Every write into an image goes through this one (a draw, a clear, a copy, a swap): the stamp is what invalidates ImagenDk::ultima_copia.
-  void Escribio(ImagenDk& imagen) { imagen.escritura = ++escrituras_; }
+  void Escribio(ImagenDk& imagen, bool con_z = true) {
+    imagen.escritura = ++escrituras_;
+    if (con_z) {
+      imagen.escritura_z = escrituras_;
+    }
+  }
   // The 3D engine copies by shape since the last report (Copiar3D): flat 32-entry table (Port 638b, zero unordered_map).
   static constexpr uint32_t kMaxFormasCopia = 32;
   std::array<uint64_t, kMaxFormasCopia> censo_copias_forma_{};
