@@ -368,6 +368,7 @@ class Presentacion {
   NWindow* ventana_ = nullptr;
   DkSwapchain cadena_ = nullptr;
   DkMemBlock memoria_ = nullptr;
+  void* respaldo_ = nullptr;  // memoria_'s backing memory and its margins; freed after the block
   DkImage imagenes_[kImagenes];
   uint32_t ancho_ = 0, alto_ = 0, intervalo_ = 0;
 };

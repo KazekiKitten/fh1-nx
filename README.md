@@ -162,6 +162,7 @@ shaders and anything else made from the game is never committed here.
 - [docs/architecture.md](docs/architecture.md) - how the renderer works
 - [docs/shaders.md](docs/shaders.md) - how the shaders get translated
 - [docs/installer.md](docs/installer.md) - the installer page and how a release is made
+- [docs/switch-frame-tap.md](docs/switch-frame-tap.md) - streaming the game to a computer with Switch Frame Tap
 - [docs/feasibility.md](docs/feasibility.md) - whether the performance target is doable
 
 ## Credits
@@ -189,6 +190,7 @@ shaders and anything else made from the game is never committed here.
 - masterspike52 for reNut and its XenosRecomp fork (https://github.com/masterspike52/reNut)
 - hedge-dev for XenosRecomp
 - SwitchWakerHD for the uam patches
+- TomasUribe for Switch Frame Tap (https://github.com/TomasUribe/switch-frame-tap)
 - fincs and devkitPro for deko3d, uam and devkitA64, and switchbrew for libnx
 - Mesa, SPIRV-Cross, zstd, xxHash and {fmt}
 
