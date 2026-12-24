@@ -407,6 +407,7 @@ class RenderDk final : public DestinosNativos {
     bool en_cubo_directo = false;  // latest content resolved directly into cubemap slice (caras_cubo_directo_)
     bool pisada = false;           // the game loaded something else there since (ResueltaPisada)
     uint64_t ultima_resolucion = 0;  // frame of its last resolve
+    uint32_t fotogramas_racha = 0;   // frames of its last run of resolves (EsDestinoPropio)
     uint64_t muestra_memoria = 0;    // MuestraBajoResuelta when its last run of resolves began
   };
   // Resolves are not written into guest memory (but for the read-backs, MemoriaEscrita): it changes when the game writes there.
@@ -975,6 +976,8 @@ class RenderDk final : public DestinosNativos {
     uint64_t leido = 0;       // the frame of this run that was read back, plus 1; 0: none yet
   };
   std::unordered_map<uint32_t, CapturaPequena> capturas_pequenas_;  // per base address
+  std::unordered_map<uint32_t, fh1::nativo::RachaPintura> pinturas_;  // per base address: a paint job's pictures
+  uint64_t pintura_hasta_ = 0;  // a paint job is being drawn before this frame: its small mips are read too
   uint64_t lecturas_hechas_ = 0, lecturas_escritas_ = 0, lecturas_sin_sitio_ = 0;
   std::unordered_map<uint32_t, float> media_lectura_;  // per RB_COPY_DEST_BASE: the mean byte of its last read-back written to the game
   uint32_t lecturas_registradas_ = 0;                    // frozen read-backs logged (capped)

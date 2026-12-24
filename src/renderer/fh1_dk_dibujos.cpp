@@ -32,6 +32,9 @@
 #include "fh1_dk_ritmo.h"
 #include "fh1_dk_salidas.h"
 #include "fh1_nativo_shaders.h"
+#ifndef FH1_REPLAY
+#include "live/readback_wait.h"
+#endif
 #include "fh1_nativo_xenos.h"
 #include "fh1_shader_library.h"
 // The glow's bright pass variants (fh1_resplandor_cielo), made from the game's shader by tools/switch/dk_resplandor.py
@@ -1962,7 +1965,14 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
   // that does not compile stays queued in en_fondo_ and is never drawn, as one that fails on the spot.
   // Not so for the shaders that draw a car's lighting cubes (CorregirIndiceCuboEnBucle's, or localarr2's split text): the
   // game draws those faces once, on a loading screen, and a skipped one leaves the car wrongly lit until the next visit.
-  if (hot_.compilar_en_fondo && (entrada.vertices || (texto.find(") & 1u]") == std::string::npos &&
+  // Nor while the game makes a picture it keeps (a paint job, a car's or a design's thumbnail, a photo): drawn once too.
+#ifdef FH1_REPLAY
+  constexpr bool imagen_unica = false;
+#else
+  // (A specialised variant can wait: its generic shader draws.)
+  const bool imagen_unica = !especulativa && (forza::readback_wait::HasColorRequest() || fotograma_ < pintura_hasta_);
+#endif
+  if (hot_.compilar_en_fondo && !imagen_unica && (entrada.vertices || (texto.find(") & 1u]") == std::string::npos &&
                                                     texto.find(") & 1u) == 0u)") == std::string::npos))) {
     esperando_compilacion_.emplace(clave, clave_cache.huella);
     if (en_fondo_.emplace(clave_cache.huella, true).second) {

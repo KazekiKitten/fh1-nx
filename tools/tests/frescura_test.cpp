@@ -232,9 +232,38 @@ void TestMutacionFueraDeLaMuestra() {
   EXPECT(t.contenido == h_entera1);
 }
 
+// The memory of an old resolve changed: the game's own target (shadow mask, shadow map) stays, a loaded picture wins.
+void TestDestinoPropio() {
+  using fh1::nativo::EsDestinoPropio;
+  EXPECT(EsDestinoPropio(true, 6, 6, 1000));   // the shadow mask, unresolved in the workshop
+  EXPECT(EsDestinoPropio(true, 22, 22, 1));    // a shadow map
+  EXPECT(!EsDestinoPropio(true, 6, 6, 1));     // the Autoshow's 768x288 pictures over a render of that shape
+  EXPECT(!EsDestinoPropio(false, 6, 6, 1000)); // another size
+  EXPECT(!EsDestinoPropio(true, 6, 50, 1000)); // the loading screen's 1280x720 art
+}
+
+void TestPinturas() {
+  using fh1::nativo::EsFormaDePintura;
+  EXPECT(EsFormaDePintura(1024, 1024, false) && EsFormaDePintura(2048, 2048, false) && EsFormaDePintura(256, 128, false));
+  EXPECT(EsFormaDePintura(64, 64, true) && EsFormaDePintura(32, 32, true));
+  EXPECT(!EsFormaDePintura(64, 64, false));  // the exposure's, every frame
+  EXPECT(!EsFormaDePintura(1280, 720, true) && !EsFormaDePintura(320, 192, true));
+
+  fh1::nativo::RachaPintura r;
+  EXPECT(r.SeLee(0) && r.SeLee(0));  // strips of one frame
+  uint32_t leidos = 0;
+  for (uint64_t f = 1; f < 100; ++f) {
+    leidos += r.SeLee(f);
+  }
+  EXPECT(leidos == 7);       // the editor: the first 8 frames only
+  EXPECT(r.SeLee(110));      // the next pass, after a pause
+}
+
 }  // namespace
 
 int main() {
+  TestDestinoPropio();
+  TestPinturas();
   TestOrdenesDeReuso();
   TestMutacionFueraDeLaMuestra();
   if (g_failures) {

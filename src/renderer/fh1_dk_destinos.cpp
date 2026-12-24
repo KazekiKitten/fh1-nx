@@ -3025,7 +3025,9 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
     }
     if (r.ultima_resolucion + 60 < fotograma_ || !r.ultima_resolucion) {
       r.muestra_memoria = MuestraBajoResuelta(base, r);
+      r.fotogramas_racha = 0;
     }
+    r.fotogramas_racha += r.ultima_resolucion != fotograma_;
     r.ultima_resolucion = fotograma_;
   };
   if (auto it = resueltas_.find(base); it != resueltas_.end()) {
@@ -3194,6 +3196,10 @@ bool RenderDk::ResueltaPisada(uint32_t base, const uint32_t* fetch) {
     return false;
   }
   const uint32_t ancho = (fetch[2] & 0x1FFF) + 1, alto = ((fetch[2] >> 13) & 0x1FFF) + 1;
+  if (fh1::nativo::EsDestinoPropio(ancho == r.imagen.ancho && alto == r.imagen.alto, r.formato_guest, fetch[1] & 0x3F,
+                                   r.fotogramas_racha)) {
+    return false;
+  }
   const bool no_cabe = ((fetch[5] >> 9) & 0x3) == uint32_t(xenos::DataDimension::k2DOrStacked) &&
                        (ancho > r.imagen.ancho || alto > r.imagen.alto) &&
                        !ResueltaCompuesta(base, ancho, alto, ((fetch[0] >> 22) & 0x1FF) << 5, (fetch[0] >> 31) & 0x1);
@@ -3742,6 +3748,13 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         espera_lectura = forza::readback_wait::MatchesColor(base_resuelta, bytes_resuelta) ||
                          (base_resuelta != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
                           forza::readback_wait::MatchesColor(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_resuelta));
+        // Whatever the timed window of live/photo_hooks.cpp says: it opens only for a driving car's final textures.
+        if (fmt_destino == DkImageFormat_RGBA8_Unorm &&
+            fh1::nativo::EsFormaDePintura(pitch_destino, alto_destino, fotograma_ < pintura_hasta_) &&
+            pinturas_[base_resuelta].SeLee(fotograma_)) {
+          espera_lectura = true;
+          pintura_hasta_ = fotograma_ + 2;
+        }
       } else if (fmt_destino == DkImageFormat_RGBA16_Float && pitch_destino == 256 && alto_destino == 128) {
         // The spherical map of a car's surroundings (sub_82DC8970): the game's CPU locks it, projects it to the car's
         // ambient light (sub_82DC8B30, VS c37-c39) and keeps the result. Never read back, that light was zero and the

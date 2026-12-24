@@ -3988,3 +3988,15 @@ changed: their profile is stale until a new capture.
   (`app/src/hud_worker_wake.h`). The step gate's realignment stays on. **Issue 15, frame generation off for good** (`fix/lsfg-recover`):
   the heap test looked only at the top of the heap, which hardly grows back in a session; it counts freed pieces now and a shortage is
   tried again by itself (`src/renderer/fh1_dk_lsfg_reintento.h`). Why it drops out while just driving is not known: needs the player's log.
+- 2026-12-25, **paint shop: pink car, garbled designs** (user; before the single3 build). Two faults, found by reading the code, the guest's
+  livery steps (`sub_82C9B500`) and the logs; neither is proven on the console yet.
+  (1) Seen live on single2 in the workshop: tyres, exhaust and trim magenta. `ResueltaPisada` (2026-12-24) also gave up the game's own render
+  targets when the memory under them changed. In every log since, same shape and format means one of ours: the shadow mask `1CE2D000` (2 times;
+  not resolved in the workshop, still sampled) and the shadow map `1D6C5000` (4 times). Real loads differ in format or size. Now depth, and a
+  target resolved 30 frames in a run, keep their resolve (`EsDestinoPropio`). The log of that session (fh1nx_052) has to show the mask's line.
+  (2) Designs: the game's CPU reads its paint pictures (compresses the car's textures, saves the 1024x1024 layout the workshop loads). They were
+  only copied to its memory in a 2 s window that opens for a driving car's final textures (modes 6 and 8). No log so far has a single paint
+  resolve, so this path had never run in front of us. Now square 8888 resolves of 128 and up, their mips and the 256x128 vinyl picture are
+  copied in the first 8 frames of a run (`EsFormaDePintura`, `RachaPintura`), and a missing shader is waited for while such a picture is made.
+  Driving resolves none of those shapes, so no cost there. The user's five pictures are from 2026-12-18, before the texture eviction and
+  `ResueltaPisada` fixes: the lost minimap fits the latter (depth data shown as a picture); the black scene is not explained.

@@ -21,4 +21,43 @@ inline uint64_t PruebaDeFrescura(bool fresco, uint64_t fotograma) {
   return fresco ? fotograma : 0;
 }
 
+// ---- Resolved textures and the game's memory
+
+inline constexpr uint32_t kFotogramasDestinoPropio = 30;
+
+// Whether a fetch of an old resolve is the game reading its own render target, not a texture it loaded there: the same
+// shape and format, and depth (never loaded) or resolved frame after frame. The shadow mask (1CE2D000) is not resolved in
+// the workshop but still sampled: read from memory it turned the car pink (2026-12-25). A car picture is resolved once.
+inline bool EsDestinoPropio(bool misma_forma, uint32_t formato_resuelta, uint32_t formato_fetch, uint32_t fotogramas_resuelta) {
+  const bool profundidad = formato_resuelta == 22 || formato_resuelta == 23;  // k_24_8, k_24_8_FLOAT
+  return misma_forma && formato_resuelta == formato_fetch &&
+         (profundidad || fotogramas_resuelta >= kFotogramasDestinoPropio);
+}
+
+// Whether an 8888 resolve is a picture of a paint job, which the game's CPU reads (it compresses the car's textures, and
+// saves the layout for the workshop and the storefront): the square ones with their mips (`en_pintura`: one was just read)
+// and the 256x128 picture of a vinyl group. The driving frame has none but a few 64x64 and smaller, and those are not.
+inline bool EsFormaDePintura(uint32_t ancho, uint32_t alto, bool en_pintura) {
+  return (ancho == alto && (ancho >= 128 || (en_pintura && ancho >= 32))) || (ancho == 256 && alto == 128);
+}
+
+// One address's run of such resolves, frame after frame. Its first frames are read back, not all of it: the paint shop's
+// editor draws its 2048x2048 layout every frame. A pause starts another run: a layout is drawn in passes, and each counts.
+struct RachaPintura {
+  static constexpr uint32_t kFotogramas = 8;
+  static constexpr uint64_t kPausa = 4;
+  uint64_t ultimo = 0;  // the last frame, plus 1; 0: none yet
+  uint32_t fotogramas = 0;
+
+  bool SeLee(uint64_t fotograma) {
+    const uint64_t f = fotograma + 1;
+    if (!ultimo || f > ultimo + kPausa) {
+      fotogramas = 0;
+    }
+    fotogramas += f != ultimo || !fotogramas;
+    ultimo = f;
+    return fotogramas <= kFotogramas;
+  }
+};
+
 }  // namespace fh1::nativo
