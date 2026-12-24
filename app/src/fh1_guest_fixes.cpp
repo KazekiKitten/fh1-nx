@@ -14,6 +14,7 @@
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
 
+#include "fh1_mem_invitado.h"
 #include "fh1_tu4_addresses.h"
 
 extern "C" REX_FUNC(__imp__sub_83133430);
@@ -24,7 +25,7 @@ namespace {
 uint32_t Leer32(const uint8_t* base, uint32_t direccion) {
   if (direccion < 0x1000) return 0;
   uint32_t v;
-  __builtin_memcpy(&v, base + direccion, 4);
+  __builtin_memcpy(&v, fh1::Host(base, direccion), 4);
   return __builtin_bswap32(v);
 }
 

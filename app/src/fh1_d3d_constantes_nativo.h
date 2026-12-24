@@ -37,13 +37,15 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_824168B0);
 extern "C" REX_FUNC(__imp__sub_824679E8);
 
 namespace fh1::d3d_constantes {
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-  if (a < 0xE0000000u) [[likely]] return base + a;
+  if (a < fh1::kFinLlano) [[likely]] return base + a;
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
 }
 

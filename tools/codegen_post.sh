@@ -25,9 +25,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 T="$ROOT/tools"
-PY="python3"
-XEX="$ROOT/../game_root"
-SOURCES=("$ROOT/app" "$ROOT/src" "$ROOT/../sdk-fh1nx/src" "$ROOT/../sdk-fh1nx/include")
+# PYTHON, FH1_GAME_ROOT and REXSDK_DIR override the defaults (tools/switch2/build.py sets them).
+PY="${PYTHON:-python3}"
+XEX="${FH1_GAME_ROOT:-$ROOT/../game_root}"
+SDK="${REXSDK_DIR:-$ROOT/../sdk-fh1nx}"
+SOURCES=("$ROOT/app" "$ROOT/src" "$SDK/src" "$SDK/include")
 declare -A IMAGE=([default]="$IMG/default_image.bin" [speech]="$IMG/default_image.SpeechFacade_default.bin"
                   [xmedia]="$IMG/default_image.XMediaFacade_default.bin")
 declare -A MODULE=([default]="default.xex" [speech]="SpeechFacade_default.xex" [xmedia]="XMediaFacade_default.xex")

@@ -110,10 +110,17 @@ REXCVAR_DEFINE_BOOL(fh1_switch_relojes_reverse, false, "Graficos",
 // AplicarAjustesGraficos is not called). Here the cap is the swap's pacing (fh1_dk_graphics.cpp, LimitarRitmo):
 // each frame is held until 1/N s after the previous one, so a slower frame keeps its own time (vsync interval 2
 // would round a 40 ms frame up to 50). Read every swap: it applies at once.
+#if defined(__SWITCH2__)
+REXCVAR_DEFINE_STRING(fh1_limite_fps, "60", "Graficos",
+                      "FPS cap. 30: FH1's own rate on the Xbox 360; holds the menus at 30. 60 (default): up to 60. "
+                      "120 and unlimited: up to the screen's refresh rate (120 on the console's own screen)")
+    .allowed({"30", "60", "120", "unlimited"});
+#else
 REXCVAR_DEFINE_STRING(fh1_limite_fps, "30", "Graficos",
                       "FPS cap. 30 (default): FH1's own rate on the Xbox 360; holds the menus at 30. 60: up to 60. "
                       "unlimited: no cap")
     .allowed({"30", "60", "unlimited"});
+#endif
 
 /*
  * Pace fixed by hardware, not by software.
@@ -160,11 +167,19 @@ REXCVAR_DEFINE_STRING(fh1_antialiasing, "smaa", "Graficos",
     .allowed({"off", "fxaa", "smaa", "apagado"});
 
 // Port 728 (renut-ultimate): output upscaler for dynamic resolution (<1.0x).
+#if defined(__SWITCH2__)
+REXCVAR_DEFINE_STRING(fh1_upscale, "fsr_full", "Graficos",
+                      "Upscaler from the 3D image to the 1920x1080 output, always on. fsr_full (default): FSR 1 EASU + "
+                      "RCAS; fsr_lite: FSR 1 EASU, no RCAS; sharpen: clamped 5-tap sharpen; bilinear: linear filter; "
+                      "nearest: nearest neighbour")
+    .allowed({"bilinear", "sharpen", "fsr_lite", "fsr_full", "nearest"});
+#else
 REXCVAR_DEFINE_STRING(fh1_upscale, "sharpen", "Graficos",
                       "Dynamic resolution upscaler (bypassed at 1.0x). sharpen (default): clamped 5-tap sharpen; "
                       "bilinear: linear filter; fsr_lite: FSR 1 EASU (FP16 dk_h2op, no RCAS); fsr_full: FSR 1 EASU + "
                       "RCAS; nearest: nearest neighbour")
     .allowed({"bilinear", "sharpen", "fsr_lite", "fsr_full", "nearest"});
+#endif
 REXCVAR_DEFINE_DOUBLE(fh1_fsr_sharpness, 0.25, "Graficos",
                       "FSR 1 RCAS sharpness in stops (0.0 = sharpest, 2.0 = softest; default 0.25)")
     .range(0.0, 2.0);

@@ -17,7 +17,11 @@
 namespace fh1::deko {
 
 namespace {
+#if defined(__SWITCH2__)
+constexpr size_t kPila = 16u << 20;  // uam2rt: Mesa's front end, NIR and NAK
+#else
 constexpr size_t kPila = 8u << 20;
+#endif
 // FH1-nx: background compiles run at 0x3B (the lowest valid Horizon OS application priority — below
 // Main 0x2B, GPU Commands/Recorder 0x2C, Render 0x2D, and audio 0x2B/0x2D; valid NPDM range is
 // 0x1C..0x3B, so 0x3C fails threadCreate). Synchronous startup/blocking compiles (Compilar /
@@ -120,10 +124,15 @@ struct Compilador::Datos {
 Compilador::Compilador() : datos_(std::make_unique<Datos>()) {
   if (R_FAILED(threadCreate(&datos_->hilo, Datos::Bucle, datos_.get(), nullptr, kPila, kPrioridadFondo, -2)) ||
       R_FAILED(threadStart(&datos_->hilo))) {
-    Fatal("[dk] could not create the shader compile thread (8 MiB stack, priority 0x%X)", kPrioridadFondo);
+    Fatal("[dk] could not create the shader compile thread (%zu MiB stack, priority 0x%X)", kPila >> 20, kPrioridadFondo);
   }
   // Use any idle core (including core 3 in 4-core mode; at priority 0x3B it cannot preempt audio 0x2B/0x2D,
   // Main 0x2B, GPU Commands/Recorder 0x2C, or Render 0x2D). Fall back to 0x7 in 3-core mode.
+#if defined(__SWITCH2__)
+  if (R_SUCCEEDED(svcSetThreadCoreMask(datos_->hilo.handle, -1, 0x3F))) {
+    return;
+  }
+#endif
   if (R_FAILED(svcSetThreadCoreMask(datos_->hilo.handle, -1, 0xF))) {
     svcSetThreadCoreMask(datos_->hilo.handle, -1, 0x7);
   }

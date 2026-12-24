@@ -27,10 +27,18 @@ struct Interruptor {
 
 // Only settings the v0.2.0 tree has (2026-11-13; dynamic resolution is back since 2026-11-19): the rows of later work (frame pacing, FSR 1,
 // the "smooth" and "20" limits, the register cap A/B) come back with that work.
-inline constexpr std::array<Fila, 11> kRendimiento = {{
+#if defined(__SWITCH2__)
+inline constexpr size_t kFilasRendimiento = 9;  // without the two of frame generation
+#else
+inline constexpr size_t kFilasRendimiento = 11;
+#endif
+inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
     {"FRAME RATE LIMIT",
      {{{"30", {{{"fh1_limite_fps", "\"30\""}}}},
        {"60", {{{"fh1_limite_fps", "\"60\""}}}},
+#if defined(__SWITCH2__)
+       {"120", {{{"fh1_limite_fps", "\"120\""}}}},
+#endif
        {"UNLIMITED", {{{"fh1_limite_fps", "\"unlimited\""}}}}}}},
     // RESOLUTION is not offered: nothing in the Switch build applies fh1_resolucion_interna (AplicarAjustesGraficos is
     // not called; fh1_ajustes_graficos.h).
@@ -61,6 +69,7 @@ inline constexpr std::array<Fila, 11> kRendimiento = {{
        {"FSR 1 LITE", {{{"fh1_upscale", "\"fsr_lite\""}}}},
        {"FSR 1 FULL", {{{"fh1_upscale", "\"fsr_full\""}}}},
        {"NEAREST", {{{"fh1_upscale", "\"nearest\""}}}}}}},
+#if !defined(__SWITCH2__)  // its shaders are the first Switch's (lsfg::Planned is false there)
     // Ports 731-733 / 750 (renut-ultimate): LSFG 2x frame generation (live; requires sdmc:/config/lsfg/Cache/Deko3D).
     {"FRAME GENERATION",
      {{{"OFF", {{{"fh1_lsfg", "\"off\""}}}},
@@ -70,6 +79,7 @@ inline constexpr std::array<Fila, 11> kRendimiento = {{
     {"LSFG QUALITY",
      {{{"PERFORMANCE", {{{"fh1_lsfg_quality", "\"performance\""}}}},
        {"QUALITY", {{{"fh1_lsfg_quality", "\"quality\""}}}}}}},
+#endif
     // How often the cube map the cars reflect is redrawn (pinyon_shift_fh1_env_map_rate: 1 is the game's own rate; the
     // Switch default is 1/4, which looks the same for ~2 ms a frame). Live.
     {"REFLECTION RATE",

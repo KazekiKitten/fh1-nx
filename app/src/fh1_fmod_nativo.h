@@ -23,6 +23,8 @@
 #include <rex/ppc/func.h>
 #include <rex/system/xmemory.h>
 
+#include "fh1_mem_invitado.h"
+
 extern "C" REX_FUNC(__imp__sub_8301CC08);
 extern "C" REX_FUNC(__imp__sub_82FAE0B8);
 extern "C" REX_FUNC(__imp__sub_82FAB740);
@@ -31,10 +33,10 @@ extern "C" REX_FUNC(__imp__sub_8302A1B8);
 namespace fh1::fmod {
 
 inline uint8_t* Hp(uint8_t* base, uint32_t a) {
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 has no mirrors: PhysicalHostOffset
   return base + a;
 #else
-  if (a < 0xE0000000u) [[likely]] return base + a;
+  if (a < fh1::kFinLlano) [[likely]] return base + a;
   return base + a + rex::memory::detail::PhysicalHostOffset(a);
 #endif
 }
@@ -42,10 +44,10 @@ inline uint8_t* Hp(uint8_t* base, uint32_t a) {
 inline bool UnaRegion(uint32_t a, uint32_t n) {
   if (n == 0) return true;
   const uint64_t ultimo = uint64_t(a) + n - 1;
-#if defined(__SWITCH__)
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
   return ultimo <= 0xFFFFFFFFull;
 #else
-  if (ultimo < 0xE0000000ull) [[likely]] return true;
+  if (ultimo < fh1::kFinLlano) [[likely]] return true;
   return ultimo <= 0xFFFFFFFFull &&
          rex::memory::detail::PhysicalHostOffset(a) ==
              rex::memory::detail::PhysicalHostOffset(uint32_t(ultimo));
@@ -198,8 +200,10 @@ inline void ResamplerLinear(PPCContext& ctx, uint8_t* base) {
   }
 
   // On host, ensure the input buffer cannot cross 0xE0000000. On Switch, memory is flat.
-#if !defined(__SWITCH__)
-  if (in_addr >= 0xDF000000u && in_addr < 0xE0000000u) [[unlikely]] {
+#if !defined(__SWITCH__) || defined(__SWITCH2__)
+  if ((in_addr >= 0xDF000000u && in_addr < 0xE0000000u) ||
+      (in_addr < fh1::kFinLlano &&
+       in_addr >= fh1::kFinLlano - 0x1000000u)) [[unlikely]] {
     __imp__sub_8301CC08(ctx, base);
     return;
   }

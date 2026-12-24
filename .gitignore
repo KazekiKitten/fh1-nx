@@ -11,6 +11,8 @@
 /out/
 /build/
 /.local/
+# Written by tools/switch2/build.py (paths of this machine).
+/config/rexglue/fh1_manifest.local.toml
 # devkitPro build outputs of the Switch tools.
 /tools/switch/*/build/
 /tools/switch/*/romfs/

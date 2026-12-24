@@ -754,6 +754,11 @@ int HoldFpsForMode(fh1::ajustes::ModoLsfg modo) {
 }  // namespace
 
 bool Planned(bool ui_open) {
+#if defined(__SWITCH2__)
+  // The player's shader cache holds the Switch 1 GPU's programs.
+  (void)ui_open;
+  return false;
+#endif
   const auto modo = fh1::ajustes::LsfgModo();
   if (modo == fh1::ajustes::ModoLsfg::kOff) {
     // User explicitly turned LSFG off: clear any prior soft-fail tag so re-enabling retries cleanly.

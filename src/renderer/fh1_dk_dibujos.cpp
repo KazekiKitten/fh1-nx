@@ -1878,6 +1878,8 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
           datos.scratch = programa[5];
           // Port 519/sasrt-nx (vsInputMask): extract SPH imap_generic_vector (words 6-9, 4 bits/attr) for vertex
           // shaders so unread vertex attributes can be bound as fixed zero (zero vertex fetch DRAM reads).
+          // Not on the Switch 2: its programs' header is another one, and every attribute counts as read (the default).
+#if !defined(__SWITCH2__)
           if (entrada.vertices && programa[0] == 0) {
             const uint64_t sph = uint64_t(cabecera[2]) + programa[1];
             uint32_t w[10] = {};
@@ -1892,6 +1894,7 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
               }
             }
           }
+#endif
         }
       }
       datos_shaders_[puntero] = datos;
