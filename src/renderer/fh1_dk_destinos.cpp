@@ -1194,6 +1194,35 @@ void main() {
   if (!gs_puntos_valido_) {
     REXLOG_ERROR("[deko3d] the point sprite geometry shader does not compile: {}", p.log);
   }
+  // The same square for the stars, without the 25 outputs they do not use and without the points out of sight.
+  const std::string estrellas = R"(#version 460
+layout(points) in;
+layout(triangle_strip, max_vertices = 4) out;
+layout(binding = 2, std140) uniform Compartidas { uvec4 v[93]; } g;
+layout(location = 0) in vec4 e0[];
+layout(location = 0) out vec4 s0;
+void main() {
+  vec4 p = gl_in[0].gl_Position;
+  if (!(p.w > 0.0 && p.z >= 0.0 && p.z <= p.w)) return;
+  vec4 estado = uintBitsToFloat(g.v[82]);
+  vec2 lado = estado.xy;
+  if (estado.w > 0.0) lado = min(lado, vec2(estado.w));
+  lado = max(lado, vec2(estado.z));
+  vec2 medio = lado / uintBitsToFloat(g.v[83].xy) * p.w;
+  if (any(greaterThan(abs(p.xy), vec2(p.w) + abs(medio)))) return;
+  vec4 v = e0[0];
+  s0 = v; gl_Position = vec4(p.x - medio.x, p.y + medio.y, p.zw); EmitVertex();
+  s0 = v; gl_Position = vec4(p.x + medio.x, p.y + medio.y, p.zw); EmitVertex();
+  s0 = v; gl_Position = vec4(p.x - medio.x, p.y - medio.y, p.zw); EmitVertex();
+  s0 = v; gl_Position = vec4(p.x + medio.x, p.y - medio.y, p.zw); EmitVertex();
+  EndPrimitive();
+}
+)";
+  const deko::Compilador::Resultado e = compilador_.CompilarGeometria(estrellas);
+  gs_estrellas_valido_ = e.ok && nucleo_.CargarShader(gs_estrellas_, e.dksh, "star geometry shader");
+  if (!gs_estrellas_valido_) {
+    REXLOG_WARN("[deko3d] the star geometry shader does not compile, the general one is used: {}", e.log);
+  }
 }
 
 // ---- Frames and work slots

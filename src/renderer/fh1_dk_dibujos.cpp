@@ -3706,7 +3706,15 @@ void RenderDk::RefrescarCalientes() {
   };
 
   const bool solo_posicion_ahora = solo_posicion && !ps && !geometria;
-  const bool con_salidas = salidas_vs && info_ps && !geometria;  // a geometry shader reads every output
+  // Points of one size (the vertex shader writes the size as zero) whose pixel shader reads TEXCOORD0 alone.
+  const bool estrellas = geometria == &gs_puntos_ && gs_estrellas_valido_ && salidas_vs && info_ps &&
+                         info_ps->uso.lee == 1u && (info_vs.uso.escribe & 1u) != 0 &&
+                         (info_vs.uso.escribe_cero & (1u << 25)) != 0;
+  if (estrellas) {
+    geometria = &gs_estrellas_;
+  }
+  // The other geometry shaders read every output.
+  const bool con_salidas = salidas_vs && info_ps && (!geometria || estrellas);
   uint32_t leidas_vs = 0;
   bool hay_leidas_vs = false;
   if (con_salidas && info_vs.uso.escribe) {

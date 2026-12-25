@@ -1358,6 +1358,8 @@ class RenderDk final : public DestinosNativos {
   // and rectangle lists, which the Maxwell rasterizer does not draw as the Xenos does.
   DkShader gs_puntos_{}, gs_rectangulos_{};
   bool gs_puntos_valido_ = false, gs_rectangulos_valido_ = false;
+  DkShader gs_estrellas_{};  // points of one size whose pixel shader reads TEXCOORD0 alone: the 9096 stars
+  bool gs_estrellas_valido_ = false;
   void CrearShadersGeometria();
 
   // Vertex input (the same VS with the same patched fetches gives the same input)
