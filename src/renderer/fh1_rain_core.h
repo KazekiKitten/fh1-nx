@@ -449,6 +449,9 @@ inline Block MakeBlock(const Camera& camera, const Fall& fall, const float air[3
   b.lamps[2] = 0.27f * night;
   b.screen[0] = width * 0.5f;
   b.screen[1] = height * 0.5f;
+  // 0.5 / half_tex_size: maps full-res gl_FragCoord.xy directly to UVs in the half-size water target.
+  b.screen[2] = 0.5f / float((uint32_t(width) + 1u) / 2u);
+  b.screen[3] = 0.5f / float((uint32_t(height) + 1u) / 2u);
   return b;
 }
 

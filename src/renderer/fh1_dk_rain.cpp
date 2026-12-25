@@ -112,15 +112,21 @@ layout(binding = 4) uniform sampler2D hollows;
 void main() {
   // The one of the four pixels that is road.
   ivec2 pixel = ivec2(gl_FragCoord.xy) * 2;
-  uvec4 four = textureGather(numbers, vec2(pixel + 1) / vec2(textureSize(numbers, 0)));
+  uvec4 four = textureGather(numbers, vec2(pixel + 1) * u.half_screen.zw);
   bvec4 road = equal(four & 127u, uvec4(64u));
-  ivec2 which = road.w ? ivec2(0) : road.y ? ivec2(1) : road.z ? ivec2(1, 0) : ivec2(0, 1);
-  float metres = u.forward.w / max(texelFetch(depths, pixel + which, 0).r, 1e-6);
-  vec2 aside = vec2(which) * 0.5 - 0.25;
-  vec3 p = (ray + dFdx(ray) * aside.x + dFdy(ray) * aside.y) * metres;
+  bool is_road = any(road);
+  vec3 ray_dx = dFdx(ray), ray_dy = dFdy(ray);
+  vec3 p = vec3(0.0);
+  float metres = 0.0;
+  if (is_road) {
+    ivec2 which = road.w ? ivec2(0) : road.y ? ivec2(1) : road.z ? ivec2(1, 0) : ivec2(0, 1);
+    metres = u.forward.w / max(texelFetch(depths, pixel + which, 0).r, 1e-6);
+    vec2 aside = vec2(which) * 0.5 - 0.25;
+    p = (ray + ray_dx * aside.x + ray_dy * aside.y) * metres;
+  }
   vec3 dx = dFdx(p), dy = dFdy(p);
   water = vec4(0.0, 0.0, 0.0, 1.0);
-  if (!any(road)) return;
+  if (!is_road) return;
   float wet = WET * (1.0 - RoofSmooth(p.xz)) * smoothstep(320.0, 160.0, metres);
   if (wet < 0.02) return;
   vec3 n = normalize(cross(dx, dy));
@@ -149,24 +155,21 @@ void main() {
     float ahead = dot(u.forward.xyz, r);
     vec3 way = vec3(0.5 * (ahead + dot(u.right.xyz, r)), 0.5 * (ahead - dot(u.up.xyz, r)), ahead);
     // Above the height of cars and barriers it ends: what is higher stands far enough back to be looked up.
-    float step = 0.14 + 0.055 * metres, t = step, before = 0.0, last = 5.0 / r.y;
+    float step = 0.14 + 0.055 * metres, t = step, before = 0.0, prev_err = 0.0, last = 5.0 / r.y;
     vec2 found = vec2(-1.0);
     for (int i = 0; i < 7 && before < last; ++i) {
       vec3 q = from + way * t;
       vec2 uv = q.xy / q.z;
       if (q.z < 0.3 || uv != clamp(uv, 0.0, 1.0)) break;
       float there = textureLod(depths, uv, 0.0).r;
-      if (q.z * there > u.forward.w && (q.z - 0.6 - (t - before) * 1.3) * there < u.forward.w) {
-        float low = before, high = t;
-        for (int k = 0; k < 3; ++k) {
-          float middle = 0.5 * (low + high);
-          vec3 m = from + way * middle;
-          if (m.z * textureLod(depths, m.xy / m.z, 0.0).r > u.forward.w) high = middle; else low = middle;
-        }
-        q = from + way * high;
-        found = q.xy / q.z;
+      float err = q.z * there - u.forward.w;
+      if (err > 0.0 && (q.z - 0.6 - (t - before) * 1.3) * there < u.forward.w) {
+        float frac = prev_err < 0.0 ? clamp(-prev_err / max(err - prev_err, 1e-5), 0.0, 1.0) : 0.5;
+        vec3 hq = from + way * mix(before, t, frac);
+        found = hq.xy / hq.z;
         break;
       }
+      prev_err = err;
       before = t;
       t += step;
       step *= 2.0;
@@ -204,6 +207,10 @@ layout(binding = 1) uniform sampler2D depths;
 layout(binding = 3) uniform sampler2D water;
 layout(binding = 5) uniform sampler2D drops;
 // One ring a cell, at its own moment. The slope of the water.
+float RingWave(float a) {
+  a = fract(a * 0.15915494) * 2.0 - 1.0;
+  return -4.0 * a * (1.0 - abs(a));
+}
 vec2 Rings(vec2 p) {
   p *= 3.5;
   vec2 c = floor(p);
@@ -212,15 +219,17 @@ vec2 Rings(vec2 p) {
   float radius = cell.z * 0.42, square = dot(d, d);
   float inner = max(radius - 0.135, 0.0), outer = min(radius + 0.135, 0.5);
   if (square < inner * inner || square > outer * outer) return vec2(0.0);
-  float l = sqrt(square) + 1e-4;
+  float inv_l = inversesqrt(square + 1e-8);
+  float l = square * inv_l;
   float x = (l - radius) * 26.0;
-  return d / l * sin(x) * smoothstep(3.5, 0.0, abs(x)) * (1.0 - cell.z) * smoothstep(0.5, 0.36, l);
+  return (d * inv_l) * RingWave(x) * smoothstep(3.5, 0.0, abs(x)) * (1.0 - cell.z) * smoothstep(0.5, 0.36, l);
 }
 void main() {
-  vec2 at = min(gl_FragCoord.xy, u.half_screen.xy * 2.0 - 1.0) * 0.5 / vec2(textureSize(water, 0));
+  vec2 at = min(gl_FragCoord.xy, u.half_screen.xy * 2.0 - 1.0) * u.half_screen.zw;
   colour = textureLod(water, at, 0.0);
+  if (DROPS <= 0.0) return;
   float depth = texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r;
-  if (DROPS <= 0.0 || depth * 20.0 < u.forward.w) return;
+  if (depth * 20.0 < u.forward.w) return;
   float metres = u.forward.w / depth;
   vec2 ring = Rings(ray.xz * metres + u.world.xz) * (smoothstep(20.0, 6.0, metres) * DROPS);
   if (ring == vec2(0.0)) return;
@@ -316,9 +325,11 @@ vec3 Running(vec2 p, int row, float amount) {
   vec3 k = texelFetch(drops, ivec2(64 + ((column + 17 * row) & 63), 64 + (int(turn) & 15)), 0).rgb;
   if (k.z > amount) return vec3(0.0);
   y = (y - turn - 0.86) * 6.0;  // from the head, in columns: behind it is negative
+  if (y > 0.25 || y < -4.6) return vec3(0.0);
   float way = (k.x - 0.5) * 0.5 + 0.10 * Wave(p.y * 1.7 + k.y * 6.0);
   float x = p.x - c - 0.5 - way;
   float r = 0.13 + 0.1 * k.y;
+  if (abs(x) > max(r, 0.165)) return vec3(0.0);
   vec2 d = vec2(x, y < 0.0 ? y * 0.62 : y) / r;
   vec3 head = vec3(d, smoothstep(1.0, 0.6, dot(d, d)));
   // The trail: a thin film with beads left in it.
@@ -343,7 +354,7 @@ void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
   float metres = u.forward.w / max(texelFetch(depths, pixel, 0).r, 1e-6);
   vec3 p = ray * metres;
-  vec3 dx = dFdx(p), dy = dFdy(p);
+  vec3 n_world = normalize(cross(dFdx(p), dFdy(p)));
   float near = smoothstep(17.0, 6.0, metres);
   if (near <= 0.0) discard;
   float number = float(texelFetch(numbers, pixel, 0).r & 63u);
@@ -355,8 +366,7 @@ void main() {
   if (u.view.w != 0.0 && metres < 1.3) discard;  // the cabin around the camera
   mat3 axes = mat3(u.car[car].xyz, u.car[car + 1].xyz, u.car[car + 2].xyz);
   vec3 q = (p - u.car[car + 3].xyz) * axes;
-  vec3 n = normalize(cross(dx, dy));
-  n = (dot(n, ray) > 0.0 ? -n : n) * axes;
+  vec3 n = (dot(n_world, ray) > 0.0 ? -n_world : n_world) * axes;
   if (n.y < -0.2) discard;
   float wet = WET * (1.0 - Roof(p.xz)) * near;
   // Beads rest on what faces up, and water runs down the rest. At speed the wind takes it to the back.
