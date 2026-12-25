@@ -340,11 +340,11 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   // do not happen during gameplay.
   trozos_conservados_ = 1;
   if (config_.mb_trozo_imagenes >= 32) {
-    // 19 chunks = 608 MiB: 8 RT/resolve chunks (256 MiB) + 11 texture chunks (352 MiB), covering both the
-    // 336 MiB texture soft-eviction watermark and the 736 - 128 = 608 MiB image-heap soft-eviction watermark.
+    // 20 chunks = 640 MiB: 8 for targets (256 MiB) + 12 for textures (384 MiB). fps_race_075.log needed the 20th with
+    // 605 MB in use; above 608 MB textures are dropped, so a 21st is rare.
     const uint32_t max_por_limite =
         uint32_t(std::max<int32_t>(REXCVAR_GET(fh1_dk_imagenes_max_mb), 256)) / config_.mb_trozo_imagenes;
-    const uint32_t kTrozosIniciales = std::min<uint32_t>(19u, std::max<uint32_t>(1u, max_por_limite));
+    const uint32_t kTrozosIniciales = std::min<uint32_t>(20u, std::max<uint32_t>(1u, max_por_limite));
     constexpr uint64_t kMargenHeap = uint64_t(512) << 20;
     for (uint32_t i = 1; i < kTrozosIniciales; ++i) {
       if (SitioEnElHeap() < (uint64_t(config_.mb_trozo_imagenes) << 20) + kMargenHeap) {

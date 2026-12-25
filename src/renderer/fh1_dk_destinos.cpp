@@ -7302,11 +7302,11 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
                             : ms < 150.0 ? 9
                                          : 10;
     ++cubetas_swap_[cubeta];
-    if (ms >= 100.0) {
-      // A frame of 100 ms or more: what the renderer did since the last swap (the game's own waits, saves and loads show as
-      // gap ms before first work), at most 40 lines a run.
-      static uint32_t lineas = 0;
-      if (lineas++ < 40) {
+    if (ms >= 50.0) {
+      // A frame of 50 ms or more: what the renderer did since the last swap (the game's own waits, saves and loads show as
+      // gap ms before first work), at most 120 lines a run from 100 ms, 200 below.
+      static uint32_t lineas = 0, lineas_largas = 0;
+      if (ms >= 100.0 ? lineas_largas++ < 120 : lineas++ < 200) {
         const deko::EstadisticasNucleo n = nucleo_.TomarEstadisticas();
         const double prev_present_ms =
             ultimo_swap_fin_ns_ > ultimo_swap_ns_ ? double(ultimo_swap_fin_ns_ - ultimo_swap_ns_) / 1e6 : 0.0;
@@ -7325,7 +7325,7 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
         REXLOG_INFO("[deko3d] hitch: a frame of {:.0f} ms (swap {}); since the last one: {} draws, {} textures created and {} "
                     "uploaded ({:.1f} MB), {} shaders loaded from the cache and {} compiled in the background, the ring waited "
                     "for the GPU {:.1f} ms, {} copies; image heap {} MB in {} chunks, shader code {} KB; "
-                    "prev_present {:.1f} ms, gap {:.1f} ms, work {:.1f} ms, wait_idle {:.1f} ms ({}x), sync_rb {} ({:.1f} ms){}, "
+                    "prev_present {:.1f} ms, gap {:.1f} ms, first work to swap {:.1f} ms (waits included), wait_idle {:.1f} ms ({}x), sync_rb {} ({:.1f} ms){}, "
                     "memblk {} ({:.1f} ms), hud {} draws, hash {:.1f} MB tex + {:.1f} MB geo",
                     ms, dibujados_, dibujados_ - hitch_dibujos_, texturas_creadas_ - hitch_creadas_,
                     texturas_subidas_ - hitch_subidas_, double(bytes_subidos_ - hitch_bytes_) / 1048576.0,
