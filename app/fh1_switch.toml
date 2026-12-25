@@ -59,7 +59,7 @@
 #fh1_lsfg = "off"
 #fh1_lsfg_quality = "performance"   # "performance" (default) or "quality"
 #fh1_lsfg_flow = 4             # motion detail: 4 (a quarter, default), 2, 1 (full: much more GPU time)
-#fh1_lsfg_max_height = 720     # the generated frame's lines (540, 720, 1080; scaled to the screen)
+#fh1_lsfg_max_height = 720     # the lines motion is searched in, times the motion detail (540, 720, 1080; the picture has the screen's)
 #fh1_lsfg_folder = "sdmc:/config/lsfg"
 
 # ---- Frame pipeline (veinte22, 2026-11-18) ------------------------------------------------------------------------
