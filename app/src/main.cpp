@@ -144,6 +144,9 @@ class Fh1NxApp : public rex::ReXApp {
   }
   // renut-nx's profiler window (fh1_show_profiler, the settings menu's DEVELOPER page).
   void OnCreateDialogs(rex::ui::ImGuiDrawer* drawer) override { fh1::perfil::Instalar(drawer); }
+  void OnPreLaunchModule() override {
+    if (menu_) menu_->InstalarSistema();
+  }
   void OnWindowFocusChanged(bool focused) override {
     if (!focused) {
       fh1nx::pgo::DumpNow();

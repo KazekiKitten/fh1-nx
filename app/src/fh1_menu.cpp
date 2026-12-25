@@ -12,7 +12,11 @@
 #include <rex/runtime.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/input/input_system.h>
+#include <rex/kernel/xam/ui_provider.h>
+#include <rex/system/achievement_manager.h>
+#include <rex/system/kernel_state.h>
 #include <rex/ui/keybinds.h>
+#include <rex/ui/overlay/achievement_icon_cache.h>
 #include <rex/ui/window.h>
 #include <rex/ui/windowed_app_context.h>
 
@@ -20,8 +24,10 @@
 #include "live/live.h"
 #include "live/online_ui.h"
 #include "pinyon_shift_runtime_hooks.h"
+#include "ui/achievements_menu.h"
 #include "ui/hostui/host_ui.h"
 #include "ui/settings_menu.h"
+#include "ui/xam_dialogs.h"
 
 REXCVAR_DECLARE(bool, input_right_stick_triggers);  // the SDK's switch_input_driver.cpp
 
@@ -36,6 +42,10 @@ MenuFh1::MenuFh1(rex::ReXApp& app, Partes partes, std::filesystem::path config_p
     : app_(app), partes_(std::move(partes)), config_path_(std::move(config_path)) {}
 
 MenuFh1::~MenuFh1() {
+  if (dialogos_xam_) {
+    rex::kernel::xam::SetXamUiProvider(nullptr);
+    dialogos_xam_.reset();
+  }
   forza::SetOpenFriendsHandler(nullptr);
   if (combo_registrado_) {
     rex::ui::UnregisterBind("bind_game_menu");
@@ -136,6 +146,25 @@ void MenuFh1::AbrirSocial(int page) {
     no_disponible_ = true;
     REXLOG_WARN("[menu] the game's UI fonts or textures did not load (game_root/media/ui)");
   }
+}
+
+void MenuFh1::InstalarSistema() {
+  rex::Runtime* runtime = partes_.runtime();
+  if (dialogos_xam_ || !runtime || !runtime->kernel_state() || !AsegurarHostUi()) return;
+  // Without the fonts HostUi shows nothing and a message box would answer itself: the SDK's own boxes stay.
+  std::error_code ec;
+  if (const auto fuentes = partes_.game_data_root() / "media" / "ui" / "Fonts.zip";
+      !std::filesystem::is_regular_file(fuentes, ec)) {
+    REXLOG_WARN("[menu] no {}: the achievement list is not available", fuentes.string());
+    return;
+  }
+  iconos_logros_ = std::make_unique<rex::ui::AchievementIconCache>(partes_.drawer(), runtime);
+  dialogos_xam_ = pinyon_shift::ui::CreateXamDialogs(*host_ui_, [this, runtime] {
+    return pinyon_shift::ui::CreateAchievementsScreen(
+        runtime->kernel_state()->achievements(),
+        [this](const rex::system::AchievementInfo& logro) { return iconos_logros_->GetIcon(logro); });
+  });
+  rex::kernel::xam::SetXamUiProvider(dialogos_xam_.get());
 }
 
 void MenuFh1::Alternar() {

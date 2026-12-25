@@ -7,6 +7,10 @@
 #include <utility>
 #include <vector>
 
+namespace rex::ui {
+class ImmediateTexture;
+}
+
 namespace pinyon_shift::hostui {
 
 enum class NavCommand {
@@ -32,6 +36,9 @@ struct MenuRow {
   // highlighted while `restart_pending` reports a saved change not yet live.
   bool restart_required = false;
   std::function<bool()> restart_pending;
+  // A square picture before the label, asked for only while the row shows.
+  std::function<rex::ui::ImmediateTexture*()> icon;
+  bool dim = false;  // drawn as disabled, but it takes the focus
 
   bool is_enabled() const { return !enabled || enabled(); }
 };

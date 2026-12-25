@@ -972,14 +972,26 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
       DrawRect(kRowsLeft - 36.0f, top + 2.0f, row_right - kRowsLeft + 72.0f, kRowPitch - 4.0f,
                kMagenta, selection_mask_.get(), 10.0f, kSelectionMaskPanel);
     }
-    const uint32_t label_color = !enabled ? kDisabled : (focused ? kWhite : kDimWhite);
+    const uint32_t label_color =
+        !enabled || (row.dim && !focused) ? kDisabled : (focused ? kWhite : kDimWhite);
+    float label_left = kRowsLeft;
+    float label_size = kRowSize;
+    if (row.icon) {
+      constexpr float kIconSize = 44.0f;
+      if (ImmediateTexture* icon = row.icon()) {
+        DrawRect(kRowsLeft, top + (kRowPitch - kIconSize) * 0.5f, kIconSize, kIconSize,
+                 row.dim ? kDisabled : kWhite, icon);
+      }
+      label_left += kIconSize + 14.0f;
+      label_size = 30.0f;  // so that a long achievement name ends before the value
+    }
     const float label_width =
-        DrawText(Face::kDisplay, kRowSize, row.label, kRowsLeft, baseline, label_color);
+        DrawText(Face::kDisplay, label_size, row.label, label_left, baseline, label_color);
     // Rows that usually apply at once show the badge only while a change
     // still waits for a restart.
     const bool pending = row.restart_pending && row.restart_pending();
     if (row.restart_required || pending) {
-      DrawText(Face::kLabel, kBadgeSize, "RESTART", kRowsLeft + label_width + 16.0f,
+      DrawText(Face::kLabel, kBadgeSize, "RESTART", label_left + label_width + 16.0f,
                baseline - 12.0f, pending ? kOrange : kDisabled);
     }
     if (row.value) {
@@ -1001,7 +1013,15 @@ void HostUi::DrawMenu(rex::ui::UIDrawContext& context) {
 
   if (!note.empty()) {
     const float note_top = rows_top + float(std::min(rows.size(), visible_rows)) * kRowPitch;
-    DrawText(Face::kLabel, kValueSize, note, kRowsLeft, note_top + 44.0f, kOrange);
+    constexpr float kNoteWidth = kSafeRight - kRowsLeft;
+    const std::u32string decoded = DecodeUtf8(note);
+    Text& measure = TextFor(Face::kLabel, kValueSize);
+    PrepareText(measure, decoded);
+    if (measure.atlas->Measure(decoded) / canvas_.scale <= kNoteWidth) {
+      DrawText(Face::kLabel, kValueSize, note, kRowsLeft, note_top + 44.0f, kOrange);
+    } else {  // two smaller lines fit above the button help
+      DrawWrapped(Face::kLabel, 24.0f, note, kRowsLeft, note_top - 6.0f, kNoteWidth, kOrange);
+    }
   }
 
   // Button help bar.
