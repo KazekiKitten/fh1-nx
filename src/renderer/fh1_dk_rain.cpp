@@ -230,10 +230,14 @@ void main() {
       t += step;
       step *= 1.85;
     }
-    if (found.x < 0.0) {
+    // Past the side of the picture it is read turned over: trees go on as trees. Behind the cabin's roof or a pillar: lower down.
+    for (int i = 0; i < 2 && found.x < 0.0; ++i) {
       vec3 q = from + way * 400.0;
       vec2 uv = 0.5 + vec2(0.5, -0.5) * q.xy / q.z;
-      if (q.z > 1.0 && u.forward.w > (metres + 12.0) * textureLod(depths, uv, 0.0).r) found = uv;
+      uv.x = 1.0 - abs(1.0 - abs(uv.x));
+      if (q.z < 1.0 || uv.x < 0.0 || uv.y < 0.0) break;
+      if (u.forward.w > (metres + 12.0) * textureLod(depths, uv, 0.0).r) found = uv;
+      way -= vec3(u.right.y, u.up.y, u.forward.y) * (r.y * 0.7);
     }
     if (found.x >= 0.0) {
       // Up and down the rough film smears lights into the long streaks of a wet night road.
@@ -241,8 +245,7 @@ void main() {
       vec3 a = textureLod(picture, found, 0.0).rgb;
       vec3 b = textureLod(picture, found + vec2(0.0, smear), 0.0).rgb;
       vec3 c = textureLod(picture, found - vec2(0.0, smear), 0.0).rgb;
-      vec2 edge = smoothstep(vec2(0.0), vec2(0.06), found) * smoothstep(vec2(1.0), vec2(0.94), found);
-      seen = mix(sky, (a * a * 2.0 + b * b + c * c) * 0.25, edge.x * edge.y);
+      seen = mix(sky, (a * a * 2.0 + b * b + c * c) * 0.25, smoothstep(0.0, 0.06, found.y) * smoothstep(0.03, 0.06, strength));
     }
   }
   // The target holds the square root of the light: what to add over a road of usual brightness for the light to add up.
