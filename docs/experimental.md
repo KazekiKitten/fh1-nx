@@ -69,8 +69,15 @@ Each fades on its own (15 s; the ground's snow 40-60 s), so any weather runs int
 | Changing | Clear, grey and wet hours, sometimes a storm | The game's own day and clock pick (38 % of the hours have a shower), so the same hour of the same day has the same weather |
 | Changing, winter | The same with snow; the ground stays white | |
 
-What costs nothing does most of the work: light, fog and sky are the game's own constants. The budget on the console, handheld: overcast
-0, snow and blizzard under the rain's cost (2 ms), a storm the rain's cost and nothing more between lightnings.
+What costs nothing does most of the work: light, fog and sky are the game's own constants. GPU time of what is drawn, on the PC in the
+same scene (a car, traffic, 1280 x 720), and what that would be on the console if it scales as the rain did (an estimate until measured):
+
+| | PC | Console, handheld |
+|---|---|---|
+| Overcast | 0 | 0 |
+| Rain, storm | 0.038 ms; a lightning adds under 0.001 for a second | about 2.5 ms at most, less with the half-size road |
+| Snow | 0.022 ms: the ground 0.020, flakes 0.001 | about 1.5 ms |
+| Blizzard | 0.030 ms: the ground 0.025, flakes 0.004 | about 2 ms |
 
 | Part | File |
 |---|---|
@@ -82,7 +89,11 @@ What costs nothing does most of the work: light, fog and sky are the game's own 
 | The pass, and the rain's layers | `src/renderer/fh1_dk_rain.cpp` |
 | Snow on the ground, flakes, lightning | `fh1_dk_snow_ground.cpp`, `fh1_dk_snowfall.cpp`, `fh1_dk_lightning.cpp` |
 
-Lightning keeps to at most three flashes in any second and never fills the screen with white (photosensitivity, WCAG 2.3.1).
+Lightning brightens at most twice in any second (`storm_test`) and never fills the screen with white (photosensitivity, WCAG 2.3.1).
+
+The ground's snow lies on what faces up and is not a car, from the scene's depth and stencil; people get a dusting too. On the road
+(the same stencil bit as the wet road's) it is slush. Painted lines are drawn over the road with a depth offset and no depth: they leave the
+bit alone, or the snow would cover their whole patch. Not there: snow on cars, tyre tracks, and snow in the mirrors.
 
 ### The rain's layers
 
@@ -115,7 +126,7 @@ Lightning keeps to at most three flashes in any second and never fills the scree
 - **Shaders:** the thirteen rain shaders are compiled on the console by the compile thread when the setting is first on, not taken from
   the package. Nothing is drawn until all are ready (some seconds), and the game does not wait.
 - **What is road and what is a car:** the scene's stencil. The game writes 0 for the world and a number of 1-63 for each car; with the
-  rain on, draws with a road pixel shader (`kRoadPs`) write bit 64 too, and the game's own stencil tests are told to ignore that bit.
+  rain on, draws with a road pixel shader (`kRoadPs`) write bit 64 too, those with a depth offset and no depth (painted lines) keep it, and the game's own stencil tests are told to ignore that bit.
 - **Roofs:** the game's reverb zones (`app/src/fh1_rain_tunnels.cpp`): tunnels, underpasses, car parks and warehouses are triangles on
   the map with a height band. They go into a 96 x 96 m map around the camera that every layer looks at, and mute the sound. The
   function is an exact twin (base 82B9B668, TU4 82C59DC8), reached by pointer. The same call says which camera is in use.
@@ -124,6 +135,6 @@ Lightning keeps to at most three flashes in any second and never fills the scree
 Not there: wipers, wet grass and dirt, water on people and buildings, and true reflections of what is outside the picture (past
 its sides the picture is read turned over). A roof the game has no echo for (a bridge, a petrol station) does not stop the rain.
 
-Checked on the PC: `tools/tests/run_rain_test.sh`, and the real renderer over three captured frames through an OpenGL stand-in for
+Checked on the PC: `tools/tests/run_rain_test.sh`, `run_storm_test.sh`, `run_weather_sky_test.sh`, `run_weather_sound_test.sh`, and the real renderer over three captured frames through an OpenGL stand-in for
 deko3d (chase, cockpit, a scene with people), dry, wet and under a test roof; every rain shader compiles with uam. To check on the console: the shader compile when the setting goes on and the sound pieces at the first shower (a hitch?), GPU ms with rain on against off in the
 same spot, day and night, cockpit and chase, a tunnel (in and out), the pause menu and a loading screen (the sound must fade), both versions.
