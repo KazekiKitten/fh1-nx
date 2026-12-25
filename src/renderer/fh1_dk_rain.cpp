@@ -470,7 +470,7 @@ void main() {
   float speed = u.car[car + 1].w;
   vec3 place = u.car[car + 3].xyz;
   if (u.car[car].w == 0.0 || abs(speed) < 5.0) return;
-  float opacity = 0.68 * max(WET, 0.9 * WHITE) * smoothstep(5.0, 32.0, abs(speed)) * smoothstep(45.0, 28.0, length(place)) * (1.0 - Roof(place.xz));
+  float base_op = 0.42 * max(WET, 0.9 * WHITE) * smoothstep(5.0, 32.0, abs(speed)) * smoothstep(45.0, 28.0, length(place)) * (1.0 - Roof(place.xz));
   vec3 h = Hash(ivec3(puff, car, 3));
   float age = TIME * (1.7 - 0.65 * WHITE) + h.x;
   vec3 k = Hash(ivec3(puff, car + 1, int(age)));
@@ -479,18 +479,20 @@ void main() {
   float back = 1.3 + min(abs(speed), 45.0) * (0.12 + 0.08 * WHITE) * age * (0.6 + 0.8 * k.x);
   vec3 p = place + u.car[car].xyz * (side * 0.72 + (k.y - 0.5) * (0.3 + 0.9 * age)) - u.car[car + 2].xyz * (back * sign(speed)) +
            u.car[car + 1].xyz * (-0.12 + age * (0.35 + 0.75 * k.z));
-  float size = (0.24 + (0.52 + 0.35 * k.z) * age) * (1.0 + WHITE * (0.42 + 0.32 * smoothstep(8.0, 38.0, abs(speed))));
+  float size = (0.22 + (0.5 + 0.35 * k.z) * age) * (1.0 + WHITE * (0.45 + 0.35 * smoothstep(8.0, 38.0, abs(speed))));
   vec4 c = Clip(p);
-  opacity *= (1.0 - age) * smoothstep(0.0, 0.1, age) * smoothstep(1.5, 3.2, c.w);
-  opacity = min(opacity, 0.58);
-  if (c.w < 1.5 || opacity < 0.015) return;
-  // Cap screen-space size so no close puff fills the entire 1280x720 target.
-  size = min(size, c.w * 0.25);
+  base_op *= (1.0 - age) * smoothstep(0.0, 0.1, age) * smoothstep(1.1, 2.6, c.w);
+  // Match integrated transmittance of 32 puffs with 12 (average disc opacity is ~0.25 * peak).
+  float opacity = min(4.0 * (1.0 - pow(max(1.0 - 0.25 * base_op, 0.0), 32.0 / 12.0)), 0.95);
+  if (c.w < 1.1 || opacity < 0.012) return;
+  // Cap only camera-covering veils close to the lens without shrinking plumes behind nearby cars.
+  size = min(size, c.w * 0.36);
+  // Regular octagon circumscribing the unit circle (inscribed radius = 1.0 exactly, 17.2% less area than a quad).
   const vec2 kOct[8] = vec2[8](
-      vec2( 0.92388,  0.38268), vec2( 0.38268,  0.92388),
-      vec2(-0.38268,  0.92388), vec2(-0.92388,  0.38268),
-      vec2(-0.92388, -0.38268), vec2(-0.38268, -0.92388),
-      vec2( 0.38268, -0.92388), vec2( 0.92388, -0.38268));
+      vec2( 1.0,  0.41421), vec2( 0.41421,  1.0),
+      vec2(-0.41421,  1.0), vec2(-1.0,  0.41421),
+      vec2(-1.0, -0.41421), vec2(-0.41421, -1.0),
+      vec2( 0.41421, -1.0), vec2( 1.0, -0.41421));
   int vi = corner == 0 ? 0 : (tri + corner);
   vec2 v = kOct[vi];
   c.xy += vec2(v.x * length(u.right.xyz), v.y * length(u.up.xyz)) * size;
@@ -513,8 +515,8 @@ float SprayWave(float a) {
   return -4.0 * a * (1.0 - abs(a));
 }
 void main() {
-  // Reaches 0 before the octagon's flat edges (r = cos^2(pi/8) = 0.8536), so no discard and no hard edge.
-  float fall = max(1.0 - dot(across.xy, across.xy) * 1.1716, 0.0);
+  // Smoothly hits 0 on the inscribed unit circle (matching the original puff size with no discard).
+  float fall = max(1.0 - dot(across.xy, across.xy), 0.0);
   float d = texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r;
   float fade = clamp(soft.x - d * soft.y, 0.0, 1.0);
   float grain = 0.75 + 0.25 * SprayWave(across.z) * SprayWave(across.w);
