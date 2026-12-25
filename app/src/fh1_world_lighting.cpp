@@ -9,6 +9,7 @@
 #include "fh1_world_lighting.h"
 
 #include "fh1_rain_core.h"
+#include "fh1_rain_sound.h"
 #include "fh1_tu4_addresses.h"
 #include "live/guest_memory_nx.h"
 #include "pinyon_shift_runtime_hooks.h"
@@ -46,6 +47,9 @@ REXCVAR_DEFINE_STRING(fh1_rain, "off", "FH1",
 
 extern "C" REX_FUNC(FH1_WL_ORIG_SET_ANIMATED);
 extern "C" REX_FUNC(FH1_WL_ORIG_POST_UPDATE);
+
+// The SDK's Switch audio output mixes the loop over the game's sound. Weak: with an SDK that has no such call the rain is silent.
+extern "C" __attribute__((weak)) void RexSwitchSetAmbientLoop(const float* stereo_48k, uint32_t frames, float volume);
 
 namespace {
 namespace wl = fh1nx::world_lighting;
@@ -119,6 +123,13 @@ void SetRain(std::string_view value) {
   rain::g_shared.wanted.store(mode != rain::Mode::kOff, std::memory_order_relaxed);
 }
 
+// Called every frame while it rains; without the calls the sound fades out by itself.
+void PlayRain(float amount) {
+  if (!RexSwitchSetAmbientLoop) return;
+  static auto& loop = *new rain::SoundLoop;  // for good: the audio thread reads it
+  if (loop.Step()) RexSwitchSetAmbientLoop(loop.samples(), rain::SoundLoop::kFrames, amount);
+}
+
 // The rain's amount now. The game sets its light once a frame, which is this clock's step.
 float StepRain() {
   static std::mutex lock;
@@ -131,6 +142,7 @@ float StepRain() {
   const float amount = weather.Step(mode, PinyonShiftGameSecondsOfDay(), std::chrono::duration<float>(now - last).count());
   last = now;
   rain::g_shared.amount.store(amount, std::memory_order_relaxed);
+  if (amount > 0.0f) PlayRain(amount);
   return amount;
 }
 

@@ -13,7 +13,7 @@ Costs are estimates until a line says "measured".
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
 | Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
 | Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | 0.5-1.5 ms of GPU |
+| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | 0.1-0.5 ms of GPU |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
@@ -56,4 +56,29 @@ reflink copies: no disk space), never from main's.
 
 ## Rain
 
-One rain amount from 0 to 1 drives every layer.
+One rain amount from 0 to 1 drives every layer, so a shower fades in and out as a whole (15 s). "on" holds it at 0.8; "changing"
+picks dry and wet hours from the game's own day and clock (38 % of the hours), so the same hour of the same day always has the same
+weather. The look only: grip does not change.
+
+| Layer | How | Where | Cost (estimate) |
+|---|---|---|---|
+| Streaks | Up to 7600 quads in a 30 x 13 x 30 m box that repeats over the world, made in the vertex shader from `gl_VertexID`. Length and direction are 21 ms of the drop's movement against the camera's | `src/renderer/fh1_dk_rain.cpp`, `fh1_rain_core.h` | 7600 quads, about 0.06 of a screen in pixels |
+| Light and fog | Darker sun, brighter grey sky light, thicker and nearer fog in the track's own light block, after the realistic lighting | `app/src/fh1_world_lighting.cpp` | none on the GPU |
+| Sky | Constants of the game's own sky, cloud, sun and star shaders, changed for those draws only | `app/src/fh1_dk_graphics.cpp` (`CieloCubierto`) | none |
+| Sound | An 8 s loop made from noise and drops at the first shower (83 frames, a piece each), 3 MB of memory | `app/src/fh1_rain_sound.h` | two multiply-adds a sample on the audio thread |
+
+- **Draw point:** once a frame at the first copy after the sky draw, so before the HUD and the post effects. Depth test on, no depth
+  write: cars, walls and roofs hide the drops behind them. None within 1.3 m of the camera, so none inside the cockpit.
+- **Camera:** read from the vertex constants the scene leaves behind (c128-c131 projection, c243-c245 view).
+- **The scene target holds the square root of the light**, and is mirrored and upside down until the game's last pass.
+- **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Values out of range are left alone.
+- **Off:** no draw, no shader compile, no memory, no sound; the light hook reads one setting a frame.
+- **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`). The call is weak: with another SDK the rain is silent.
+- **Shaders:** the two rain shaders are compiled on the console at the first shower, not taken from the package.
+
+Not in the first version: wet, reflecting roads (new packaged road shaders, and the only layer with a real GPU price), splashes, spray,
+drops on the camera. Known gap: in a tunnel it still rains near the camera; the game's tunnel state has not been found.
+
+Checked on the PC: `tools/tests/run_rain_test.sh`, and the real shaders over two captured frames with those frames' own cameras (one
+with its depth). To check on the console: the first shower's shader compile and sound pieces (a hitch?), GPU ms with rain on against off in the
+same spot, day and night, cockpit and chase, a tunnel, the pause menu and a loading screen (the sound must fade), both versions.

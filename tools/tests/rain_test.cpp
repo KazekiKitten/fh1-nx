@@ -1,4 +1,5 @@
 // FH1-nx: host test for the rain (src/renderer/fh1_rain_core.h and the rain part of app/src/fh1_world_lighting.h).
+#include "fh1_rain_sound.h"
 #include "fh1_rain_core.h"
 #include "fh1_world_lighting.h"
 
@@ -166,7 +167,26 @@ static void CameraAndDrops() {
   CHECK(r::MakeBlock(camera, fall, dark, 1280.0f, 720.0f).lamps[0] > 0.3f);
 }
 
+void Sound() {
+  r::SoundLoop loop;
+  int steps = 1;
+  while (!loop.Step()) ++steps;
+  CHECK(steps == int((r::SoundLoop::kFrames + r::SoundLoop::kSeam + r::SoundLoop::kStep - 1) / r::SoundLoop::kStep));
+  const float* s = loop.samples();
+  double seam = 0.0, middle = 0.0;
+  float peak = 0.0f;
+  const size_t n = size_t(r::SoundLoop::kFrames) * 2, part = 9600;
+  for (size_t i = 0; i < n; ++i) peak = std::max(peak, std::fabs(s[i]));
+  for (size_t i = 0; i < part; ++i) {
+    seam += s[i] * s[i];  // where the end fades into the start
+    middle += s[n / 2 + i] * s[n / 2 + i];
+  }
+  CHECK(peak > 0.05f && peak < 0.3f);  // well under the game's sound, never near clipping
+  CHECK(seam / middle > 0.5 && seam / middle < 2.0);
+}
+
 int main() {
+  Sound();
   Showers();
   Light();
   Sky();
