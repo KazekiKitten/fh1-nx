@@ -446,20 +446,27 @@ void main() {
 )";
 
 // What the wheels throw up: soft puffs behind each car that moves, which stay in the air as it drives on.
+// Drawn as 12 regular octagons per car (6 triangles = 18 vertices each) so corner pixels outside the disc are never rasterized
+// and the fragment shader needs no discard (preserving early-Z) and no SFU instructions.
 constexpr const char* kSprayVs = R"(
-layout(location = 0) out vec4 across;
+layout(location = 0) out vec4 across;   // xy: octagon coord, zw: pre-scaled grain coords (turns)
 layout(location = 1) flat out vec4 tint;
+layout(location = 2) flat out vec2 soft; // x: 2.5 * c.w, y: 2.5 * c.w^2 / near
 void main() {
-  int id = gl_VertexID >> 2;
-  int corner = gl_VertexID & 3;
+  int id = gl_VertexID / 18;
+  int rem = gl_VertexID - id * 18;
+  int tri = rem / 3;
+  int corner = rem - tri * 3;
   gl_Position = vec4(0.0, 0.0, -1.0, 1.0);
   across = vec4(0.0);
   tint = vec4(0.0);
-  int car = (id >> 5) << 2, puff = id & 31;
+  soft = vec2(0.0);
+  int ci = id / 12;
+  int car = ci << 2, puff = id - ci * 12;
   float speed = u.car[car + 1].w;
   vec3 place = u.car[car + 3].xyz;
   if (u.car[car].w == 0.0 || abs(speed) < 5.0) return;
-  float opacity = 0.42 * max(WET, 0.9 * WHITE) * smoothstep(5.0, 32.0, abs(speed)) * smoothstep(45.0, 28.0, length(place)) * (1.0 - Roof(place.xz));
+  float opacity = 0.68 * max(WET, 0.9 * WHITE) * smoothstep(5.0, 32.0, abs(speed)) * smoothstep(45.0, 28.0, length(place)) * (1.0 - Roof(place.xz));
   vec3 h = Hash(ivec3(puff, car, 3));
   float age = TIME * (1.7 - 0.65 * WHITE) + h.x;
   vec3 k = Hash(ivec3(puff, car + 1, int(age)));
@@ -468,30 +475,46 @@ void main() {
   float back = 1.3 + min(abs(speed), 45.0) * (0.12 + 0.08 * WHITE) * age * (0.6 + 0.8 * k.x);
   vec3 p = place + u.car[car].xyz * (side * 0.72 + (k.y - 0.5) * (0.3 + 0.9 * age)) - u.car[car + 2].xyz * (back * sign(speed)) +
            u.car[car + 1].xyz * (-0.12 + age * (0.35 + 0.75 * k.z));
-  float size = (0.22 + (0.5 + 0.35 * k.z) * age) * (1.0 + WHITE * (0.45 + 0.35 * smoothstep(8.0, 38.0, abs(speed))));
+  float size = (0.24 + (0.52 + 0.35 * k.z) * age) * (1.0 + WHITE * (0.42 + 0.32 * smoothstep(8.0, 38.0, abs(speed))));
   vec4 c = Clip(p);
-  opacity *= (1.0 - age) * smoothstep(0.0, 0.1, age) * smoothstep(0.9, 2.6, c.w);
-  if (c.w < 0.9 || opacity < 0.004) return;
-  float x = (corner == 1 || corner == 2) ? 1.0 : -1.0;
-  float y = corner >= 2 ? 1.0 : -1.0;
-  c.xy += vec2(x * length(u.right.xyz), y * length(u.up.xyz)) * size;
+  opacity *= (1.0 - age) * smoothstep(0.0, 0.1, age) * smoothstep(1.5, 3.2, c.w);
+  opacity = min(opacity, 0.58);
+  if (c.w < 1.5 || opacity < 0.015) return;
+  // Cap screen-space size so no close puff fills the entire 1280x720 target.
+  size = min(size, c.w * 0.25);
+  const vec2 kOct[8] = vec2[8](
+      vec2( 0.92388,  0.38268), vec2( 0.38268,  0.92388),
+      vec2(-0.38268,  0.92388), vec2(-0.92388,  0.38268),
+      vec2(-0.92388, -0.38268), vec2(-0.38268, -0.92388),
+      vec2( 0.38268, -0.92388), vec2( 0.92388, -0.38268));
+  int vi = corner == 0 ? 0 : (tri + corner);
+  vec2 v = kOct[vi];
+  c.xy += vec2(v.x * length(u.right.xyz), v.y * length(u.up.xyz)) * size;
   gl_Position = c;
-  across = vec4(x, y, c.w, k.x * 17.0);
+  float ph = k.x * 17.0;
+  across = vec4(v.x, v.y, (v.x * 7.0 + ph) * 0.15915494, (v.y * 6.0 - ph * 1.3) * 0.15915494);
   tint = vec4(sqrt(u.colour.rgb * (0.7 + 0.45 * WHITE)), opacity);
+  soft = vec2(2.5 * c.w, 2.5 * c.w * c.w / u.forward.w);
 }
 )";
 
 constexpr const char* kSprayFs = R"(
 layout(location = 0) in vec4 across;
 layout(location = 1) flat in vec4 tint;
+layout(location = 2) flat in vec2 soft;
 layout(location = 0) out vec4 colour;
 layout(binding = 1) uniform sampler2D depths;
+float SprayWave(float a) {
+  a = fract(a) * 2.0 - 1.0;
+  return -4.0 * a * (1.0 - abs(a));
+}
 void main() {
-  float r = dot(across.xy, across.xy);
-  if (r > 1.0) discard;
-  float behind = u.forward.w / max(texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r, 1e-6) - across.z;
-  float grain = 0.75 + 0.25 * sin(across.x * 7.0 + across.w) * sin(across.y * 6.0 - across.w * 1.3);
-  colour = vec4(tint.rgb, tint.a * (1.0 - r) * (1.0 - r) * grain * clamp(behind * 2.5, 0.0, 1.0));
+  // Reaches 0 before the octagon's flat edges (r = cos^2(pi/8) = 0.8536), so no discard and no hard edge.
+  float fall = max(1.0 - dot(across.xy, across.xy) * 1.1716, 0.0);
+  float d = texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r;
+  float fade = clamp(soft.x - d * soft.y, 0.0, 1.0);
+  float grain = 0.75 + 0.25 * SprayWave(across.z) * SprayWave(across.w);
+  colour = vec4(tint.rgb, tint.a * fall * fall * grain * fade);
 }
 )";
 
@@ -722,9 +745,9 @@ const ImagenDk* RenderDk::EscenaAnteriorLluvia() {
   return sirve ? &r.imagen : nullptr;
 }
 
-// One layer. Three vertices are a triangle over the whole picture, more are quads.
+// One layer. Three vertices are a triangle over the whole picture, more are quads (or triangles when triangulos is set).
 void RenderDk::PaseClima::Pintar(const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, Estencil estencil,
-                                 Mezcla mezcla) const {
+                                 Mezcla mezcla, bool triangulos) const {
   DkBlendState bs;
   dkBlendStateDefaults(&bs);
   dkBlendStateSetFactors(&bs, mezcla == Mezcla::kAlfa ? DkBlendFactor_SrcAlpha : DkBlendFactor_One,
@@ -751,7 +774,7 @@ void RenderDk::PaseClima::Pintar(const DkShader& vs, const DkShader& fs, uint32_
   dkCmdBufBindDepthStencilState(cmd, &ds);
   const DkShader* shaders[2] = {&vs, &fs};
   dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
-  dkCmdBufDraw(cmd, vertices == 3 ? DkPrimitive_Triangles : DkPrimitive_Quads, vertices, 1, 0, 0);
+  dkCmdBufDraw(cmd, (vertices == 3 || triangulos) ? DkPrimitive_Triangles : DkPrimitive_Quads, vertices, 1, 0, 0);
 }
 
 // Copiar, before the first resolve after the sky: everything of the scene is drawn.
@@ -986,7 +1009,7 @@ void RenderDk::DibujarLluvia() {
     pase.Pintar(l.vs_salpicadura, l.fs_salpicadura, salpicaduras * 4, Z::kEscena, {}, Mezcla::kAlfa);
   }
   if ((hay_agua || (con_z && aire_del_tiempo.white > 0.05f)) && coches) {
-    pase.Pintar(l.vs_estela, l.fs_estela, coches * rain::kSprayPuffs * 4, Z::kEscena, {}, Mezcla::kAlfa);
+    pase.Pintar(l.vs_estela, l.fs_estela, coches * rain::kSprayPuffs * rain::kSprayVerts, Z::kEscena, {}, Mezcla::kAlfa, true);
   }
   const uint32_t rayas = uint32_t(float(rain::kMaxStreaks) * gotas);
   if (rayas) {

@@ -753,7 +753,8 @@ class RenderDk final : public DestinosNativos {
     const ImagenDk* escena = nullptr;
     uint32_t coches = 0;
     rain::Air aire;
-    void Pintar(const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, Estencil estencil, Mezcla mezcla) const;
+    void Pintar(const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, Estencil estencil, Mezcla mezcla,
+                bool triangulos = false) const;
   };
   bool CompilarClima(ShadersClima& g, std::span<const ParteClima> partes, const char* nombre);
   bool CrearShadersLluvia();
