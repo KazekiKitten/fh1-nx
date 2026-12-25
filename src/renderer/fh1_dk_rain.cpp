@@ -420,16 +420,16 @@ void main() {
   float speed = u.car[car + 1].w;
   vec3 place = u.car[car + 3].xyz;
   if (u.car[car].w == 0.0 || abs(speed) < 5.0) return;
-  float opacity = 0.42 * WET * smoothstep(5.0, 32.0, abs(speed)) * smoothstep(45.0, 28.0, length(place)) * (1.0 - Roof(place.xz));
+  float opacity = 0.42 * max(WET, 0.9 * WHITE) * smoothstep(5.0, 32.0, abs(speed)) * smoothstep(45.0, 28.0, length(place)) * (1.0 - Roof(place.xz));
   vec3 h = Hash(ivec3(puff, car, 3));
-  float age = TIME * 1.7 + h.x;
+  float age = TIME * (1.7 - 0.65 * WHITE) + h.x;
   vec3 k = Hash(ivec3(puff, car + 1, int(age)));
   age = fract(age);
   float side = (puff & 1) == 0 ? -1.0 : 1.0;
-  float back = 1.3 + min(abs(speed), 45.0) * 0.12 * age * (0.6 + 0.8 * k.x);
+  float back = 1.3 + min(abs(speed), 45.0) * (0.12 + 0.08 * WHITE) * age * (0.6 + 0.8 * k.x);
   vec3 p = place + u.car[car].xyz * (side * 0.72 + (k.y - 0.5) * (0.3 + 0.9 * age)) - u.car[car + 2].xyz * (back * sign(speed)) +
            u.car[car + 1].xyz * (-0.12 + age * (0.35 + 0.75 * k.z));
-  float size = 0.22 + (0.5 + 0.35 * k.z) * age;
+  float size = (0.22 + (0.5 + 0.35 * k.z) * age) * (1.0 + WHITE * (0.45 + 0.35 * smoothstep(8.0, 38.0, abs(speed))));
   vec4 c = Clip(p);
   opacity *= (1.0 - age) * smoothstep(0.0, 0.1, age) * smoothstep(0.9, 2.6, c.w);
   if (c.w < 0.9 || opacity < 0.004) return;
@@ -438,7 +438,7 @@ void main() {
   c.xy += vec2(x * length(u.right.xyz), y * length(u.up.xyz)) * size;
   gl_Position = c;
   across = vec4(x, y, c.w, k.x * 17.0);
-  tint = vec4(sqrt(u.colour.rgb * 0.7), opacity);
+  tint = vec4(sqrt(u.colour.rgb * (0.7 + 0.45 * WHITE)), opacity);
 }
 )";
 
@@ -471,7 +471,9 @@ void main() {
   vec3 k = Hash(ivec3(id, 29, int(life)));
   life = fract(life);
   float opacity = smoothstep(0.0, 0.03, life) * smoothstep(1.0, 0.6, life) * (1.0 - u.view.y);
-  if (h.z > DROPS + 0.1 || opacity < 0.01) return;
+  float snow_amt = 0.45 * FLAKES;
+  if (h.z > max(DROPS, snow_amt) + 0.1 || opacity < 0.01) return;
+  float melt = FLAKES > 0.0 ? clamp((snow_amt - DROPS) / max(snow_amt, 0.01), 0.0, 1.0) * smoothstep(0.55, 0.0, life) : 0.0;
   float big = k.z * k.z;
   big *= big;
   float size = (0.005 + 0.019 * big) * smoothstep(1.3, 0.7, life);
@@ -481,7 +483,7 @@ void main() {
   vec2 c = vec2(1.0 - 2.0 * at.x, 2.0 * at.y - 1.0);  // the scene's target is turned half a turn
   gl_Position = vec4(c + d * size * vec2(2.0 * u.half_screen.y / u.half_screen.x, 2.0 + 0.9 * k.x), 0.0, 1.0);
   across = d;
-  middle = vec4(c, size, opacity);
+  middle = vec4(c, melt, opacity);
 }
 )";
 
@@ -496,10 +498,13 @@ void main() {
   float r = dot(d, d);
   if (r > 1.0) discard;
   vec2 at = vec2(0.5) + vec2(0.5, -0.5) * middle.xy;
-  vec2 bend = d * (0.4 + 0.6 * r) * vec2(0.05, -0.085);
+  float frost = middle.z;
+  vec2 bend = d * (0.4 + 0.6 * r) * vec2(0.05, -0.085) * (1.0 - 0.65 * frost);
   vec3 seen = textureLod(picture, clamp(at - bend, 0.0, 1.0), 0.0).rgb;
   // Out of focus: soft edges, a little light from the sky in the lower part, where the picture in it is turned over.
-  seen = seen * (1.0 - 0.22 * smoothstep(0.4, 1.0, r)) + sqrt(u.colour.rgb) * (0.03 + 0.10 * smoothstep(0.0, 0.9, d.y));
+  vec3 air = sqrt(u.colour.rgb);
+  seen = seen * (1.0 - 0.22 * smoothstep(0.4, 1.0, r)) + air * (0.03 + 0.10 * smoothstep(0.0, 0.9, d.y));
+  seen = mix(seen, air * 0.95, 0.55 * frost);
   colour = vec4(seen, middle.w * smoothstep(1.0, 0.35, r) * 0.85);
 }
 )";
@@ -527,18 +532,23 @@ void main() {
     vec3 q = v * (0.7 / max(abs(v.x), 0.05));
     at = vec2(q.z, q.y);
   }
-  float amount = DROPS * (1.0 - u.view.y);
+  float snow_amt = 0.45 * FLAKES;
+  float frost = FLAKES > 0.0 ? clamp((snow_amt - DROPS) / max(snow_amt, 0.01), 0.0, 1.0) : 0.0;
+  float amount = max(DROPS, snow_amt) * (1.0 - u.view.y);
   vec3 drop = Running(vec2(at.x, at.y * -u.view.w) * 24.0 + 200.0, 31.0, 0.55 * amount, u.view.z);
-  if (drop.z < 0.05) drop = Resting(at * 46.0 + 300.0, 37.0, 0.62 * amount);
-  if (drop.z < 0.05) drop = Resting(at * 80.0 + 350.0, 43.0, 0.38 * amount);
+  float speck = 0.0;
+  if (drop.z < 0.05) { drop = Resting(at * 46.0 + 300.0, 37.0, 0.62 * amount); speck = frost; }
+  if (drop.z < 0.05) { drop = Resting(at * 80.0 + 350.0, 43.0, 0.38 * amount); speck = frost; }
   if (drop.z < 0.03) discard;
   vec2 s = vec2(drop.x, drop.y);
   vec2 here = Place(Clip(ray));
-  vec3 seen = textureLod(picture, clamp(here - s * vec2(0.035, -0.06), 0.0, 1.0), 0.0).rgb;
+  vec3 seen = textureLod(picture, clamp(here - s * vec2(0.035, -0.06) * (1.0 - 0.6 * frost), 0.0, 1.0), 0.0).rgb;
+  vec3 air = sqrt(u.colour.rgb);
   float rim = smoothstep(0.5, 1.0, dot(s, s));
   float glint = smoothstep(0.35, 0.0, length(s - vec2(0.3, 0.42)));
-  seen = seen * (1.0 - 0.4 * rim) + sqrt(u.colour.rgb) * (0.04 + 0.3 * glint);
-  colour = vec4(seen, drop.z * 0.9);
+  seen = seen * (1.0 - 0.4 * rim) + air * (0.04 + 0.3 * glint);
+  seen = mix(seen, air * 0.92, 0.25 * frost + 0.45 * speck * (1.0 - rim));
+  colour = vec4(seen, drop.z * mix(0.9, 0.72, speck));
 }
 )";
 
