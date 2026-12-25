@@ -17,8 +17,14 @@ struct Sky {
 // replaces it.
 template <typename Read, typename Write>
 void OvercastSky(uint64_t ps, const Sky& sky, Read&& read, Write&& write) {
-  const float k = sky.cloud;
+  const float k = std::clamp(sky.cloud, 0.0f, 1.0f);
+  const float storm = std::clamp(sky.storm, 0.0f, 1.0f);
+  const float snow = std::clamp(sky.snow, 0.0f, 1.0f);
+  const float flash = std::clamp(sky.flash, 0.0f, 1.0f);
+  const float calm_snow = Smooth(0.0f, 0.45f, snow);
+  const float blizzard = Smooth(0.45f, 1.0f, snow);
   const float* const air = sky.air;
+  const auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
   const auto colour = [&](uint32_t reg, float scale) {
     for (uint32_t c = 0; c < 3; ++c) {
       const float v = read(reg, c);
@@ -29,25 +35,50 @@ void OvercastSky(uint64_t ps, const Sky& sky, Read&& read, Write&& write) {
     const float v = read(reg, c);
     write(reg, c, v + (to - v) * k);
   };
+  // Clouds brighten more than the land during a lightning flash, without blowing out the horizon.
+  const float cloud_flash = 1.0f + 0.55f * flash;
   switch (ps) {
     case kSkyPs: {
       // The shader writes sqrt(saturate(colour) * Gain.x): c6 zenith, c7 towards the horizon, c2 haze, c100 gain.
       const float gain = std::max(read(100, 0), 0.05f);
-      colour(6, 0.62f / gain);
-      colour(7, 1.0f / gain);
-      colour(2, 1.05f / gain);
+      float zenith = 0.62f;
+      zenith = lerp(zenith, 0.26f, storm);
+      zenith = lerp(zenith, 0.85f, calm_snow);
+      zenith = lerp(zenith, 1.0f, blizzard);
+      zenith = lerp(zenith, std::max(zenith, 0.90f), flash);
+      // Matches fog_scale in Weathered so distant hills fade into the horizon sky.
+      const float horizon = lerp(1.0f, 0.62f, storm * (1.0f - flash));
+      colour(6, zenith / gain);
+      colour(7, horizon / gain);
+      colour(2, horizon / gain);
       break;
     }
-    case kCloudsPs:
-      fade(5, 0, 0.06f);  // the back layer's threshold: lower covers more of the sky
-      colour(6, 0.55f);
-      colour(7, 1.1f);
+    case kCloudsPs: {
+      const float back_thresh = lerp(lerp(0.06f, 0.03f, storm), 0.0f, blizzard);
+      float back_dark = lerp(lerp(0.78f, 0.36f, storm), 0.86f, calm_snow);
+      back_dark = lerp(back_dark, 1.0f, blizzard);
+      back_dark = lerp(back_dark, 1.05f, flash);
+      float back_bright = lerp(lerp(1.15f, 1.12f, storm), 1.08f, calm_snow);
+      back_bright = lerp(back_bright, 1.0f, blizzard);
+      back_bright *= cloud_flash;
+      fade(5, 0, back_thresh);  // the back layer's threshold: lower covers more of the sky
+      colour(6, back_dark);
+      colour(7, back_bright);
       [[fallthrough]];
-    case kCloudsFrontPs:
-      fade(1, 0, 0.12f);
-      colour(2, 0.48f);
-      colour(3, 1.0f);
+    }
+    case kCloudsFrontPs: {
+      const float front_thresh = lerp(lerp(0.12f, 0.06f, storm), 0.0f, blizzard);
+      float front_dark = lerp(lerp(0.74f, 0.32f, storm), 0.84f, calm_snow);
+      front_dark = lerp(front_dark, 1.0f, blizzard);
+      front_dark = lerp(front_dark, 0.95f, flash);
+      float front_bright = lerp(lerp(1.08f, 1.02f, storm), 1.04f, calm_snow);
+      front_bright = lerp(front_bright, 1.0f, blizzard);
+      front_bright *= cloud_flash;
+      fade(1, 0, front_thresh);
+      colour(2, front_dark);
+      colour(3, front_bright);
       break;
+    }
     case kSunDiscPs:
       for (uint32_t c = 0; c < 4; ++c) fade(1, c, 0.0f);
       break;

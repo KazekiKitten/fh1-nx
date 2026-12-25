@@ -6,6 +6,7 @@
 // Rec. 709 luma and moves its tint part of the way toward neutral.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <string_view>
 
@@ -112,21 +113,77 @@ struct Weather {
 
 inline Rgb Mix(Rgb a, Rgb b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
 
-// The light of an overcast sky: what is left of the sun comes from all of it, a little blue.
+inline float SmoothStep(float a, float b, float x) {
+  const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+// The light of an overcast sky: rain keeps the original soft blue-grey; storms darken and cool it;
+// calm snow is bright and pale; a blizzard cools and dims it slightly; lightning adds a safe blue-white pulse.
 inline Rgb OvercastAir(const Colours& c, const Weather& weather) {
-  (void)weather;
-  const float l = 0.72f * Luma(c.sky) + 0.30f * Luma(c.sun);
-  return {0.93f * l, 1.0f * l, 1.08f * l};
+  const float storm = std::clamp(weather.storm, 0.0f, 1.0f);
+  const float snow = std::clamp(weather.snow, 0.0f, 1.0f);
+  const float white = std::clamp(weather.white, 0.0f, 1.0f);
+  const float flash = std::clamp(weather.flash, 0.0f, 1.0f);
+  const float calm_snow = std::max(white, snow);
+  const float blizzard = SmoothStep(0.45f, 1.0f, snow);
+
+  const float rain_l = 0.72f * Luma(c.sky) + 0.30f * Luma(c.sun);
+  float scale = 1.0f;
+  scale += (0.60f - scale) * storm;
+  scale += (1.30f - scale) * calm_snow;
+  scale += (1.18f - scale) * blizzard;
+  const float base_l = rain_l * scale;
+
+  Rgb tint{0.93f, 1.0f, 1.08f};
+  tint = Mix(tint, {0.84f, 0.98f, 1.22f}, storm);
+  tint = Mix(tint, {0.96f, 0.99f, 1.05f}, calm_snow);
+  tint = Mix(tint, {0.90f, 0.97f, 1.09f}, blizzard);
+  Rgb air = Scale(tint, base_l);
+
+  // Lightning: roughly 2x land brightness at noon in a storm, brighter relative to dark at night, capped for safety.
+  if (flash > 0.0f) {
+    const float bolt = flash * std::min(0.85f * base_l + 0.045f, std::max(0.0f, 0.95f - base_l));
+    air = {air.r + bolt * 0.80f, air.g + bolt * 0.92f, air.b + bolt * 1.15f};
+  }
+  return air;
 }
 
 inline Colours Weathered(const Colours& c, const Weather& weather) {
-  const float overcast = weather.cloud;
+  const float overcast = std::clamp(weather.cloud, 0.0f, 1.0f);
+  const float storm = std::clamp(weather.storm, 0.0f, 1.0f);
+  const float snow = std::clamp(weather.snow, 0.0f, 1.0f);
+  const float white = std::clamp(weather.white, 0.0f, 1.0f);
+  const float flash = std::clamp(weather.flash, 0.0f, 1.0f);
+  const float blizzard = SmoothStep(0.45f, 1.0f, snow);
+
   const Rgb air = OvercastAir(c, weather);
-  const float sun = 0.09f * Luma(c.sun);  // no shadows to speak of
-  const float ground = 0.55f * Luma(c.ground) + 0.05f * Luma(c.sun);
-  return {Mix(c.sun, {sun, sun, sun}, overcast), Mix(c.sky, air, overcast),
-          Mix(c.ground, {0.97f * ground, ground, 1.02f * ground}, overcast), Mix(c.fog, air, overcast),
-          Mix(c.scatter, air, overcast)};  // no glow around the sun
+  const float air_l = Luma(air);
+
+  float sun_k = 0.09f;  // no shadows to speak of
+  sun_k += (0.05f - sun_k) * storm;
+  sun_k += (0.04f - sun_k) * std::max(white, snow);
+  sun_k += (0.03f - sun_k) * blizzard;
+  const float sun_l = sun_k * Luma(c.sun);
+  const Rgb sun_col = Mix({sun_l, sun_l, sun_l}, {sun_l * 0.85f, sun_l * 0.94f, sun_l * 1.12f}, std::max(storm, flash));
+
+  // Ground bounce: storms darken it; snow reflects ~80% of the sky light so shadow sides lift.
+  const float base_ground = (0.55f * Luma(c.ground) + 0.05f * Luma(c.sun)) * (1.0f - 0.40f * storm);
+  const float snow_ground = 0.78f * air_l;
+  const float ground_l = base_ground + (snow_ground - base_ground) * white + flash * 0.45f * base_ground;
+  Rgb ground_tint{0.97f, 1.0f, 1.02f};
+  ground_tint = Mix(ground_tint, {0.92f, 0.99f, 1.08f}, storm);
+  ground_tint = Mix(ground_tint, {0.97f, 0.99f, 1.04f}, white);
+  ground_tint = Mix(ground_tint, {0.86f, 0.94f, 1.12f}, flash);
+
+  // Match fog to the sky horizon (darkened slightly in storms to sit under the dark cloud base).
+  const float fog_scale = 1.0f + (0.62f - 1.0f) * storm * (1.0f - flash);
+  const Rgb fog_col = Scale(air, fog_scale);
+
+  // Scatter is zeroed under cloud so distant fogged hills do not glow brighter than the sky behind them.
+  return {Mix(c.sun, sun_col, overcast), Mix(c.sky, air, overcast),
+          Mix(c.ground, Scale(ground_tint, ground_l), overcast), Mix(c.fog, fog_col, overcast),
+          Mix(c.scatter, {0.0f, 0.0f, 0.0f}, overcast)};
 }
 
 // Rain or snow in the air: it starts at the car, and the view halves every 1 / `thick` metres (heavy rain: 380 m). The game's own fog can be denser but start
