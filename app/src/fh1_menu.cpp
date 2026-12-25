@@ -151,6 +151,13 @@ void MenuFh1::AbrirSocial(int page) {
 void MenuFh1::InstalarSistema() {
   rex::Runtime* runtime = partes_.runtime();
   if (dialogos_xam_ || !runtime || !runtime->kernel_state() || !AsegurarHostUi()) return;
+  // Without the fonts HostUi shows nothing and a message box would answer itself: the SDK's own boxes stay.
+  std::error_code ec;
+  if (const auto fuentes = partes_.game_data_root() / "media" / "ui" / "Fonts.zip";
+      !std::filesystem::is_regular_file(fuentes, ec)) {
+    REXLOG_WARN("[menu] no {}: the achievement list is not available", fuentes.string());
+    return;
+  }
   iconos_logros_ = std::make_unique<rex::ui::AchievementIconCache>(partes_.drawer(), runtime);
   dialogos_xam_ = pinyon_shift::ui::CreateXamDialogs(*host_ui_, [this, runtime] {
     return pinyon_shift::ui::CreateAchievementsScreen(
