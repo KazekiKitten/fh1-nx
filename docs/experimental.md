@@ -13,7 +13,7 @@ Costs are estimates until a line says "measured".
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
 | Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
 | Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Weather | `fh1_weather` = "off", "overcast", "rain", "storm", "snow", "blizzard", "changing", "winter" | both | ours | build 3, measured: 2-3 ms of GPU, 4-4.8 in a race; the next build about half to three quarters of that (estimate) |
+| Weather | `fh1_weather` = "off", "overcast", "rain", "storm", "snow", "blizzard", "changing", "winter" | both | ours | build 4, measured: 1-2.5 ms of GPU standing, about 3 in a race (overcast: none); the next build about 2-2.5 in a race (estimate) |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
@@ -105,7 +105,7 @@ bit alone, or the snow would cover their whole patch. Not there: snow on cars, t
 | Water on the cars | Resting beads and drops that run down, on the cars closer than 17 m, in the car's own space so they move with it | `kCarFs`, `kDrops` | 0.2-0.5 ms |
 | Cells of the drops | What a resting or running drop and a ring need this frame, worked out once a cell in a 128 x 128 image instead of once a pixel; it takes most of the sines out of the car, windscreen and road shaders (768 to 492, 576 to 312 and 180 to 132 instructions). The puddles' pattern is an image too, drawn once | `kCellsFs`, `kHollowsFs` | under 0.1 ms |
 | Splashes | Up to 640 quads that find the ground in the scene's depth | `kSplashVs` | under 0.1 ms |
-| Wheel spray | 32 soft puffs behind each of the 8 nearest cars, from their speed | `kSprayVs` | 0.1-0.3 ms |
+| Wheel spray | 28 soft puffs behind each of the 8 nearest cars, from their speed. All of what weather costs more when moving; 28 octagons took over from 32 quads | `kSprayVs` | none standing, 1.2-1.8 ms in a race with 32 quads (build 4, measured as the difference), about half of it now |
 | Drops on the lens | 64 small drops that show the picture bent; outside views only | `kLensVs` | under 0.1 ms |
 | Drops on the windscreen | Cockpit view only, instead of the lens: they run down, and up at speed. Drawn 1.3 m away, so the cabin hides them | `kGlassFs` | 0.8-1.5 ms, instead of the lens drops |
 | Sky | Constants of the game's own sky, cloud, sun and star shaders, changed for those draws only | `fh1_weather_sky.h`, `app/src/fh1_dk_graphics.cpp` (`CieloCubierto`) | none |
@@ -124,6 +124,8 @@ bit alone, or the snow would cover their whole patch. Not there: snow on cars, t
   the weather is silent.
 - **Measured on the console** (build 3, TU4, handheld, logs of 2026-12-25; the full-size road): rain 2.3-3.0 ms a frame on average, 4.2-4.8 in a race
   with 2400-2800 draws. The race took 35-37 ms of GPU and ran at 27 fps; free roam held 30 with 1-2 ms to spare.
+- **Build 4**, scripted races (TU4, handheld, 1020/460/1333), fps / GPU ms / frames over 35 ms: off 29.9 / 30.5 / 6 %, overcast 29.7 / 31.6 /
+  11 %, snow 29.2 / 33.4 / 25 %, blizzard 28.7 / 33.0 / 33 %, rain 28.6 / 33.8 / 43 %, storm 28.3 / 34.5 / 49 %. Weather itself took 2.9-3.1 ms.
 - **Shaders:** the thirteen rain shaders are compiled on the console by the compile thread when the setting is first on, not taken from
   the package. Nothing is drawn until all are ready (some seconds), and the game does not wait.
 - **What is road and what is a car:** the scene's stencil. The game writes 0 for the world and a number of 1-63 for each car; with the

@@ -112,7 +112,7 @@ layout(binding = 4) uniform sampler2D hollows;
 void main() {
   // The one of the four pixels that is road.
   ivec2 pixel = ivec2(gl_FragCoord.xy) * 2;
-  uvec4 four = textureGather(numbers, vec2(pixel + 1) * u.half_screen.zw);
+  uvec4 four = textureGather(numbers, vec2(pixel + 1) / (u.half_screen.xy * 2.0));
   bvec4 road = equal(four & 127u, uvec4(64u));
   ivec2 which = road.w ? ivec2(0) : road.y ? ivec2(1) : road.z ? ivec2(1, 0) : ivec2(0, 1);
   // Off the road too: the neighbours' slopes need this place.
@@ -323,7 +323,7 @@ vec3 Running(vec2 p, int row, float amount) {
   vec3 k = texelFetch(drops, ivec2(64 + ((column + 17 * row) & 63), 64 + (int(turn) & 15)), 0).rgb;
   if (k.z > amount) return vec3(0.0);
   y = (y - turn - 0.86) * 6.0;  // from the head, in columns: behind it is negative
-  if (y > 0.25 || y < -4.6) return vec3(0.0);
+  if (y > 0.25) return vec3(0.0);
   float way = (k.x - 0.5) * 0.5 + 0.10 * Wave(p.y * 1.7 + k.y * 6.0);
   float x = p.x - c - 0.5 - way;
   float r = 0.13 + 0.1 * k.y;
@@ -460,9 +460,9 @@ void main() {
 // What the wheels throw up: soft puffs behind each car that moves, which stay in the air as it drives on.
 // Drawn as octagons (6 triangles = 18 vertices each), so corner pixels outside the disc are never rasterized
 // and the fragment shader needs no discard (preserving early-Z) and no SFU instructions.
-static_assert(fh1::rain::kSprayPuffs == 20);  // PUFFS in the shader
+static_assert(fh1::rain::kSprayPuffs == 28);  // PUFFS in the shader
 constexpr const char* kSprayVs = R"(
-const int PUFFS = 20;
+const int PUFFS = 28;
 layout(location = 0) out vec4 across;   // xy: octagon coord, zw: pre-scaled grain coords (turns)
 layout(location = 1) flat out vec4 tint;
 layout(location = 2) flat out vec2 soft; // x: 2.5 * c.w, y: 2.5 * c.w^2 / near
@@ -935,7 +935,7 @@ void RenderDk::DibujarLluvia() {
   const bool hay_cristal = (gotas > 0.0f || aire_del_tiempo.snow > 0.0f) && escena &&
                            reinterpret_cast<const rain::Wet*>(l.bloque)->view[1] < 0.99f;  // nothing falls on it in a tunnel
   const uint32_t agua_ancho = (uint32_t(ancho) + 1) / 2, agua_alto = (uint32_t(alto) + 1) / 2;
-  if (l.agua.viva && (l.agua.ancho < agua_ancho || l.agua.alto < agua_alto)) {
+  if (l.agua.viva && (l.agua.ancho != agua_ancho || l.agua.alto != agua_alto)) {
     DestruirImagen(l.agua);
   }
   const auto existe = [&](ImagenDk& imagen, DkImageFormat formato, uint32_t w, uint32_t h, const char* nombre) {
