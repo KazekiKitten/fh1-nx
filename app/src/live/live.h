@@ -159,6 +159,7 @@ bool LiveInvitePickerSession(std::array<uint8_t, 0x3C>& out);
 uint16_t LiveInvitePad(uint16_t buttons, int left_y, bool& block_all);
 uint16_t WorldChallengePad(uint16_t buttons);
 void CoopMapEventPad(uint16_t buttons);
+uint16_t CustomRacePad(uint16_t buttons);
 
 // --- Native HostUi Social opener (wired by MenuFh1) ---
 enum class LiveFriendsPage { Friends, Requests, AddFriend, Blocked, Chat, Clubs, Invites };

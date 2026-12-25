@@ -8,6 +8,7 @@
 #include "live.h"
 
 #include <rex/cvar.h>
+#include <rex/kernel/xam/module.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
 #include <rex/ppc/func.h>
@@ -48,24 +49,37 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   const uint32_t state_ptr = ctx.r5.u32;
   if (sdk) sdk(ctx, base);
   if (ctx.r3.u32 != 0 || user_index != 0 || !state_ptr) return;
-  if (!forza::LiveSignin()) {
-    g_ls_since = 0;
-    g_ls_triggered = false;
-    return;
-  }
-
   // X_INPUT_STATE: u32 packet_number (+0), X_INPUT_GAMEPAD (+4):
   //   u16 buttons (+4), u8 lt (+6), u8 rt (+7), i16 lx (+8), i16 ly (+10), i16 rx (+12), i16 ry (+14)
   uint8_t* gp = forza::GuestPtr(base, state_ptr + 4);
-  const uint16_t buttons = Load16(gp);
+  uint16_t buttons = Load16(gp);
   const int left_y = int(int16_t(Load16(gp + 6)));
+
+  if (!forza::LiveSignin()) {
+    g_ls_since = 0;
+    g_ls_triggered = false;
+    // Custom Race is offline-only, so it still watches/injects user 0 when signed out.
+    if (!rex::kernel::xam::xeXamIsUIActive()) {
+      const uint16_t out = forza::CustomRacePad(buttons);
+      if (out != buttons) Store16(gp, out);
+    }
+    return;
+  }
 
   uint16_t hide = 0;
   bool block_all = false;
+  bool custom_race_changed = false;
   hide |= forza::LiveInvitePad(buttons, left_y, block_all);
   if (!block_all) {
     forza::CoopMapEventPad(buttons);
     hide |= forza::WorldChallengePad(buttons);
+    if (!rex::kernel::xam::xeXamIsUIActive()) {
+      const uint16_t cr = forza::CustomRacePad(buttons);
+      if (cr != buttons) {
+        buttons = cr;
+        custom_race_changed = true;
+      }
+    }
   }
 
   // L3 hold shortcut to open native HostUi Social screen (only when no invite prompt is active).
@@ -94,7 +108,7 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
 
   if (block_all) {
     for (int i = 0; i < 12; ++i) gp[i] = 0;
-  } else if (hide) {
+  } else if (hide || custom_race_changed) {
     Store16(gp, uint16_t(buttons & ~hide));
   }
 }
