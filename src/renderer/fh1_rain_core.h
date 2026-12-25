@@ -545,7 +545,7 @@ struct Glass {
 // ---- The constants of every rain shader (std140, fh1_dk_rain.cpp): the streaks' block and the rest.
 
 inline constexpr uint32_t kMaxSplashes = 640;
-inline constexpr uint32_t kSprayPuffs = 12;  // a car (6 per side; octagons of 6 tris = 18 verts)
+inline constexpr uint32_t kSprayPuffs = 20;  // a car
 inline constexpr uint32_t kSprayVerts = 18;
 inline constexpr uint32_t kLensDrops = 64;
 

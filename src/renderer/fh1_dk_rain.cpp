@@ -114,19 +114,14 @@ void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy) * 2;
   uvec4 four = textureGather(numbers, vec2(pixel + 1) * u.half_screen.zw);
   bvec4 road = equal(four & 127u, uvec4(64u));
-  bool is_road = any(road);
-  vec3 ray_dx = dFdx(ray), ray_dy = dFdy(ray);
-  vec3 p = vec3(0.0);
-  float metres = 0.0;
-  if (is_road) {
-    ivec2 which = road.w ? ivec2(0) : road.y ? ivec2(1) : road.z ? ivec2(1, 0) : ivec2(0, 1);
-    metres = u.forward.w / max(texelFetch(depths, pixel + which, 0).r, 1e-6);
-    vec2 aside = vec2(which) * 0.5 - 0.25;
-    p = (ray + ray_dx * aside.x + ray_dy * aside.y) * metres;
-  }
+  ivec2 which = road.w ? ivec2(0) : road.y ? ivec2(1) : road.z ? ivec2(1, 0) : ivec2(0, 1);
+  // Off the road too: the neighbours' slopes need this place.
+  float metres = u.forward.w / max(texelFetch(depths, pixel + which, 0).r, 1e-6);
+  vec2 aside = vec2(which) * 0.5 - 0.25;
+  vec3 p = (ray + dFdx(ray) * aside.x + dFdy(ray) * aside.y) * metres;
   vec3 dx = dFdx(p), dy = dFdy(p);
   water = vec4(0.0, 0.0, 0.0, 1.0);
-  if (!is_road) return;
+  if (!any(road)) return;
   float wet = WET * (1.0 - RoofSmooth(p.xz)) * smoothstep(320.0, 160.0, metres);
   if (wet < 0.02) return;
   vec3 n = normalize(cross(dx, dy));
@@ -155,21 +150,24 @@ void main() {
     float ahead = dot(u.forward.xyz, r);
     vec3 way = vec3(0.5 * (ahead + dot(u.right.xyz, r)), 0.5 * (ahead - dot(u.up.xyz, r)), ahead);
     // Above the height of cars and barriers it ends: what is higher stands far enough back to be looked up.
-    float step = 0.14 + 0.055 * metres, t = step, before = 0.0, prev_err = 0.0, last = 5.0 / r.y;
+    float step = 0.14 + 0.055 * metres, t = step, before = 0.0, last = 5.0 / r.y;
     vec2 found = vec2(-1.0);
     for (int i = 0; i < 7 && before < last; ++i) {
       vec3 q = from + way * t;
       vec2 uv = q.xy / q.z;
       if (q.z < 0.3 || uv != clamp(uv, 0.0, 1.0)) break;
       float there = textureLod(depths, uv, 0.0).r;
-      float err = q.z * there - u.forward.w;
-      if (err > 0.0 && (q.z - 0.6 - (t - before) * 1.3) * there < u.forward.w) {
-        float frac = prev_err < 0.0 ? clamp(-prev_err / max(err - prev_err, 1e-5), 0.0, 1.0) : 0.5;
-        vec3 hq = from + way * mix(before, t, frac);
-        found = hq.xy / hq.z;
+      if (q.z * there > u.forward.w && (q.z - 0.6 - (t - before) * 1.3) * there < u.forward.w) {
+        float low = before, high = t;
+        for (int k = 0; k < 3; ++k) {
+          float middle = 0.5 * (low + high);
+          vec3 m = from + way * middle;
+          if (m.z * textureLod(depths, m.xy / m.z, 0.0).r > u.forward.w) high = middle; else low = middle;
+        }
+        q = from + way * high;
+        found = q.xy / q.z;
         break;
       }
-      prev_err = err;
       before = t;
       t += step;
       step *= 2.0;
@@ -460,9 +458,11 @@ void main() {
 )";
 
 // What the wheels throw up: soft puffs behind each car that moves, which stay in the air as it drives on.
-// Drawn as 12 regular octagons per car (6 triangles = 18 vertices each) so corner pixels outside the disc are never rasterized
+// Drawn as octagons (6 triangles = 18 vertices each), so corner pixels outside the disc are never rasterized
 // and the fragment shader needs no discard (preserving early-Z) and no SFU instructions.
+static_assert(fh1::rain::kSprayPuffs == 20);  // PUFFS in the shader
 constexpr const char* kSprayVs = R"(
+const int PUFFS = 20;
 layout(location = 0) out vec4 across;   // xy: octagon coord, zw: pre-scaled grain coords (turns)
 layout(location = 1) flat out vec4 tint;
 layout(location = 2) flat out vec2 soft; // x: 2.5 * c.w, y: 2.5 * c.w^2 / near
@@ -475,8 +475,8 @@ void main() {
   across = vec4(0.0);
   tint = vec4(0.0);
   soft = vec2(0.0);
-  int ci = id / 12;
-  int car = ci << 2, puff = id - ci * 12;
+  int ci = id / PUFFS;
+  int car = ci << 2, puff = id - ci * PUFFS;
   float speed = u.car[car + 1].w;
   vec3 place = u.car[car + 3].xyz;
   if (u.car[car].w == 0.0 || abs(speed) < 5.0) return;
@@ -492,8 +492,8 @@ void main() {
   float size = (0.22 + (0.5 + 0.35 * k.z) * age) * (1.0 + WHITE * (0.45 + 0.35 * smoothstep(8.0, 38.0, abs(speed))));
   vec4 c = Clip(p);
   base_op *= (1.0 - age) * smoothstep(0.0, 0.1, age) * smoothstep(1.1, 2.6, c.w);
-  // Match integrated transmittance of 32 puffs with 12 (average disc opacity is ~0.25 * peak).
-  float opacity = min(4.0 * (1.0 - pow(max(1.0 - 0.25 * base_op, 0.0), 32.0 / 12.0)), 0.95);
+  // As dense as the 32 puffs the look was made with (average disc opacity is ~0.25 * peak).
+  float opacity = min(4.0 * (1.0 - pow(max(1.0 - 0.25 * base_op, 0.0), 32.0 / float(PUFFS))), 0.95);
   if (c.w < 1.1 || opacity < 0.012) return;
   // Cap only camera-covering veils close to the lens without shrinking plumes behind nearby cars.
   size = min(size, c.w * 0.36);
