@@ -3798,11 +3798,26 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // differently at each scale and the exposure swung at every change (the black flash and brighter edges, 2026-11-19).
       float escala_destino = fh1::dr::EscalaDelDestino(destino_render->escala, x1 - x0, fs_copia_estirada_valido_);
 #ifndef FH1_REPLAY
+      const bool es_frontal_base =
+          base_resuelta != 0 && (base_resuelta == ultimos_frontales_[0] || base_resuelta == ultimos_frontales_[1]);
       if (fmt_destino == DkImageFormat_RGBA8_Unorm || fmt_destino == DkImageFormat_RGB10A2_Unorm) {
         const uint32_t bytes_resuelta = pitch_destino * alto_destino * 4u;
+        const uint32_t destino_orig = reg.rb_copy_dest_base & 0x1FFFFFFFu;
         espera_lectura = forza::readback_wait::MatchesColor(base_resuelta, bytes_resuelta) ||
-                         (base_resuelta != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
-                          forza::readback_wait::MatchesColor(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_resuelta));
+                         (base_resuelta != destino_orig &&
+                          forza::readback_wait::MatchesColor(destino_orig, bytes_resuelta));
+        // Owner::kLiveryBake opens a 2 s window on world/race load (photo_hooks.cpp): restrict it to power-of-two
+        // RGBA8 livery textures and their mips so front buffers (1280x720 RGB10A2), post-process targets (640x360),
+        // and GPU-only intermediate side panels (704x306, 680x414, 1888x690) never stall the GPU synchronously.
+        if (!espera_lectura && fmt_destino == DkImageFormat_RGBA8_Unorm && !es_frontal_base &&
+            (forza::readback_wait::MatchesLivery(base_resuelta, bytes_resuelta) ||
+             (base_resuelta != destino_orig && forza::readback_wait::MatchesLivery(destino_orig, bytes_resuelta))) &&
+            fh1::nativo::EsFormaDeLivery(pitch_destino, alto_destino, fotograma_ < pintura_hasta_)) {
+          espera_lectura = true;
+          if (pitch_destino >= 128 || alto_destino >= 128) {
+            pintura_hasta_ = fotograma_ + 2;
+          }
+        }
         // Whatever the timed window of live/photo_hooks.cpp says: it opens only for a driving car's final textures.
         if (fmt_destino == DkImageFormat_RGBA8_Unorm &&
             fh1::nativo::EsFormaDePintura(pitch_destino, alto_destino, fotograma_ < pintura_hasta_) &&
@@ -5675,7 +5690,11 @@ void RenderDk::EmitirLecturasDiferidas(uint64_t solo_serie) {
 }
 
 uint8_t* RenderDk::AsegurarBloqueLecturaSincrona(uint32_t bytes, DkGpuAddr& gpu_addr) {
-  const uint32_t aligned = (bytes + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(DK_MEMBLOCK_ALIGNMENT - 1u);
+  // Start at >= 4 MiB (covers both 1280x720 = 3600 KiB and 1024x1024 = 4096 KiB) so the first read-back does not
+  // allocate 3600 KiB and immediately wait-idle + destroy + reallocate 4096 KiB on the next copy.
+  constexpr uint32_t kMinBloqueLecturaSincrona = 4u << 20;
+  const uint32_t pedido = std::max(bytes, kMinBloqueLecturaSincrona);
+  const uint32_t aligned = (pedido + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(DK_MEMBLOCK_ALIGNMENT - 1u);
   if (lectura_sincrona_bloque_ && lectura_sincrona_bytes_ >= aligned) {
     gpu_addr = lectura_sincrona_gpu_;
     return lectura_sincrona_cpu_;

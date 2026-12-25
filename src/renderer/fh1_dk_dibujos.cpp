@@ -1980,7 +1980,8 @@ const DkShader* RenderDk::ShaderDeLento(const EntradaShader& entrada, const Info
   constexpr bool imagen_unica = false;
 #else
   // (A specialised variant can wait: its generic shader draws.)
-  const bool imagen_unica = !especulativa && (forza::readback_wait::HasColorRequest() || fotograma_ < pintura_hasta_);
+  const bool imagen_unica = !especulativa && (forza::readback_wait::HasColorRequest() ||
+                                              forza::readback_wait::HasLiveryRequest() || fotograma_ < pintura_hasta_);
 #endif
   if (hot_.compilar_en_fondo && !imagen_unica && (entrada.vertices || (texto.find(") & 1u]") == std::string::npos &&
                                                     texto.find(") & 1u) == 0u)") == std::string::npos))) {

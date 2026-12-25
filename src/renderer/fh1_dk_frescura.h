@@ -41,6 +41,21 @@ inline bool EsFormaDePintura(uint32_t ancho, uint32_t alto, bool en_pintura) {
   return (ancho == alto && (ancho >= 128 || (en_pintura && ancho >= 32))) || (ancho == 256 && alto == 128);
 }
 
+// Whether an 8888 resolve during a livery bake window (Owner::kLiveryBake, 2000 ms on world/race load) is an actual
+// power-of-two livery texture (1024x1024, 2048x2048, 512x512, 256x128, 512x256, 1024x512, or its mips when
+// `en_pintura`). Rejects the 1280x720 front buffers, 640x360 post-process targets, bloom targets (320x192, 160x96,
+// 96x64), and intermediate GPU-only car side panels (704x306, 680x414, 1888x690 / 1888x160).
+inline bool EsFormaDeLivery(uint32_t ancho, uint32_t alto, bool en_pintura) {
+  const auto pot2 = [](uint32_t v) { return v != 0 && (v & (v - 1u)) == 0; };
+  if (!pot2(ancho) || !pot2(alto)) {
+    return false;
+  }
+  if (ancho >= 32 && alto >= 32 && (ancho >= 128 || alto >= 128)) {
+    return true;
+  }
+  return en_pintura && ancho >= 32 && ancho <= 64 && alto >= 1 && alto <= 64;
+}
+
 // One address's run of such resolves, frame after frame. Its first frames are read back, not all of it: the paint shop's
 // editor draws its 2048x2048 layout every frame. A pause starts another run: a layout is drawn in passes, and each counts.
 struct RachaPintura {

@@ -79,11 +79,19 @@ void TestReadbackWait() {
   CHECK(MatchesColor(0x00001000u, 4), "wildcard matches low phys");
   CHECK(MatchesColor(0x1FFFF000u, 4), "wildcard matches high phys");
 
-  // Clean release restores zero-overhead idle.
+  // Livery bake owner stays isolated from general color readbacks so front buffers & scene targets are untouched.
   Request(Owner::kBigShot, 0);
   Request(Owner::kThumbnail, 0);
+  Request(Owner::kLiveryBake, kAllPhysical);
+  CHECK(!HasColorRequest(), "livery-only: HasColorRequest must remain false");
+  CHECK(!MatchesColor(0x1BDB1000u, 0x384000u), "livery-only: front buffer must not match MatchesColor");
+  CHECK(HasLiveryRequest(), "livery-only: HasLiveryRequest must be true");
+  CHECK(MatchesLivery(0x1F1A0000u, 0x400000u), "livery-only: livery atlas matches MatchesLivery");
+
+  // Clean release restores zero-overhead idle.
+  Request(Owner::kLiveryBake, 0);
   Request(Owner::kPhotoFocus, 0);
-  CHECK(!HasColorRequest() && !HasDepthRequest(), "all released: idle restored");
+  CHECK(!HasColorRequest() && !HasLiveryRequest() && !HasDepthRequest(), "all released: idle restored");
 }
 
 void TestTileTableBijection() {
