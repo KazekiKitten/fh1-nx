@@ -1609,6 +1609,12 @@ class RenderDk final : public DestinosNativos {
   // The counters as of the last swap, for the hitch line (Presentar).
   uint64_t hitch_dibujos_ = 0, hitch_creadas_ = 0, hitch_subidas_ = 0, hitch_bytes_ = 0, hitch_cache_ = 0, hitch_fondo_ = 0,
            hitch_espera_ns_ = 0, hitch_copias_ = 0;
+  uint64_t hitch_tex_hash_ = 0, hitch_geo_hash_ = 0;
+  uint64_t hitch_bloques_ = 0, hitch_bloques_ns_ = 0;
+  uint64_t hitch_wait_idle_ = 0, hitch_wait_idle_ns_ = 0;
+  uint64_t ultimo_swap_fin_ns_ = 0, primer_trabajo_cuadro_ns_ = 0;
+  uint32_t hitch_sync_n_ = 0, hitch_sync_base_ = 0, hitch_sync_w_ = 0, hitch_sync_h_ = 0, hitch_sync_fmt_ = 0;
+  uint64_t hitch_sync_ns_ = 0, hitch_sync_max_ns_ = 0;
   uint64_t enlaces_vs_ = 0, enlaces_ps_ = 0, informe_enlaces_vs_ = 0, informe_enlaces_ps_ = 0;
   // Every write into an image goes through this one (a draw, a clear, a copy, a swap): the stamp is what invalidates ImagenDk::ultima_copia.
   void Escribio(ImagenDk& imagen, bool con_z = true) {

@@ -186,6 +186,7 @@ void Dispositivo::Destruir() {
 }
 
 DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre, void* memoria) {
+  const uint64_t t0 = AhoraNs();
   bytes = Alinear(bytes, DK_MEMBLOCK_ALIGNMENT);
   std::lock_guard<std::mutex> cerrojo(creaciones_);
   Registro("[dk] creating a memory block: %s, %u KiB (flags 0x%X)", nombre, bytes >> 10, flags);
@@ -198,6 +199,8 @@ DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* 
   // A log that ends on "creating" without this line is a failed creation (deko3d ends the process then).
   Registro("[dk] created: %s%s", nombre, bloque ? "" : " (FAILED)");
   VaciarRegistro();
+  bloques_creados_.fetch_add(1, std::memory_order_relaxed);
+  ns_creando_bloques_.fetch_add(AhoraNs() - t0, std::memory_order_relaxed);
   return bloque;
 }
 
@@ -245,9 +248,12 @@ void Dispositivo::Enviar(DkCmdList primera, DkCmdList segunda, const char* que) 
 }
 
 void Dispositivo::EsperarInactiva() {
+  const uint64_t t0 = AhoraNs();
   std::lock_guard<std::mutex> cerrojo(candado_);
   ComprobarCola("waiting for the GPU");
   dkQueueWaitIdle(cola_);
+  esperas_inactiva_.fetch_add(1, std::memory_order_relaxed);
+  ns_espera_inactiva_.fetch_add(AhoraNs() - t0, std::memory_order_relaxed);
 }
 
 int Dispositivo::Adquirir(DkSwapchain cadena) {
