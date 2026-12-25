@@ -15,7 +15,11 @@ namespace rex {
 class ReXApp;
 class Runtime;
 }
+namespace rex::kernel::xam {
+class XamUiProvider;
+}
 namespace rex::ui {
+class AchievementIconCache;
 class ImmediateDrawer;
 class Window;
 }
@@ -49,6 +53,9 @@ class MenuFh1 {
   void AlternarGatillosStick();
   // UI thread: opens a Forza Live Social screen directly in HostUi (Friends/Chat/Clubs/Invites).
   void AbrirSocial(int page);
+  // Before the game starts, when the kernel exists: HostUi shows the system dialogs the game opens. Without it the SDK
+  // has nothing to show for the ACHIEVEMENTS row of the pause menu.
+  void InstalarSistema();
 
  private:
   bool CargarConfig();  // fh1nx.toml as it is on the card now
@@ -57,7 +64,9 @@ class MenuFh1 {
   Partes partes_;
   std::filesystem::path config_path_;
   std::unique_ptr<pinyon_shift::config::HostConfig> config_;
+  std::unique_ptr<rex::ui::AchievementIconCache> iconos_logros_;  // outlives the screens of host_ui_
   std::unique_ptr<pinyon_shift::hostui::HostUi> host_ui_;
+  std::unique_ptr<rex::kernel::xam::XamUiProvider> dialogos_xam_;  // opens its screens on host_ui_
   bool no_disponible_ = false;  // logged once; nothing retries
   bool combo_registrado_ = false;
   int64_t ultimo_alternar_ms_ = -1;  // fh1nx::menu::AlternarFueraDeRebote

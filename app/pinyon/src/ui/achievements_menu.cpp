@@ -22,26 +22,27 @@ std::string Upper(std::string text) {
 }  // namespace
 
 std::unique_ptr<hostui::MenuScreen> CreateAchievementsScreen(
-    const rex::system::AchievementManager& achievements) {
+    const rex::system::AchievementManager& achievements, AchievementIcon icon) {
   const auto list = achievements.ListAchievements();
   struct Entry {
     std::string description;
   };
   auto entries = std::make_shared<std::vector<Entry>>();
   std::vector<hostui::MenuRow> rows;
-  uint32_t unlocked = 0, earned = 0, total = 0;
+  uint32_t unlocked = 0, earned = 0;
   for (const auto& achievement : list) {
     const bool is_unlocked = achievements.IsUnlocked(achievement.id);
-    total += achievement.gamerscore;
     if (is_unlocked) {
       ++unlocked;
       earned += achievement.gamerscore;
     }
     hostui::MenuRow row;
     row.label = Upper(achievement.label);
-    row.value = [is_unlocked, score = achievement.gamerscore] {
-      return is_unlocked ? std::to_string(score) + "G" : std::string("LOCKED");
-    };
+    row.value = [score = std::to_string(achievement.gamerscore) + "G"] { return score; };
+    row.dim = !is_unlocked;
+    if (icon) {
+      row.icon = [icon, achievement] { return icon(achievement); };
+    }
     rows.push_back(std::move(row));
     entries->push_back({!is_unlocked && !achievement.unachieved_description.empty()
                             ? achievement.unachieved_description
@@ -49,15 +50,14 @@ std::unique_ptr<hostui::MenuScreen> CreateAchievementsScreen(
   }
   auto self = std::make_shared<const hostui::MenuScreen*>(nullptr);
   auto screen = std::make_unique<hostui::MenuScreen>(
-      "ACHIEVEMENTS", std::move(rows), [self, entries]() -> std::string {
+      "ACHIEVEMENTS " + std::to_string(unlocked) + "/" + std::to_string(list.size()) + "  " +
+          std::to_string(earned) + "G",
+      std::move(rows), [self, entries]() -> std::string {
         if (!*self || entries->empty()) {
           return entries->empty() ? std::string("THE TITLE LISTS NO ACHIEVEMENTS") : std::string();
         }
         return (*entries)[(*self)->focus()].description;
       });
-  screen->set_body(std::to_string(unlocked) + " of " + std::to_string(list.size()) +
-                   " unlocked, " + std::to_string(earned) + " of " + std::to_string(total) +
-                   " gamerscore");
   *self = screen.get();
   return screen;
 }
