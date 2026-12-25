@@ -1,5 +1,5 @@
 // FH1-nx: the rows the settings menu adds on the Switch (docs/superpowers/specs/2026-11-05-switch-settings-menu-design.md):
-// PERFORMANCE and LIGHTING for players, DEVELOPER for the test switches of each build. Data only: settings_menu.cpp
+// PERFORMANCE, LIGHTING and EXPERIMENTAL for players, DEVELOPER for the test switches of each build. Data only: settings_menu.cpp
 // makes the rows, tools/tests/host_config_fh1nx_test.cpp checks the tables. A new test switch is one line in kDesarrollo.
 #pragma once
 
@@ -198,6 +198,20 @@ inline constexpr std::array<Fila, 5> kIluminacion = {{
 inline constexpr Interruptor kSombrasArboles = {"TREE SHADOWS", "fh1_sombras_sin_vegetacion"};
 // Live toggle for the post-process motion blur pass (saves ~1.65 ms GPU at native 720p when off).
 inline constexpr Interruptor kMotionBlur = {"MOTION BLUR", "fh1_motion_blur"};
+
+// EXPERIMENTAL (docs/experimental.md): features ported from the PC versions, all off by default. Live, except the camera.
+inline constexpr std::array<Fila, 2> kExperimentalFilas = {{
+    {"WORLD LIGHTING",
+     {{{"CONSOLE", {{{"fh1_world_lighting", "\"console\""}}}},
+       {"REALISTIC", {{{"fh1_world_lighting", "\"realistic\""}}}}}}},
+    {"RADIO SWITCHING",
+     {{{"ORIGINAL", {{{"fh1_radio_switch", "\"game\""}}}},
+       {"FAST", {{{"fh1_radio_switch", "\"fast\""}}}},
+       {"INSTANT", {{{"fh1_radio_switch", "\"instant\""}}}}}}},
+}};
+inline constexpr Interruptor kCargasCortas = {"SHORTER LOADING", "fh1_short_loading"};
+inline constexpr Interruptor kCamaraInmersiva = {"IMMERSIVE CAMERA", "fh1_immersive_camera"};
+inline constexpr Interruptor kCarreraPropia = {"CUSTOM RACE", "fh1_custom_race"};  // Title Update 4 only
 
 // DEVELOPER: one on/off row per test switch (the page's text points to fh1nx.toml's comments for what each does).
 inline constexpr std::array<Interruptor, 2> kDesarrollo = {{

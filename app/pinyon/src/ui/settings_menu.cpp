@@ -38,8 +38,9 @@ bool SteamInputHidesDualSense();
 
 #include "cheats.h"
 #if defined(__SWITCH__)
+#include "fh1_guest_address.h"
 #include "fh1_dlc.h"         // FH1-nx: DLC & Title Update 4 page
-#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE, LIGHTING and DEVELOPER rows (app/src)
+#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE, LIGHTING, EXPERIMENTAL and DEVELOPER rows (app/src)
 #include "live/online_ui.h"  // FH1-nx: the ONLINE settings & Forza Live social pages
 #endif
 #include "config/default_keys.h"
@@ -168,6 +169,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   // a choice applies at once.
   MenuRow Setting(std::string label, std::vector<Choice> choices);
   MenuRow Toggle(std::string label, std::string name, bool inverted = false);
+  void AddCameraRows(std::vector<MenuRow>& rows, std::string preset_label);
   // What the renderer draws and what reaches the window, for the display
   // and graphics pages' notes.
   std::string ResolutionLine() const;
@@ -189,6 +191,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   std::unique_ptr<MenuScreen> Lighting();
   std::unique_ptr<MenuScreen> Online();
   std::unique_ptr<MenuScreen> Dlc();
+  std::unique_ptr<MenuScreen> Experimental();
   std::unique_ptr<MenuScreen> Developer();
 #endif
   std::unique_ptr<MenuScreen> HdrCalibration();
@@ -370,6 +373,30 @@ void SettingsPages::Save() {
   }
 }
 
+void SettingsPages::AddCameraRows(std::vector<MenuRow>& rows, std::string preset_label) {
+  const std::string_view groups[] = {"pinyon_shift_camera_gforce", "pinyon_shift_camera_lean",
+                                     "pinyon_shift_camera_shake", "pinyon_shift_camera_head"};
+  std::vector<Choice> presets;
+  for (const auto& [label, value] : {std::pair{"OFF", "0.0"}, std::pair{"SUBTLE", "0.5"},
+                                     std::pair{"DEFAULT", "1.0"}, std::pair{"STRONG", "1.5"}}) {
+    Choice preset{label, {}};
+    for (const auto group : groups) preset.values.push_back({std::string(group), value});
+    presets.push_back(std::move(preset));
+  }
+  rows.push_back(Setting(std::move(preset_label), std::move(presets)));
+  const char* labels[] = {"CAMERA G-FORCE", "CAMERA LEAN", "CAMERA SPEED SHAKE",
+                          "CAMERA HEAD MOTION"};
+  for (size_t i = 0; i < std::size(groups); ++i) {
+    std::vector<Choice> amounts;
+    for (int percent = 0; percent <= 200; percent += 25) {
+      char value[16];
+      std::snprintf(value, sizeof(value), "%.2f", percent / 100.0);
+      amounts.push_back({std::to_string(percent) + "%", {{std::string(groups[i]), value}}});
+    }
+    rows.push_back(Setting(labels[i], std::move(amounts)));
+  }
+}
+
 std::unique_ptr<MenuScreen> SettingsPages::Display() {
   std::vector<MenuRow> rows;
   // An Android activity is always full screen on its one display; FH1-nx: so is the Switch's.
@@ -423,29 +450,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
   // always loads. Its effect groups scale while the game runs (#443): a
   // preset sets all four, and changing one shows CUSTOM. Lean, shake and
   // head motion are on the cockpit and hood cameras only.
-  if (BuiltinModInstalled("immersive_camera")) {
-    const std::string_view groups[] = {"pinyon_shift_camera_gforce", "pinyon_shift_camera_lean",
-                                       "pinyon_shift_camera_shake", "pinyon_shift_camera_head"};
-    std::vector<Choice> presets;
-    for (const auto& [label, value] : {std::pair{"OFF", "0.0"}, std::pair{"SUBTLE", "0.5"},
-                                       std::pair{"DEFAULT", "1.0"}, std::pair{"STRONG", "1.5"}}) {
-      Choice preset{label, {}};
-      for (const auto group : groups) preset.values.push_back({std::string(group), value});
-      presets.push_back(std::move(preset));
-    }
-    rows.push_back(Setting("IMMERSIVE CAMERA", std::move(presets)));
-    const char* labels[] = {"CAMERA G-FORCE", "CAMERA LEAN", "CAMERA SPEED SHAKE",
-                            "CAMERA HEAD MOTION"};
-    for (size_t i = 0; i < std::size(groups); ++i) {
-      std::vector<Choice> amounts;
-      for (int percent = 0; percent <= 200; percent += 25) {
-        char value[16];
-        std::snprintf(value, sizeof(value), "%.2f", percent / 100.0);
-        amounts.push_back({std::to_string(percent) + "%", {{std::string(groups[i]), value}}});
-      }
-      rows.push_back(Setting(labels[i], std::move(amounts)));
-    }
-  }
+  if (BuiltinModInstalled("immersive_camera")) AddCameraRows(rows, "IMMERSIVE CAMERA");
   // FH1-nx: vsync, output scaling, HDR and the frame rate limits are the PC presenter's; on the Switch
   // vsync (Switch 1) and the frame rate limit are on PERFORMANCE.
 #if !defined(__SWITCH__)
@@ -617,6 +622,22 @@ std::unique_ptr<MenuScreen> SettingsPages::Online() {
 
 std::unique_ptr<MenuScreen> SettingsPages::Dlc() {
   return fh1nx::dlc::CreateDlcSettingsScreen(host_ui_, config_);
+}
+
+std::unique_ptr<MenuScreen> SettingsPages::Experimental() {
+  using namespace fh1nx::menu;
+  std::vector<MenuRow> rows;
+  for (const auto& fila : kExperimentalFilas) rows.push_back(FilaDeTabla(fila));
+  rows.push_back(Toggle(kCargasCortas.etiqueta, kCargasCortas.cvar));
+  if (pinyon_shift::fh1::kTitleUpdateV4) rows.push_back(Toggle(kCarreraPropia.etiqueta, kCarreraPropia.cvar));
+  rows.push_back(Toggle(kCamaraInmersiva.etiqueta, kCamaraInmersiva.cvar));
+  const size_t camara = rows.size();
+  AddCameraRows(rows, "CAMERA STRENGTH");
+  for (size_t i = camara; i < rows.size(); ++i) {
+    rows[i].enabled = [] { return rex::cvar::GetFlagByName(kCamaraInmersiva.cvar) == "true"; };
+  }
+  auto note = RestartNote(rows);
+  return std::make_unique<MenuScreen>("EXPERIMENTAL", std::move(rows), std::move(note));
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Developer() {
@@ -2243,6 +2264,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   // Last, so the rows above keep their places for scripted routes.
   rows.push_back(Page("GAMEPLAY", &SettingsPages::Gameplay));
 #if defined(__SWITCH__)
+  rows.push_back(Page("EXPERIMENTAL", &SettingsPages::Experimental));
   rows.push_back(Page("DEVELOPER", &SettingsPages::Developer));  // last, in every build (public releases too)
 #endif
   return std::make_unique<MenuScreen>("SETTINGS", std::move(rows));

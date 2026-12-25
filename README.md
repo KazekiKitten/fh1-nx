@@ -207,7 +207,8 @@ differs from the Switch 1 build and what has been checked.
   https://forza.dyotson.dev) for recompiling Forza Horizon natively on PC and bringing it online again after the
   official services closed in 2023. FH1-nx's Switch Forza Live suite — Horizon World free roam, Co-op Festival,
   friends, chat and car clubs, leaderboards/Rivals, storefront, photo mode, and importing a PC ReImagined account —
-  is ported from it (see [docs/online-switch.md](docs/online-switch.md)).
+  is ported from it (see [docs/online-switch.md](docs/online-switch.md)). So are the experimental Custom Race, realistic
+  lighting and fast radio ([docs/experimental.md](docs/experimental.md)).
 - [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest) for
   [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), which collects every
   universal fix and optimisation from the Xbox 360 Switch ports in one place. Many are ported here, including SMAA,
@@ -218,7 +219,8 @@ differs from the Switch 1 build and what has been checked.
 - [santiagax99](https://github.com/santiagax99) for the workshop's car paint, the image memory on long drives, the Chinese,
   Japanese and Korean text, the map's flash, the memory loss of the frame generation, and finding the HUD flash's cause
 - [HDErick](https://github.com/HDErick) for the native Switch 2 build, and the route to the festival after a resumed opening
-- arcanite24 for Pinyon Shift and the ShiftGlue SDK (https://github.com/arcanite24/pinyon-shift)
+- arcanite24 for Pinyon Shift and the ShiftGlue SDK (https://github.com/arcanite24/pinyon-shift); the experimental
+  immersive camera and shorter loading screens are Pinyon Shift's too
 - Tom Clay for the ReXGlue SDK (https://github.com/rexglue/rexglue-sdk), built on Xenia (https://xenia.jp)
 - depende3000 for the nfsmw-nx deko3d renderer this one is based on
 - StevensND for nfsmw-nx, the first ReXGlue Switch port (https://github.com/StevensND/nfsmw-nx)

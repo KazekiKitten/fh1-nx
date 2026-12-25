@@ -213,3 +213,18 @@
 # Optional custom paths for DLC and Title Update 4 (default: dlc/ and title-update-v4/ next to the NRO).
 #fh1_dlc_root = ""
 #fh1_update_root = ""
+
+# ---- Experimental (settings menu > EXPERIMENTAL) -----------------------------------------------------------------
+# Features ported from the PC versions of the game, all off by default. They change while you play, except the camera.
+# Daylight colours: "console" (the game's own) or "realistic" (less orange, thinner haze).
+#fh1_world_lighting = "console"
+# Radio station changes: "game" (about a second), "fast" or "instant".
+#fh1_radio_switch = "game"
+# Skips the loading screen's minimum time (1 s into free roam, 3 s into events) when loading is already done.
+#fh1_short_loading = false
+# Camera that reacts to G-force, corners and speed; needs a restart. The first start makes a changed copy of the game's
+# camera file next to the NRO (0.3 MB, 11 MB with Title Update 4).
+#fh1_immersive_camera = false
+# Title Update 4, offline: Minus on the card of an event you have won lets you race it again with your own car class,
+# laps, opponents and time of day.
+#fh1_custom_race = false

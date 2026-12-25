@@ -91,30 +91,42 @@ void Write(uint8_t* base, uint32_t address, uint32_t value) {
   p[3] = uint8_t(value);
 }
 
-// One reusable 8 KB guest scratch block for the program's life so we don't reserve/commit
-// guest pages via SystemHeapAlloc/Free on every UI hook call. Never allocated while off.
-// Layout: +0 out slots, +32 UTF-16BE text, +1024 names, +2048 SQL (up to 6 KB).
+// Guest scratch, allocated once on first use (never while off) and kept, so that a UI hook does not reserve and commit
+// guest pages. A Ui takes a slot of its own: opening the page binds it inside the caller's guest call, which still
+// reads its parameters from the outer slot.
+// Slot layout: +0 out slots, +32 UTF-16BE text, +1024 names, +2048 SQL (up to 6 KB).
 constexpr uint32_t kScratchSize = 8192;
-std::mutex g_scratch_mutex;
-uint32_t g_scratch = 0;
+constexpr uint32_t kScratchSlots = 8;
+std::atomic<uint32_t> g_scratch_used{0};
 
-uint32_t GetScratch() {
-  if (g_scratch) return g_scratch;
-  std::lock_guard<std::mutex> lock(g_scratch_mutex);
-  if (!g_scratch) {
-    auto* ks = rex::system::kernel_state();
-    if (ks && ks->memory()) {
-      g_scratch = ks->memory()->SystemHeapAlloc(kScratchSize, 16);
+uint32_t ScratchBlock() {
+  static const uint32_t block =
+      rex::system::kernel_state()->memory()->SystemHeapAlloc(kScratchSize * kScratchSlots, 16);
+  return block;
+}
+
+uint32_t TakeScratch() {
+  const uint32_t block = ScratchBlock();
+  for (uint32_t i = 0; block && i < kScratchSlots; ++i) {
+    if (!(g_scratch_used.fetch_or(1u << i, std::memory_order_acquire) & (1u << i))) {
+      return block + i * kScratchSize;
     }
   }
-  return g_scratch;
+  return 0;
+}
+
+void FreeScratch(uint32_t scratch) {
+  if (!scratch) return;
+  const uint32_t slot = (scratch - ScratchBlock()) / kScratchSize;
+  g_scratch_used.fetch_and(~(1u << slot), std::memory_order_release);
 }
 
 // Guest calls on a copy of the hooked function's context; r1 and fpscr are restored after
 // each call so nested calls leave the caller's frame and flush mode intact.
 class Ui {
  public:
-  Ui(PPCContext& ctx, uint8_t* base) : ctx_(ctx), base_(base), scratch_(GetScratch()) {}
+  Ui(PPCContext& ctx, uint8_t* base) : ctx_(ctx), base_(base), scratch_(TakeScratch()) {}
+  ~Ui() { FreeScratch(scratch_); }
   Ui(const Ui&) = delete;
   Ui& operator=(const Ui&) = delete;
   explicit operator bool() const { return scratch_ != 0; }

@@ -31,7 +31,7 @@ Every pair below is an exact twin in `out/tu4_map/functions.tsv` (the same code,
 | Light: CDynamicPost::Update | 824F1AE0 | 8255D848 | direct call |
 | Camera layer (hook already generated) | 82857B00 | 82907F88 | mid-function hook |
 | Custom Race | - | 82755D60 827472D0 8275FEF8 8274DF78 8275FFA8 (hub), 827303E8 82739190 827142C0 82736B08 (page) | pointer |
-| Custom Race: the event card, shared with Co-op Festival | - | 82733A68 82738948 82727530 | already ours (`live/coop_map_event_nx.cpp`) |
+| Custom Race: the event card | - | 82733A68 82738948 82727530 | pointer (`live/coop_map_event_nx.cpp` hooks its base twins only) |
 
 A replaced function that is called directly has to be in the route list of `app/CMakeLists.txt` and in `host_overridden_functions`,
 or the replacement never runs. `tools/check_overrides.py` finds a missed one. No codegen run is needed: the route step only turns

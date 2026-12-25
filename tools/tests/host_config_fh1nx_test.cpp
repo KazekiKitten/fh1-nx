@@ -178,6 +178,12 @@ int main(int argc, char** argv) {
   claves.push_back(fh1nx::menu::kSombrasArboles.cvar);
   rendimiento.insert(fh1nx::menu::kMotionBlur.cvar);
   claves.push_back(fh1nx::menu::kMotionBlur.cvar);
+  std::set<std::string> experimental;
+  filas(fh1nx::menu::kExperimentalFilas, experimental, &rendimiento);
+  for (const auto& i : {fh1nx::menu::kCargasCortas, fh1nx::menu::kCamaraInmersiva, fh1nx::menu::kCarreraPropia}) {
+    Comprobar(mayusculas(i.etiqueta), i.etiqueta);
+    claves.push_back(i.cvar);
+  }
   for (const auto& i : fh1nx::menu::kDesarrollo) {
     Comprobar(mayusculas(i.etiqueta), i.etiqueta);
     Comprobar(!rendimiento.count(i.cvar), "a cvar on both PERFORMANCE and DEVELOPER");
