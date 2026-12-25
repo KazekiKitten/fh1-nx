@@ -504,8 +504,8 @@ void main() {
   // Out of focus: soft edges, a little light from the sky in the lower part, where the picture in it is turned over.
   vec3 air = sqrt(u.colour.rgb);
   seen = seen * (1.0 - 0.22 * smoothstep(0.4, 1.0, r)) + air * (0.03 + 0.10 * smoothstep(0.0, 0.9, d.y));
-  seen = mix(seen, air * 0.95, 0.55 * frost);
-  colour = vec4(seen, middle.w * smoothstep(1.0, 0.35, r) * 0.85);
+  seen = mix(seen, air * 0.9, 0.3 * frost);
+  colour = vec4(seen, middle.w * smoothstep(1.0, mix(0.35, 0.0, frost), r) * 0.85);
 }
 )";
 
@@ -646,8 +646,12 @@ uint32_t RenderDk::AnotarDibujoLluvia(const uint32_t* registros, uint32_t contro
     return 0;
   }
   if (referencia == 0) {
-    // Not the see-through layers over the road: they do not write depth and reach past its edge.
-    return ((control_profundidad >> 2) & 0x1) && rain::IsRoad(huella_ps) ? 8 : 0;
+    if ((control_profundidad >> 2) & 0x1) {
+      return rain::IsRoad(huella_ps) ? 8 : 0;
+    }
+    // What lies flat on the ground (painted lines, dirt) is drawn with an offset and without depth, and reaches past the road's
+    // edge: it leaves the road's bit as it is. Smoke and dust have no offset, and clear it.
+    return ((registros[rex::graphics::XE_GPU_REG_PA_SU_SC_MODE_CNTL] >> 11) & 0x3) ? 32 : 0;
   }
   if (referencia <= rain::kCarStencil && referencia != lluvia_.trafico.last_id) {
     lluvia_.trafico.Note(registros + 0x4000, referencia);

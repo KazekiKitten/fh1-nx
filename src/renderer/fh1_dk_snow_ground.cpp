@@ -6,16 +6,19 @@ using fh1::nativo::clima::kCommon;
 
 constexpr const char* kGroundVs = R"(
 layout(location = 0) out vec3 ray;
+layout(location = 1) flat out vec3 air;
 void main() {
   vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
   // Placed near the far end of the snow's reach: sky (depth 0) and farther land fail the test before the pixel shader runs.
   gl_Position = vec4(p, u.forward.w / 900.0, 1.0);
   ray = u.forward.xyz + p.x * u.ray_right.xyz + p.y * u.ray_up.xyz;
+  air = sqrt(u.colour.rgb / 1.65);  // the sky's light, as the target holds it
 }
 )";
 
 constexpr const char* kGroundFs = R"(
 layout(location = 0) in vec3 ray;
+layout(location = 1) flat in vec3 air;
 layout(location = 0, index = 0) out vec4 snow_add;
 layout(location = 0, index = 1) out vec4 snow_keep;
 layout(binding = 1) uniform sampler2D depths;
@@ -42,10 +45,10 @@ void main() {
   // Periodic over 64 m (matching u.world.xz and u.wind.zw) so scrolling never seams.
   vec2 at = p.xz + u.world.xz;
   vec2 q = at * (6.2831853 / 64.0);
-  float drift = sin(q.x * 2.0 + sin(q.y * 2.0));
-  // Long wavy worn asphalt patches so lanes stay readable at speed while the road clearly reads as wintry.
-  float worn = clamp(sin(q.x * 5.0 + q.y * 7.0 + drift * 1.5) * 0.75 + drift * 0.4 + 0.45, 0.0, 1.0);
-  float c = cover * mix(0.92 + 0.08 * drift, mix(0.14, 0.80, worn), is_road);
+  float drift = sin(q.x * 2.0 + 1.7 * sin(q.y * 3.0)) * sin(q.y * 2.0 + 1.3 * sin(q.x * 3.0 + 1.0));
+  // The road is grey slush with thin and thick places, blotches rather than bands from any side.
+  float slush = 0.5 + 0.5 * sin(q.x * 11.0 + q.y * 6.0 + 3.0 * drift) * sin(q.y * 13.0 - q.x * 7.0 + 2.0 * drift);
+  float c = cover * mix(0.86 + 0.09 * drift, 0.34 + 0.14 * drift + 0.24 * slush, is_road);
 
   // Gale: loose snow veils snaking along the wind (integer wavevectors keep the 64 m period exact).
   float veil = 0.0;
@@ -55,21 +58,13 @@ void main() {
     veil = GALE * clamp((s - 0.35) * 1.8, 0.0, 1.0) * mix(0.22, 0.65, is_road) * cover *
            clamp((140.0 - metres) * (1.0 / 120.0), 0.0, 1.0);
   }
-  c = min(c + veil * 0.5, 0.97);
+  c = min(c + veil * 0.5, 0.94);
 
-  // u.colour.rgb is 1.65x the overcast sky; fresh snow returns ~80% of it, cooler in hollows, greyer on road.
-  float hollow = clamp(0.35 - 0.5 * drift, 0.0, 1.0);
-  vec3 tint = mix(vec3(1.0, 1.02, 1.08), vec3(0.76, 0.86, 1.06), hollow * (1.0 - is_road));
-  float lum = mix(0.49, mix(0.24, 0.42, worn), is_road);
-  lum = mix(lum, 0.53, veil);
-
-  // Target stores sqrt(linear light). Keep less red/green than blue on land so grass and autumn trees turn wintry.
-  vec3 k0 = mix(vec3(0.18, 0.14, 0.30), mix(vec3(0.84, 0.83, 0.86), vec3(0.36, 0.35, 0.42), worn), is_road);
-  vec3 keep = mix(vec3(1.0), k0, c);
-  vec3 add = sqrt(max(u.colour.rgb * tint * lum, vec3(0.0))) * (vec3(1.0) - keep);
-
-  snow_add = vec4(add, 0.0);
-  snow_keep = vec4(keep, 1.0);
+  // Snow is a little darker than the sky it lies under, bluer in its hollows, dirty on the road.
+  float shade = mix(0.77 + 0.05 * drift, 0.62 + 0.10 * slush + 0.12 * veil, is_road);
+  vec3 snow = air * (shade + vec3(-0.035, -0.012, 0.02) * (0.6 - 0.6 * drift));
+  snow_add = vec4(snow * c, 0.0);
+  snow_keep = vec4(vec3(1.0 - c), 1.0);
 }
 )";
 

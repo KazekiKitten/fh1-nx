@@ -766,10 +766,11 @@ class RenderDk final : public DestinosNativos {
   void AnotarCieloLluvia(const uint32_t* registros, const uint64_t claves[5], uint32_t pitch);
   const ImagenDk* EscenaAnteriorLluvia();
   uint32_t AnotarDibujoLluvia(const uint32_t* registros, uint32_t control_profundidad, uint64_t huella_ps);
-  // A stencil reference and mask register as the rain needs it: reference in bits 0-7, the bits tested in 8-15.
+  // A stencil reference and mask register as the rain needs it: reference in bits 0-7, the bits tested in 8-15, written in 16-23.
   static uint32_t EstencilLluvia(uint32_t refmascara, uint32_t marcas) {
     if (marcas & 8u) refmascara |= rain::kRoadStencil;
     if (marcas & 16u) refmascara &= ~(rain::kRoadStencil << 8);
+    if (marcas & 32u) refmascara &= ~(rain::kRoadStencil << 16);
     return refmascara;
   }
   void DibujarLluvia();

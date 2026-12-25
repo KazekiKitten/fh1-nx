@@ -37,8 +37,9 @@ void main() {
   float near = min(a.w, b.w);
   float metres = b.w;
   // In a blizzard flakes travel in drifting gusts of higher and lower density.
-  vec2 wp = (head.xz + u.world.xz - u.wind.zw) * 0.22;
-  float gust = 0.45 + 0.55 * smoothstep(-0.25, 0.65, sin(wp.x + 1.1 * sin(wp.y * 0.8)) * cos(wp.y * 0.7 - wp.x * 0.3));
+  // Whole turns of the 64 m that `world` and `wind` wrap at.
+  vec2 wp = (head.xz + u.world.xz - u.wind.zw) * (6.2831853 / 64.0);
+  float gust = 0.45 + 0.55 * smoothstep(-0.25, 0.65, sin(wp.x * 2.0 + 1.1 * sin(wp.y * 2.0)) * cos(wp.y * 2.0 - wp.x));
   float opacity = mix(0.88, 0.78, GALE) * mix(1.0, gust, GALE) *
                   smoothstep(1.3, 2.2, near) * smoothstep(mix(24.0, 26.0, GALE), 11.0, metres);
   if (near < 1.3 || opacity < 0.004) return;
@@ -49,7 +50,7 @@ void main() {
   vec2 delta = pb - pa;
   float len = length(delta);
   vec2 along = len > 0.001 ? delta / len : vec2(0.0, 1.0);
-  float radius = mix(0.004 + 0.005 * seed.z, 0.0024 + 0.0028 * seed.z, GALE);
+  float radius = mix(0.004 + 0.005 * seed.z, 0.0036 + 0.0036 * seed.z, GALE);
   float real_r = radius * length(u.up.xyz) * u.half_screen.y / metres;
   float min_r = mix(1.15, 0.85, GALE) * (u.half_screen.y / 360.0);
   float r_px = min(max(real_r, min_r), 14.0);
