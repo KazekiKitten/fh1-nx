@@ -75,7 +75,7 @@ same scene (a car, traffic, 1280 x 720), and what that would be on the console i
 | | PC | Console, handheld |
 |---|---|---|
 | Overcast | 0 | 0 |
-| Rain, storm | 0.038 ms; a lightning adds under 0.001 for a second | about 2.5 ms at most, less with the half-size road |
+| Rain, storm | 0.031 ms, 0.030 in the cockpit (0.036 and 0.047 before the drops' cells); a lightning adds under 0.001 for a second | about 2 ms |
 | Snow | 0.022 ms: the ground 0.020, flakes 0.001 | about 1.5 ms |
 | Blizzard | 0.030 ms: the ground 0.025, flakes 0.004 | about 2 ms |
 
@@ -101,8 +101,9 @@ bit alone, or the snow would cover their whole patch. Not there: snow on cars, t
 |---|---|---|---|
 | Streaks | Up to 7600 quads in a 30 x 13 x 30 m box that repeats over the world, made in the vertex shader from `gl_VertexID`. Length and direction are 21 ms of the drop's movement against the camera's | `src/renderer/fh1_dk_rain.cpp`, `fh1_rain_core.h` | 7600 quads, about 0.06 of a screen in pixels |
 | Light and fog | Darker sun, brighter grey sky light, thicker and nearer fog in the track's own light block, after the realistic lighting | `app/src/fh1_world_lighting.cpp` | none on the GPU |
-| Wet road | Darker, puddles, and a search of up to 7 steps in the last frame's picture for the reflection (the overcast sky where it finds none), for one pixel in four into two 640 x 360 images. Then a full-size pass over the road's pixels lays it down and adds the ripples. Wet in 18 s, dry in 45 s | `fh1_dk_rain.cpp` (`kRoadFs`, `kWaterFs`) | the dearest layer: 65-90 % of build 3's rain on the PC, where the half size takes 40-55 % off it |
+| Wet road | Darker, puddles, and a search of up to 7 steps in the last frame's picture for the reflection (the overcast sky where it finds none), for one pixel in four into a 640 x 360 image. Then a full-size pass over the road's pixels lays it down and adds the ripples. Wet in 18 s, dry in 45 s | `fh1_dk_rain.cpp` (`kRoadFs`, `kWaterFs`) | the dearest layer: 65-90 % of build 3's rain on the PC, where the half size takes 40-55 % off it |
 | Water on the cars | Resting beads and drops that run down, on the cars closer than 17 m, in the car's own space so they move with it | `kCarFs`, `kDrops` | 0.2-0.5 ms |
+| Cells of the drops | What a resting or running drop and a ring need this frame, worked out once a cell in a 128 x 128 image instead of once a pixel; it takes most of the sines out of the car, windscreen and road shaders (768 to 492, 576 to 312 and 180 to 132 instructions). The puddles' pattern is an image too, drawn once | `kCellsFs`, `kHollowsFs` | under 0.1 ms |
 | Splashes | Up to 640 quads that find the ground in the scene's depth | `kSplashVs` | under 0.1 ms |
 | Wheel spray | 32 soft puffs behind each of the 8 nearest cars, from their speed | `kSprayVs` | 0.1-0.3 ms |
 | Drops on the lens | 64 small drops that show the picture bent; outside views only | `kLensVs` | under 0.1 ms |

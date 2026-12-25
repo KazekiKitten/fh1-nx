@@ -44,8 +44,11 @@ void main() {
   // Not on the lens, nor between the camera and the windscreen: the car has a roof.
   float near = min(a.w, b.w);
   float metres = b.w;
+  if (near < 1.3 || metres > 25.0) return;
+  // Half of them are beside the picture.
+  if (any(greaterThan(min(vec4(a.xy, -a.xy), vec4(b.xy, -b.xy)), vec4(1.05 * max(a.w, b.w))))) return;
   float opacity = u.colour.w * smoothstep(1.3, 2.6, near) * smoothstep(25.0, 14.0, metres);
-  if (near < 1.3 || opacity < 0.004) return;
+  if (opacity < 0.004) return;
   opacity *= 1.0 - Roof(head.xz);
   if (opacity < 0.004) return;
 
@@ -65,12 +68,12 @@ void main() {
   gl_Position.xy += move / u.half_screen.xy * at.w;
   across = vec2(side, end);
 
-  // At night the drops ahead of the car light up in its headlights.
-  vec3 light = u.colour.rgb;
-  float sideways = abs(dot(u.right.xyz, head)) / length(u.right.xyz);
-  light += u.lamps.rgb * (smoothstep(3.5, 7.0, metres) * smoothstep(22.0, 9.0, metres) *
-                          smoothstep(1.0, 0.3, sideways / (1.5 + 0.35 * metres)) * smoothstep(2.2, 0.2, head.y));
-  tint = vec4(sqrt(max(light, vec3(0.0))), opacity);
+  tint = vec4(u.root.rgb, opacity);
+  if (u.lamps.r > 0.0) {  // at night the drops ahead of the car light up in its headlights
+    float sideways = abs(dot(u.right.xyz, head)) / length(u.right.xyz);
+    tint.rgb = sqrt(u.colour.rgb + u.lamps.rgb * (smoothstep(3.5, 7.0, metres) * smoothstep(22.0, 9.0, metres) *
+                    smoothstep(1.0, 0.3, sideways / (1.5 + 0.35 * metres)) * smoothstep(2.2, 0.2, head.y)));
+  }
 }
 )";
 
@@ -97,24 +100,15 @@ void main() {
 
 // The wet road, on the pixels the road's stencil marks: darker, and a mirror of last frame's picture where the ray over its own
 // depth finds something, of the sky's light where it does not. Puddles stand in the hollows of a pattern fixed to the ground.
-// It is most of the rain's cost, so it is made for one pixel in four into two images (what to add and whether it is road; how
-// much to keep of what is there, times the same), and kWaterFs lays that on the road.
+// It is most of the rain's cost, so it is made for one pixel in four (rgb: what to add, a: how much to keep of what is there),
+// and kWaterFs lays that on the road.
 constexpr const char* kRoadFs = R"(
 layout(location = 0) in vec3 ray;
 layout(location = 0) out vec4 water;
-layout(location = 1) out float kept;
 layout(binding = 0) uniform sampler2D picture;
 layout(binding = 1) uniform sampler2D depths;
 layout(binding = 2) uniform usampler2D numbers;
-
-// Two waves bent by two others. The frequencies are whole turns of the 64 m period.
-float Hollows(vec2 p) {
-  p *= 6.2831853 / 64.0;
-  float a = sin(p.x * 5.0 + 2.1 * sin(p.y * 3.0 + 1.0)) * sin(p.y * 6.0 + 1.9 * sin(p.x * 4.0));
-  float b = sin(p.x * 17.0 + p.y * 9.0 + a) * sin(p.y * 15.0 - p.x * 8.0 + 2.0 * a);
-  return a * 0.62 + b * 0.38;
-}
-
+layout(binding = 4) uniform sampler2D hollows;
 void main() {
   // The one of the four pixels that is road.
   ivec2 pixel = ivec2(gl_FragCoord.xy) * 2;
@@ -125,18 +119,17 @@ void main() {
   vec2 aside = vec2(which) * 0.5 - 0.25;
   vec3 p = (ray + dFdx(ray) * aside.x + dFdy(ray) * aside.y) * metres;
   vec3 dx = dFdx(p), dy = dFdy(p);
-  water = vec4(0.0);
-  kept = 0.0;
+  water = vec4(0.0, 0.0, 0.0, 1.0);
   if (!any(road)) return;
   float wet = WET * (1.0 - RoofSmooth(p.xz)) * smoothstep(320.0, 160.0, metres);
-  water.a = kept = 1.0;
   if (wet < 0.02) return;
   vec3 n = normalize(cross(dx, dy));
   n = n.y < 0.0 ? -n : n;
   if (!(n.y > 0.85)) n = vec3(0.0, 1.0, 0.0);  // an edge
 
   vec2 at = p.xz + u.world.xz;
-  float puddle = smoothstep(0.62 - 0.42 * wet, 0.95 - 0.42 * wet, Hollows(at)) * wet;
+  float hollow = textureLod(hollows, (fract(at / 64.0) * 256.0 + 0.5) / 257.0, 0.0).r * 2.0 - 1.0;
+  float puddle = smoothstep(0.62 - 0.42 * wet, 0.95 - 0.42 * wet, hollow) * wet;
   float far = length(p);
   vec3 v = p / far;
   float facing = max(-dot(v, n), 0.0);
@@ -151,26 +144,27 @@ void main() {
   vec3 seen = sky;
   if (strength > 0.03) {
     // Steps that grow with the distance along the ray; what is far or not found is looked up in the ray's direction. The ray is
-    // a line in clip space too: its start and its way, x, y and metres from the camera.
-    vec3 from = vec3(dot(u.right.xyz, p), dot(u.up.xyz, p), metres);
-    vec3 way = vec3(dot(u.right.xyz, r), dot(u.up.xyz, r), dot(u.forward.xyz, r));
+    // a line on the picture too: its start and its way there, times metres from the camera, and those metres.
+    vec3 from = vec3(0.5 * (metres + dot(u.right.xyz, p)), 0.5 * (metres - dot(u.up.xyz, p)), metres);
+    float ahead = dot(u.forward.xyz, r);
+    vec3 way = vec3(0.5 * (ahead + dot(u.right.xyz, r)), 0.5 * (ahead - dot(u.up.xyz, r)), ahead);
     // Above the height of cars and barriers it ends: what is higher stands far enough back to be looked up.
     float step = 0.14 + 0.055 * metres, t = step, before = 0.0, last = 5.0 / r.y;
     vec2 found = vec2(-1.0);
     for (int i = 0; i < 7 && before < last; ++i) {
       vec3 q = from + way * t;
-      vec2 c = q.xy / q.z;
-      if (q.z < 0.3 || max(abs(c.x), abs(c.y)) > 1.0) break;
-      float there = textureLod(depths, 0.5 + vec2(0.5, -0.5) * c, 0.0).r;
+      vec2 uv = q.xy / q.z;
+      if (q.z < 0.3 || uv != clamp(uv, 0.0, 1.0)) break;
+      float there = textureLod(depths, uv, 0.0).r;
       if (q.z * there > u.forward.w && (q.z - 0.6 - (t - before) * 1.3) * there < u.forward.w) {
         float low = before, high = t;
         for (int k = 0; k < 3; ++k) {
           float middle = 0.5 * (low + high);
           vec3 m = from + way * middle;
-          if (m.z * textureLod(depths, 0.5 + vec2(0.5, -0.5) * m.xy / m.z, 0.0).r > u.forward.w) high = middle; else low = middle;
+          if (m.z * textureLod(depths, m.xy / m.z, 0.0).r > u.forward.w) high = middle; else low = middle;
         }
         q = from + way * high;
-        found = 0.5 + vec2(0.5, -0.5) * q.xy / q.z;
+        found = q.xy / q.z;
         break;
       }
       before = t;
@@ -180,11 +174,11 @@ void main() {
     // Past the side of the picture it is read turned over: trees go on as trees. Behind the cabin's roof or a pillar: lower down.
     for (int i = 0; i < 2 && found.x < 0.0; ++i) {
       vec3 q = from + way * 400.0;
-      vec2 uv = 0.5 + vec2(0.5, -0.5) * q.xy / q.z;
+      vec2 uv = q.xy / q.z;
       uv.x = 1.0 - abs(1.0 - abs(uv.x));
       if (q.z < 1.0 || uv.x < 0.0 || uv.y < 0.0) break;
       if (u.forward.w > (metres + 12.0) * textureLod(depths, uv, 0.0).r) found = uv;
-      way -= vec3(u.right.y, u.up.y, u.forward.y) * (r.y * 0.7);
+      way -= vec3(0.5 * (u.forward.y + u.right.y), 0.5 * (u.forward.y - u.up.y), u.forward.y) * (r.y * 0.7);
     }
     if (found.x >= 0.0) {
       // Up and down the rough film smears lights into the long streaks of a wet night road.
@@ -198,82 +192,127 @@ void main() {
   float dark = mix(0.74, 0.62, puddle);
   float keep = mix(1.0, dark, wet);
   vec3 dry = u.colour.rgb * 0.055;
-  water.rgb = sqrt(dry * keep * keep + seen * strength) - sqrt(dry) * keep;
-  kept = keep;
+  water = vec4(sqrt(dry * keep * keep + seen * strength) - u.root.rgb * (sqrt(0.055) * keep), keep);
 }
 )";
 
-// The wet road on the road: what is not road around a pixel has no say. The drops' rings bend it, at the scene's own size.
+// The wet road on the road. The drops' rings bend it, at the scene's own size.
 constexpr const char* kWaterFs = R"(
 layout(location = 0) in vec3 ray;
 layout(location = 0) out vec4 colour;
 layout(binding = 1) uniform sampler2D depths;
 layout(binding = 3) uniform sampler2D water;
-layout(binding = 4) uniform sampler2D kept;
+layout(binding = 5) uniform sampler2D drops;
 // One ring a cell, at its own moment. The slope of the water.
 vec2 Rings(vec2 p) {
   p *= 3.5;
   vec2 c = floor(p);
-  float life = TIME * 1.6 + fract(c.x * 0.618 + c.y * 0.381);
-  vec3 h = fract((c.xyx + floor(life) * 1.618) * vec3(0.1031, 0.1030, 0.0973));
-  h += dot(h, h.yzx + 33.33);
-  life = fract(life);
-  vec2 d = p - c - 0.3 - 0.4 * fract((h.xx + h.yz) * h.zy);
-  float l = length(d) + 1e-4;
-  float x = (l - life * 0.42) * 26.0;
-  if (abs(x) > 3.5 || l > 0.5) return vec2(0.0);
-  return d / l * sin(x) * smoothstep(3.5, 0.0, abs(x)) * (1.0 - life) * smoothstep(0.5, 0.36, l);
+  vec3 cell = texelFetch(drops, ivec2(64, 96) + (ivec2(c) & 31), 0).rgb;  // its middle and its moment
+  vec2 d = p - c - cell.xy;
+  float radius = cell.z * 0.42, square = dot(d, d);
+  float inner = max(radius - 0.135, 0.0), outer = min(radius + 0.135, 0.5);
+  if (square < inner * inner || square > outer * outer) return vec2(0.0);
+  float l = sqrt(square) + 1e-4;
+  float x = (l - radius) * 26.0;
+  return d / l * sin(x) * smoothstep(3.5, 0.0, abs(x)) * (1.0 - cell.z) * smoothstep(0.5, 0.36, l);
 }
 void main() {
   vec2 at = min(gl_FragCoord.xy, u.half_screen.xy * 2.0 - 1.0) * 0.5 / vec2(textureSize(water, 0));
-  vec4 w = textureLod(water, at, 0.0);
-  if (w.a < 0.01) discard;
-  float keep = textureLod(kept, at, 0.0).r / w.a;
-  float metres = u.forward.w / max(texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r, 1e-6);
-  float close = smoothstep(20.0, 6.0, metres) * DROPS;
-  if (close > 0.0) {
-    vec3 p = ray * metres;
-    vec2 ring = Rings(p.xz + u.world.xz) * close;
-    if (ring != vec2(0.0)) {
-      float along = dot(ring, normalize(p.xz));
-      vec4 bent = textureLod(water, at + vec2(0.0, along * 0.05), 0.0);
-      w = bent.a > 0.5 ? bent : w;
-      w.rgb *= 1.0 + 1.9 * along;
+  colour = textureLod(water, at, 0.0);
+  float depth = texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r;
+  if (DROPS <= 0.0 || depth * 20.0 < u.forward.w) return;
+  float metres = u.forward.w / depth;
+  vec2 ring = Rings(ray.xz * metres + u.world.xz) * (smoothstep(20.0, 6.0, metres) * DROPS);
+  if (ring == vec2(0.0)) return;
+  float along = dot(ring, normalize(ray.xz));
+  vec4 bent = textureLod(water, at + vec2(0.0, along * 0.05), 0.0);
+  if (bent.a < 0.995) colour.rgb = bent.rgb;  // it is road there too
+  colour.rgb *= 1.0 + 1.9 * along;
+}
+)";
+
+// The puddles' hollows over one period of the patterns, 64 m, drawn once: a texel a quarter metre, the first again at the end.
+constexpr const char* kHollowsFs = R"(#version 460
+layout(location = 0) out vec4 colour;
+void main() {
+  // Two waves bent by two others. The frequencies are whole turns.
+  vec2 p = floor(gl_FragCoord.xy) * (6.2831853 / 256.0);
+  float a = sin(p.x * 5.0 + 2.1 * sin(p.y * 3.0 + 1.0)) * sin(p.y * 6.0 + 1.9 * sin(p.x * 4.0));
+  float b = sin(p.x * 17.0 + p.y * 9.0 + a) * sin(p.y * 15.0 - p.x * 8.0 + 2.0 * a);
+  colour = vec4(0.5 + 0.5 * (a * 0.62 + b * 0.38));
+}
+)";
+
+// What the drops' cells need this frame, once a cell instead of once a pixel: a sheet of 128 x 128, which the shaders below read
+// round and round.
+//   three squares of 64 x 64: resting drops. rg: the middle, b: the radius, a: from which amount of rain on there is one
+//   the fourth, rows 0-15: random numbers; 16 and 17: how far the running drops of a column are, on the glass and on cars;
+//   its last 32 x 32: the rings on the road. rg: the middle, b: how old
+constexpr const char* kCellsFs = R"(
+layout(location = 0) out vec4 cell;
+vec3 Travelled(float turns) {  // of 16, in 24 bits
+  turns = mod(turns, 16.0);
+  float part = floor(fract(turns) * 65535.0);
+  return vec3(floor(turns), floor(part / 256.0), mod(part, 256.0)) / 255.0;
+}
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy), square = pixel >> 6;
+  vec2 c = vec2(pixel & 63);
+  cell = vec4(0.5, 0.5, 0.0, 1.0);
+  if (square == ivec2(1)) {
+    if (c.y < 16.0) {
+      cell.rgb = Grain(c, 19.0);
+    } else if (c.y < 18.0) {
+      bool glass = c.y < 17.0;
+      vec3 h = Grain(vec2(c.x, 7.0), glass ? 31.0 : 5.0);
+      // Drops stop and go.
+      float t = (glass ? u.view.z : TIME * 0.22) * (0.5 + h.x) + h.y * 31.0;
+      cell.rgb = Travelled(t + 0.35 * sin(t * 2.6 + h.z * 6.0));
+    } else {
+      c = mod(c, 32.0);
+      float life = TIME * 1.6 + fract(c.x * 0.618 + c.y * 0.381);
+      vec3 h = fract((c.xyx + floor(life) * 1.618) * vec3(0.1031, 0.1030, 0.0973));
+      h += dot(h, h.yzx + 33.33);
+      cell.rgb = vec3(0.3 + 0.4 * fract((h.xx + h.yz) * h.zy), fract(life));
     }
+    return;
   }
-  colour = vec4(w.rgb / w.a, keep);
+  float salt = 13.0 + 10.0 * float(square.x + 2 * square.y);
+  vec3 h = Grain(c, salt);
+  float life = TIME * (0.12 + 0.16 * h.y) + h.x * 9.0;
+  vec3 k = Grain(c, salt + 1.0 + floor(life));
+  life = fract(life);
+  float r = (0.1 + 0.3 * k.z * k.z) * smoothstep(0.0, 0.04, life) * smoothstep(1.0, 0.55, life);
+  if (r > 0.02) cell = vec4(0.5 + (k.xy - 0.5) * (1.0 - 2.0 * r), r * 2.5, h.z);
 }
 )";
 
 // Drops on a surface, in its own metres. Resting: one a cell, which grows, stays and dries. Running: one a column, which goes
 // towards +y and leaves a trail of small ones. Both: the slope of the water in xy, how much of it covers the pixel in z.
 constexpr const char* kDrops = R"(
-vec3 Resting(vec2 p, float salt, float amount) {
+layout(binding = 5) uniform sampler2D drops;
+vec3 Resting(vec2 p, ivec2 square, float amount) {
   vec2 c = floor(p);
-  vec3 h = Grain(c, salt);
-  if (h.z > amount) return vec3(0.0);
-  float life = TIME * (0.12 + 0.16 * h.y) + h.x * 9.0;
-  vec3 k = Grain(c, salt + 1.0 + floor(life));
-  life = fract(life);
-  float r = (0.1 + 0.3 * k.z * k.z) * smoothstep(0.0, 0.04, life) * smoothstep(1.0, 0.55, life);
-  if (r < 0.02) return vec3(0.0);
-  vec2 d = (p - c - 0.5 - (k.xy - 0.5) * (1.0 - 2.0 * r)) / r;
-  d.x += 0.18 * d.y * d.y * (k.x - 0.5);
-  float l = dot(d, d);
-  return vec3(d, smoothstep(1.0, 0.6, l));
+  vec4 cell = texelFetch(drops, (ivec2(c) & 63) + square * 64, 0);
+  if (cell.a > amount) return vec3(0.0);
+  vec2 d = (p - c - cell.xy) / (cell.b * 0.4);
+  d.x += 0.18 * d.y * d.y * (cell.x - 0.5);
+  return vec3(d, smoothstep(1.0, 0.6, dot(d, d)));
 }
-vec3 Running(vec2 p, float salt, float amount, float travel) {
+float Wave(float a) {  // about a sine
+  a = fract(a * 0.15915494) * 2.0 - 1.0;
+  return -4.0 * a * (1.0 - abs(a));
+}
+vec3 Running(vec2 p, int row, float amount) {
   float c = floor(p.x);
-  vec3 h = Grain(vec2(c, 7.0), salt);
-  // Drops stop and go.
-  float t = travel * (0.5 + h.x) + h.y * 31.0;
-  t += 0.35 * sin(t * 2.6 + h.z * 6.0);
-  float y = p.y / 6.0 - t;
+  int column = int(c) & 63;
+  vec3 t = texelFetch(drops, ivec2(64 + column, 80 + row), 0).rgb;
+  float y = p.y / 6.0 - dot(t, vec3(255.0, 65280.0 / 65535.0, 255.0 / 65535.0));
   float turn = floor(y);
-  vec3 k = Grain(vec2(c, turn), salt);
+  vec3 k = texelFetch(drops, ivec2(64 + ((column + 17 * row) & 63), 64 + (int(turn) & 15)), 0).rgb;
   if (k.z > amount) return vec3(0.0);
-  y = (fract(y) - 0.86) * 6.0;  // from the head, in columns: behind it is negative
-  float way = (k.x - 0.5) * 0.5 + 0.10 * sin(p.y * 1.7 + k.y * 6.0);
+  y = (y - turn - 0.86) * 6.0;  // from the head, in columns: behind it is negative
+  float way = (k.x - 0.5) * 0.5 + 0.10 * Wave(p.y * 1.7 + k.y * 6.0);
   float x = p.x - c - 0.5 - way;
   float r = 0.13 + 0.1 * k.y;
   vec2 d = vec2(x, y < 0.0 ? y * 0.62 : y) / r;
@@ -281,10 +320,10 @@ vec3 Running(vec2 p, float salt, float amount, float travel) {
   // The trail: a thin film with beads left in it.
   float gone = clamp(-y / 4.6, 0.0, 1.0);
   float thin = r * 0.42 * (1.0 - gone);
-  float cell = p.y * 2.4;
-  vec2 b = vec2(x / 0.42, fract(cell) - 0.5) * (2.6 + 3.0 * gone);
+  vec2 b = vec2(x / 0.42, fract(p.y * 2.4) - 0.5) * (2.6 + 3.0 * gone);
   vec3 bead = vec3(b, smoothstep(1.0, 0.5, dot(b, b)) * step(y, -r));
-  vec3 film = vec3(x / max(thin, 0.01), 0.0, 0.35 * smoothstep(1.0, 0.4, abs(x) / max(thin, 0.01)) * step(y, 0.0) * step(0.02, thin));
+  float over = x / max(thin, 0.01);
+  vec3 film = vec3(over, 0.0, 0.35 * smoothstep(1.0, 0.4, abs(over)) * step(y, 0.0) * step(0.02, thin));
   vec3 best = film.z > bead.z ? film : bead;
   return head.z > best.z ? head : best;
 }
@@ -314,21 +353,21 @@ void main() {
   vec3 q = (p - u.car[car + 3].xyz) * axes;
   vec3 n = normalize(cross(dx, dy));
   n = (dot(n, ray) > 0.0 ? -n : n) * axes;
+  if (n.y < -0.2) discard;
   float wet = WET * (1.0 - Roof(p.xz)) * near;
   // Beads rest on what faces up, and water runs down the rest. At speed the wind takes it to the back.
-  float speed = u.car[car + 1].w;
-  float flat_ = smoothstep(0.55, 0.85, n.y);
-  float side = abs(n.x) > abs(n.z) ? q.z : q.x;
+  bool along = abs(n.x) > abs(n.z);
+  float side = along ? q.z : q.x;
+  bool up = n.y > 0.7;
   vec3 drop;
-  if (flat_ > 0.5) {
-    drop = Resting(q.xz * 26.0 + 400.0, 3.0, 0.85 * wet);
-    if (drop.z < 0.05) drop = Resting(q.xz * 41.0 + 417.0, 9.0, 0.7 * wet);
-  } else if (n.y > -0.2) {
-    float slant = abs(n.x) > abs(n.z) ? clamp(abs(speed) * 0.02, 0.0, 0.9) : 0.0;
-    drop = Running(vec2(side + q.y * slant, -q.y) * vec2(19.0, 19.0) + 300.0, 5.0, 0.75 * wet, TIME * 0.22);
-    if (drop.z < 0.05) drop = Resting(vec2(side, q.y) * 38.0 + 433.0, 13.0, 0.75 * wet);
+  if (up) {
+    drop = Resting(q.xz * 26.0 + 400.0, ivec2(0), 0.85 * wet);
   } else {
-    discard;
+    float slant = along ? clamp(abs(u.car[car + 1].w) * 0.02, 0.0, 0.9) : 0.0;
+    drop = Running(vec2(side + q.y * slant, -q.y) * 19.0 + 300.0, 1, 0.75 * wet);
+  }
+  if (drop.z < 0.05) {
+    drop = up ? Resting(q.xz * 41.0 + 417.0, ivec2(1, 0), 0.7 * wet) : Resting(vec2(side, q.y) * 38.0 + 433.0, ivec2(0, 1), 0.75 * wet);
   }
   if (drop.z < 0.04) discard;
   // Water on paint: the sky in its upper rim, the ground in the lower one, a small light at the top.
@@ -336,8 +375,8 @@ void main() {
   float upper = clamp(0.5 - 0.5 * s.y, 0.0, 1.0);
   float glint = smoothstep(0.45, 0.0, length(s - vec2(-0.3, -0.42)));
   float rim = smoothstep(0.35, 1.0, dot(s, s));
-  vec3 light = u.colour.rgb * (0.10 + 0.55 * rim * upper + 1.1 * glint);
-  colour = vec4(sqrt(light), drop.z * near * (0.22 + 0.5 * rim + 0.5 * glint));
+  float light = 0.10 + 0.55 * rim * upper + 1.1 * glint;
+  colour = vec4(u.root.rgb * sqrt(light), drop.z * near * (0.22 + 0.5 * rim + 0.5 * glint));
 }
 )";
 
@@ -502,7 +541,7 @@ void main() {
   vec2 bend = d * (0.4 + 0.6 * r) * vec2(0.05, -0.085) * (1.0 - 0.65 * frost);
   vec3 seen = textureLod(picture, clamp(at - bend, 0.0, 1.0), 0.0).rgb;
   // Out of focus: soft edges, a little light from the sky in the lower part, where the picture in it is turned over.
-  vec3 air = sqrt(u.colour.rgb);
+  vec3 air = u.root.rgb;
   seen = seen * (1.0 - 0.22 * smoothstep(0.4, 1.0, r)) + air * (0.03 + 0.10 * smoothstep(0.0, 0.9, d.y));
   seen = mix(seen, air * 0.9, 0.3 * frost);
   colour = vec4(seen, middle.w * smoothstep(1.0, mix(0.35, 0.0, frost), r) * 0.85);
@@ -511,17 +550,28 @@ void main() {
 
 // The windscreen in the cockpit: the glass is a plane in the car's space in front of the driver's eyes, and everything nearer
 // than it (the cabin) hides it. The drops go down it when slow and up it with the wind (rain::Glass).
-constexpr const char* kGlassFs = R"(
-layout(location = 0) in vec3 ray;
-layout(location = 0) out vec4 colour;
-layout(binding = 0) uniform sampler2D picture;
+constexpr const char* kGlassVs = R"(
+layout(location = 0) out vec3 v;  // the pixel's direction in the car's space
+layout(location = 1) out vec2 here;
 void main() {
+  vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
+  gl_Position = vec4(p, u.forward.w / 1.3, 1.0);
+  here = 0.5 + vec2(0.5, -0.5) * p;
   int car = 0;
   for (int i = 0; i < 32; i += 4) {
     if (u.car[i + 3].w > 0.0) { car = i; break; }
   }
-  vec3 v = ray * mat3(u.car[car].xyz, u.car[car + 1].xyz, u.car[car + 2].xyz);
+  v = (u.forward.xyz + p.x * u.ray_right.xyz + p.y * u.ray_up.xyz) * mat3(u.car[car].xyz, u.car[car + 1].xyz, u.car[car + 2].xyz);
   if (dot(u.forward.xyz, u.car[car + 2].xyz) < 0.0) v.xz = -v.xz;  // traffic and the player's cars face opposite ways
+}
+)";
+
+constexpr const char* kGlassFs = R"(
+layout(location = 0) in vec3 v;
+layout(location = 1) in vec2 here;
+layout(location = 0) out vec4 colour;
+layout(binding = 0) uniform sampler2D picture;
+void main() {
   // The plane leans back 58 degrees and is 0.75 m in front of the eyes.
   float facing = v.z * 0.53 + v.y * 0.848;
   vec2 at;
@@ -535,15 +585,14 @@ void main() {
   float snow_amt = 0.45 * FLAKES;
   float frost = FLAKES > 0.0 ? clamp((snow_amt - DROPS) / max(snow_amt, 0.01), 0.0, 1.0) : 0.0;
   float amount = max(DROPS, snow_amt) * (1.0 - u.view.y);
-  vec3 drop = Running(vec2(at.x, at.y * -u.view.w) * 24.0 + 200.0, 31.0, 0.55 * amount, u.view.z);
+  vec3 drop = Running(vec2(at.x, at.y * -u.view.w) * 24.0 + 200.0, 0, 0.55 * amount);
   float speck = 0.0;
-  if (drop.z < 0.05) { drop = Resting(at * 46.0 + 300.0, 37.0, 0.62 * amount); speck = frost; }
-  if (drop.z < 0.05) { drop = Resting(at * 80.0 + 350.0, 43.0, 0.38 * amount); speck = frost; }
+  if (drop.z < 0.05) { drop = Resting(at * 46.0 + 300.0, ivec2(0), 0.62 * amount); speck = frost; }
+  if (drop.z < 0.05) { drop = Resting(at * 80.0 + 350.0, ivec2(1, 0), 0.38 * amount); speck = frost; }
   if (drop.z < 0.03) discard;
   vec2 s = vec2(drop.x, drop.y);
-  vec2 here = Place(Clip(ray));
   vec3 seen = textureLod(picture, clamp(here - s * vec2(0.035, -0.06) * (1.0 - 0.6 * frost), 0.0, 1.0), 0.0).rgb;
-  vec3 air = sqrt(u.colour.rgb);
+  vec3 air = u.root.rgb;
   float rim = smoothstep(0.5, 1.0, dot(s, s));
   float glint = smoothstep(0.35, 0.0, length(s - vec2(0.3, 0.42)));
   seen = seen * (1.0 - 0.4 * rim) + air * (0.04 + 0.3 * glint);
@@ -604,6 +653,8 @@ bool RenderDk::CrearShadersLluvia() {
       {&l.fs_salpicadura, false, {kSplashFs}},         {&l.vs_estela, true, {kCommon, kSprayVs}},
       {&l.fs_estela, false, {kCommon, kSprayFs}},      {&l.vs_lente, true, {kCommon, kLensVs}},
       {&l.fs_lente, false, {kCommon, kLensFs}},        {&l.fs_parabrisas, false, {kCommon, kDrops, kGlassFs}},
+      {&l.vs_parabrisas, true, {kCommon, kGlassVs}},   {&l.fs_celdas, false, {kCommon, kCellsFs}},
+      {&l.fs_hoyos, false, {kHollowsFs}},
   };
   return CompilarClima(l.shaders, partes, "rain");
 }
@@ -840,31 +891,28 @@ void RenderDk::DibujarLluvia() {
   pase.aire = aire_del_tiempo;
   using Z = PaseClima::Z;
   using Mezcla = PaseClima::Mezcla;
-  // The wet road's two images, a quarter of the scene's pixels, and the scene's targets again.
-  const auto calcular_agua = [&] {
-    const uint32_t w = (uint32_t(ancho) + 1) / 2, h = (uint32_t(alto) + 1) / 2;
-    if (l.agua[0].viva && (l.agua[0].ancho < w || l.agua[0].alto < h)) {
-      DestruirImagen(l.agua[0]);
-      DestruirImagen(l.agua[1]);
-    }
-    if (!l.agua[0].viva && !(CrearImagen(l.agua[0], DkImageType_2D, DkImageFormat_RGBA8_Unorm, w, h, 1, 1,
-                                         DkImageFlags_UsageRender, "rain: water on the road") &&
-                             CrearImagen(l.agua[1], DkImageType_2D, DkImageFormat_R8_Unorm, w, h, 1, 1,
-                                         DkImageFlags_UsageRender, "rain: what the water keeps"))) {
-      return false;
-    }
-    const DkResHandle agua[2] = {dkMakeTextureHandle(VistaDe(l.agua[0], 0x688, 0x688), 0),
-                                 dkMakeTextureHandle(VistaDe(l.agua[1], 0x688, 0x688), 0)};
+  const bool dentro = camara_del_juego == 2;
+  const bool hay_agua = con_z && mojado >= 0.02f;
+  const bool hay_cristal = (gotas > 0.0f || aire_del_tiempo.snow > 0.0f) && escena &&
+                           reinterpret_cast<const rain::Wet*>(l.bloque)->view[1] < 0.99f;  // nothing falls on it in a tunnel
+  const uint32_t agua_ancho = (uint32_t(ancho) + 1) / 2, agua_alto = (uint32_t(alto) + 1) / 2;
+  if (l.agua.viva && (l.agua.ancho < agua_ancho || l.agua.alto < agua_alto)) {
+    DestruirImagen(l.agua);
+  }
+  const auto existe = [&](ImagenDk& imagen, DkImageFormat formato, uint32_t w, uint32_t h, const char* nombre) {
+    return imagen.viva || CrearImagen(imagen, DkImageType_2D, formato, w, h, 1, 1, DkImageFlags_UsageRender, nombre);
+  };
+  const bool hay_hoyos = l.hoyos.viva;
+  const bool con_celdas = (hay_agua || (dentro && hay_cristal)) &&
+                          existe(l.celdas, DkImageFormat_RGBA8_Unorm, 128, 128, "rain: the drops' cells");
+  const bool con_agua = hay_agua && escena && con_celdas &&
+                        existe(l.agua, DkImageFormat_RGBA8_Unorm, agua_ancho, agua_alto, "rain: water on the road") &&
+                        existe(l.hoyos, DkImageFormat_R8_Unorm, 257, 257, "rain: where puddles stand");
+  if (con_celdas) {
+    // What the layers read, each into its own image, and then the scene's targets again.
     DkImageView vistas[5];
     const DkImageView* colores[4] = {};
-    for (uint32_t i = 0; i < 2; ++i) {
-      dkImageViewDefaults(&vistas[i], &l.agua[i].imagen);
-      colores[i] = &vistas[i];
-    }
     DesactivarTiledCache(true);
-    dkCmdBufBindRenderTargets(cmd, colores, 2, nullptr);
-    const DkViewport vp_media = {0.0f, 0.0f, ancho * 0.5f, alto * 0.5f, 0.0f, 1.0f};
-    const DkScissor media = {0, 0, w, h};
     DkColorState sin_mezcla;
     dkColorStateDefaults(&sin_mezcla);
     DkColorWriteState todo;
@@ -872,16 +920,38 @@ void RenderDk::DibujarLluvia() {
     DkDepthStencilState sin_z;
     dkDepthStencilStateDefaults(&sin_z);
     sin_z.depthTestEnable = sin_z.depthWriteEnable = false;
-    dkCmdBufSetViewports(cmd, 0, &vp_media, 1);
-    dkCmdBufSetScissors(cmd, 0, &media, 1);
     dkCmdBufBindColorState(cmd, &sin_mezcla);
     dkCmdBufBindColorWriteState(cmd, &todo);
     dkCmdBufBindDepthStencilState(cmd, &sin_z);
-    const DkShader* shaders[2] = {&l.vs_entero, &l.fs_calzada};
-    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
-    dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
-
+    const auto llenar = [&](const ImagenDk& imagen, const DkShader& fs, float w, float h) {
+      dkImageViewDefaults(&vistas[0], &imagen.imagen);
+      colores[0] = &vistas[0];
+      dkCmdBufBindRenderTargets(cmd, colores, 1, nullptr);
+      const DkViewport todo_el = {0.0f, 0.0f, w, h, 0.0f, 1.0f};
+      const DkScissor recorte = {0, 0, uint32_t(std::ceil(w)), uint32_t(std::ceil(h))};
+      dkCmdBufSetViewports(cmd, 0, &todo_el, 1);
+      dkCmdBufSetScissors(cmd, 0, &recorte, 1);
+      const DkShader* shaders[2] = {&l.vs_entero, &fs};
+      dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+      dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+    };
+    const auto leer = [&](uint32_t ranura, const ImagenDk& imagen) {
+      dkCmdBufBindTexture(cmd, DkStage_Fragment, ranura, dkMakeTextureHandle(VistaDe(imagen, 0x688, 0x688), 0));
+    };
+    llenar(l.celdas, l.fs_celdas, 128.0f, 128.0f);
+    if (con_agua) {
+      if (!hay_hoyos) {
+        llenar(l.hoyos, l.fs_hoyos, 257.0f, 257.0f);
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+      }
+      leer(4, l.hoyos);
+      llenar(l.agua, l.fs_calzada, ancho * 0.5f, alto * 0.5f);
+    }
     dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    if (con_agua) {
+      leer(3, l.agua);
+    }
+    leer(5, l.celdas);
     uint32_t n = 0;
     for (uint32_t i = 0; i < 4; ++i) {
       if (imagenes_pase_[i]) {
@@ -895,12 +965,8 @@ void RenderDk::DibujarLluvia() {
     dkCmdBufSetScissors(cmd, 0, &tijera, 1);
     dkCmdBufBindColorState(cmd, &cs);
     dkCmdBufBindColorWriteState(cmd, &cws);
-    dkCmdBufBindTextures(cmd, DkStage_Fragment, 3, agua, 2);
-    return true;
-  };
-  const bool dentro = camara_del_juego == 2;
-  const bool hay_agua = con_z && mojado >= 0.02f;
-  if (hay_agua && escena && calcular_agua()) {
+  }
+  if (con_agua) {
     pase.Pintar(l.vs_entero, l.fs_agua, 3, Z::kNada, {rain::kRoadStencil | rain::kCarStencil, rain::kRoadStencil}, Mezcla::kSuma);
   }
   if (con_z && aire_del_tiempo.white > 0.01f && l.suelo.estado > 0) {
@@ -909,8 +975,11 @@ void RenderDk::DibujarLluvia() {
   if (aire_del_tiempo.bolt_age >= 0.0f && l.relampago.estado > 0) {
     PintarRayo(pase);
   }
-  if (hay_agua && coches) {
-    pase.Pintar(l.vs_entero, l.fs_coche, 3, Z::kNada, {rain::kCarStencil, 0, false}, Mezcla::kAlfa);
+  if (hay_agua && con_celdas && coches) {
+    // The depth test leaves out the cabin around the camera (nearer than 1.3 m), or from outside the cars beyond 17 m.
+    PaseClima cerca = pase;
+    cerca.vp_entera.far = dentro ? 1.0f : 1.3f / 17.0f;
+    cerca.Pintar(l.vs_entero, l.fs_coche, 3, dentro ? Z::kEscena : Z::kDetras, {rain::kCarStencil, 0, false}, Mezcla::kAlfa);
   }
   const uint32_t salpicaduras = con_z ? uint32_t(float(rain::kMaxSplashes) * gotas) : 0;
   if (salpicaduras) {
@@ -926,10 +995,10 @@ void RenderDk::DibujarLluvia() {
   if (aire_del_tiempo.snow > 0.0f && l.copos.estado > 0) {
     PintarCopos(pase);
   }
-  if ((gotas > 0.0f || aire_del_tiempo.snow > 0.0f) && escena) {
-    if (dentro) {
-      pase.Pintar(l.vs_entero, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
-    } else {
+  if (hay_cristal) {
+    if (dentro && con_celdas) {
+      pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
+    } else if (!dentro) {
       pase.Pintar(l.vs_lente, l.fs_lente, rain::kLensDrops * 4, Z::kNada, {}, Mezcla::kAlfa);
     }
   }

@@ -552,6 +552,7 @@ struct Wet {
   float world[4];      // the camera's place within the patterns' period; w: Drops(amount)
   float cover[4];      // the cover map's low corner from the camera (x, z), cells a metre; w: 1 with a roof in it
   float view[4];       // x: the ground's height from the camera; y: the roof over the camera; z: Glass::travel; w: cockpit, water down 1 or up -1
+  float root[4];       // the square root of the streaks' colour, which is what the scene's target holds
   float snow[4];       // x: flakes in the air 0-1; y: snow on the ground 0-1; z: gale 0-1; w: thunderstorm 0-1
   float wind[4];       // xy: the wind over the ground (x and z), metres a second; zw: metres it has blown, within the patterns' period
   float haze[4];       // the scene's fog, x: density, y: start (the view halves every 1 / x metres after y); z, w: 0
@@ -560,7 +561,7 @@ struct Wet {
   float car[kMaxCars][4][4];  // right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car)
   uint32_t cells[Cover::kCells * Cover::kCells / 16][4];
 };
-static_assert(sizeof(Wet) == 16 * (16 + 5 + 5 + 32 + 144));
+static_assert(sizeof(Wet) == 16 * (16 + 6 + 5 + 32 + 144));
 
 // The weather beside the rain, for Wet.
 struct Air {
@@ -593,6 +594,8 @@ inline void FillWet(Wet& w, const Block& streaks, const Camera& camera, const Tr
     const double m = std::fmod(camera.position[c], double(kNoisePeriod));
     w.world[c] = float(m < 0.0 ? m + double(kNoisePeriod) : m);
   }
+  for (uint32_t c = 0; c < 3; ++c) w.root[c] = std::sqrt(std::max(streaks.colour[c], 0.0f));
+  w.root[3] = 0.0f;
   w.ray_right[3] = float(std::fmod(seconds, 1024.0));
   w.ray_up[3] = wet;
   w.world[3] = drops;

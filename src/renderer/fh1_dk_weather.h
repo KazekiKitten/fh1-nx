@@ -15,6 +15,7 @@ layout(std140, binding = 0) uniform Rain {
   vec4 streak[4];
   vec4 colour, lamps, half_screen;
   vec4 ray_right, ray_up, world, cover, view;
+  vec4 root;
   vec4 snow, wind, haze, bolt, flash;
   vec4 car[32];
   uvec4 cells[144];
