@@ -333,6 +333,7 @@ class Nucleo {
   // The first chunks, which textures only enter when nothing else is left: thousands of small textures cut every chunk
   // into pieces, and after 38 minutes a 1280x720 target found no run with 130 MB free.
   size_t trozos_destinos_ = 0;
+  size_t trozos_conservados_ = 1;  // preallocated baseline chunks kept by SoltarTrozosVacios
   // Not 0: the process heap had no memory for a chunk; the work at which AnadirTrozo asks again (each try walks the heap).
   uint64_t reintento_trozo_ = 0;
   uint32_t reintento_bytes_ = 0;  // the size that failed: a smaller chunk is tried at once

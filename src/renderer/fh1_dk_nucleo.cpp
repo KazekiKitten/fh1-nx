@@ -330,9 +330,15 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   ranuras_.assign(n, Ranura{});
   AnadirTrozo(config_.mb_trozo_imagenes << 20);  // (the first chunk is never released)
   // Pre-allocate the main renderer's baseline image working set at startup so mid-race 32 MiB
-  // dkMemBlockCreate + log-flush stalls (105-158 ms in console profiles) do not happen during gameplay.
+  // dkMemBlockCreate + log-flush stalls (12-21 ms each in fps_race_075.log, causing up to 112 ms hitches)
+  // do not happen during gameplay.
+  trozos_conservados_ = 1;
   if (config_.mb_trozo_imagenes >= 32) {
-    constexpr uint32_t kTrozosIniciales = 14;  // 448 MiB (~384 MiB texture cache + ~64 MiB render targets)
+    // 19 chunks = 608 MiB: 8 RT/resolve chunks (256 MiB) + 11 texture chunks (352 MiB), covering both the
+    // 336 MiB texture soft-eviction watermark and the 736 - 128 = 608 MiB image-heap soft-eviction watermark.
+    const uint32_t max_por_limite =
+        uint32_t(std::max<int32_t>(REXCVAR_GET(fh1_dk_imagenes_max_mb), 256)) / config_.mb_trozo_imagenes;
+    const uint32_t kTrozosIniciales = std::min<uint32_t>(19u, std::max<uint32_t>(1u, max_por_limite));
     constexpr uint64_t kMargenHeap = uint64_t(512) << 20;
     for (uint32_t i = 1; i < kTrozosIniciales; ++i) {
       if (SitioEnElHeap() < (uint64_t(config_.mb_trozo_imagenes) << 20) + kMargenHeap) {
@@ -344,6 +350,7 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
     }
     // 256 MiB: the targets and resolved textures took 165 to 251 MB in a 48 minute drive.
     trozos_destinos_ = trozos_.size() > 8 ? 8 : trozos_.size() / 2;
+    trozos_conservados_ = trozos_.size();
   }
   Registro("[dk] core ready: %u slots; per slot %u MiB of upload, %u KiB of commands and %u KiB of pre-list; "
            "%u MiB of code; %zu image chunks preallocated",
@@ -375,6 +382,8 @@ void Nucleo::Destruir() {
     std::free(t.memoria);
   }
   trozos_.clear();
+  trozos_destinos_ = 0;
+  trozos_conservados_ = 1;
   reintento_trozo_ = 0;
   for (DkMemBlock b : bloques_lectura_) {
     disp_->DestruirBloque(b);
@@ -742,7 +751,7 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
 void Nucleo::SoltarTrozosVacios() {
   static const uint32_t kTrabajosVacio = uint32_t(REXCVAR_GET(fh1_dk_trozo_vacio_trabajos));
   // Retain baseline pre-allocated chunks so they are not released and re-allocated mid-race.
-  const size_t min_conservados = config_.mb_trozo_imagenes >= 32 ? 14 : 1;
+  const size_t min_conservados = std::max<size_t>(1, trozos_conservados_);
   for (size_t i = min_conservados; i < trozos_.size(); ++i) {
     Trozo& t = trozos_[i];
     if (!t.bloque) {
