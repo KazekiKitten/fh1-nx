@@ -74,11 +74,11 @@ weather. The look only: grip does not change.
 - **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Values out of range are left alone.
 - **Off:** no draw, no shader compile, no memory, no sound; the light hook reads one setting a frame.
 - **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`). The call is weak: with another SDK the rain is silent.
-- **Shaders:** the two rain shaders are compiled on the console at the first shower, not taken from the package.
+- **Shaders:** the two rain shaders are compiled on the console when the setting is first on, not taken from the package.
 
 Not in the first version: wet, reflecting roads (new packaged road shaders, and the only layer with a real GPU price), splashes, spray,
 drops on the camera. Known gap: in a tunnel it still rains near the camera; the game's tunnel state has not been found.
 
 Checked on the PC: `tools/tests/run_rain_test.sh`, and the real shaders over two captured frames with those frames' own cameras (one
-with its depth). To check on the console: the first shower's shader compile and sound pieces (a hitch?), GPU ms with rain on against off in the
+with its depth). To check on the console: the shader compile when the setting goes on and the sound pieces at the first shower (a hitch?), GPU ms with rain on against off in the
 same spot, day and night, cockpit and chase, a tunnel, the pause menu and a loading screen (the sound must fade), both versions.
