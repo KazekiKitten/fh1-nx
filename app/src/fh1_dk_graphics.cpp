@@ -2557,6 +2557,12 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
     ++cuentas_.sin_ps;
     return true;
   }
+  // Under a closed sky the stars' alpha is 0 (OvercastSky sets c1.w): the draw changes no pixel.
+  if (!solo_profundidad && ps && ps->entrada && ps->entrada->shader &&
+      ps->entrada->shader->huella == fh1::rain::kStarsPs && fh1::rain::g_shared.wanted.load(std::memory_order_relaxed) &&
+      fh1::rain::g_shared.cloud.load(std::memory_order_relaxed) >= 1.0f) [[unlikely]] {
+    return true;
+  }
   // RenderDk handles shader literals directly inside its GPU UBO shadows without mutating register_file_->values
   // (eliminates per-draw mutate+restore double-dirtying). Keep the register-file path only for capture/debug tools.
   const bool hay_literales_captura =
