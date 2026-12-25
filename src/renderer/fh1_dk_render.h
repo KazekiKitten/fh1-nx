@@ -1930,7 +1930,7 @@ class RenderDk final : public DestinosNativos {
   int smaa_anotado_ = -1;
   // The rain (fh1_dk_rain.cpp).
   struct LluviaDk {
-    DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
+    DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_agua{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
         fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{};
     struct Taller {  // shared with the compile thread
       std::mutex candado;
@@ -1938,6 +1938,7 @@ class RenderDk final : public DestinosNativos {
       size_t cuantos = 0;
     };
     std::shared_ptr<Taller> taller;
+    ImagenDk agua[2];  // the wet road, half as wide and high
     rain::Traffic trafico;
     rain::Glass cristal;
     uint32_t escena_base = 0;    // where the game resolves the scene's colour

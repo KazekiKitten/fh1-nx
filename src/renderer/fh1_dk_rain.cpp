@@ -147,11 +147,15 @@ void main() {
 
 // The wet road, on the pixels the road's stencil marks: darker, and a mirror of last frame's picture where the ray over its own
 // depth finds something, of the sky's light where it does not. Puddles stand in the hollows of a pattern fixed to the ground.
+// It is most of the rain's cost, so it is made for one pixel in four into two images (what to add and whether it is road; how
+// much to keep of what is there, times the same), and kWaterFs lays that on the road.
 constexpr const char* kRoadFs = R"(
 layout(location = 0) in vec3 ray;
-layout(location = 0) out vec4 colour;
+layout(location = 0) out vec4 water;
+layout(location = 1) out float kept;
 layout(binding = 0) uniform sampler2D picture;
 layout(binding = 1) uniform sampler2D depths;
+layout(binding = 2) uniform usampler2D numbers;
 
 // Two waves bent by two others. The frequencies are whole turns of the 64 m period.
 float Hollows(vec2 p) {
@@ -160,42 +164,34 @@ float Hollows(vec2 p) {
   float b = sin(p.x * 17.0 + p.y * 9.0 + a) * sin(p.y * 15.0 - p.x * 8.0 + 2.0 * a);
   return a * 0.62 + b * 0.38;
 }
-// The rings of the drops that fall in a puddle: one a cell, at its own moment. The slope of the water.
-vec2 Rings(vec2 p, float cells) {
-  p *= cells;
-  vec2 c = floor(p);
-  float t = TIME * 1.6;
-  float life = t + fract(c.x * 0.618 + c.y * 0.381);
-  vec3 h = Grain(c, floor(life));
-  life = fract(life);
-  vec2 d = p - c - 0.3 - 0.4 * h.xy;
-  float l = length(d) + 1e-4;
-  float x = (l - life * 0.42) * 26.0;
-  return d / l * sin(x) * smoothstep(3.5, 0.0, abs(x)) * (1.0 - life) * smoothstep(0.5, 0.36, l);
-}
 
 void main() {
-  float depth = texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r;
-  float metres = u.forward.w / max(depth, 1e-6);
-  vec3 p = ray * metres;
+  // The one of the four pixels that is road.
+  ivec2 pixel = ivec2(gl_FragCoord.xy) * 2;
+  uvec4 four = textureGather(numbers, vec2(pixel + 1) / vec2(textureSize(numbers, 0)));
+  bvec4 road = equal(four & 127u, uvec4(64u));
+  ivec2 which = road.w ? ivec2(0) : road.y ? ivec2(1) : road.z ? ivec2(1, 0) : ivec2(0, 1);
+  float metres = u.forward.w / max(texelFetch(depths, pixel + which, 0).r, 1e-6);
+  vec2 aside = vec2(which) * 0.5 - 0.25;
+  vec3 p = (ray + dFdx(ray) * aside.x + dFdy(ray) * aside.y) * metres;
   vec3 dx = dFdx(p), dy = dFdy(p);
+  water = vec4(0.0);
+  kept = 0.0;
+  if (!any(road)) return;
   float wet = WET * (1.0 - RoofSmooth(p.xz)) * smoothstep(320.0, 160.0, metres);
-  if (wet < 0.02) discard;
+  water.a = kept = 1.0;
+  if (wet < 0.02) return;
   vec3 n = normalize(cross(dx, dy));
   n = n.y < 0.0 ? -n : n;
   if (!(n.y > 0.85)) n = vec3(0.0, 1.0, 0.0);  // an edge
 
   vec2 at = p.xz + u.world.xz;
   float puddle = smoothstep(0.62 - 0.42 * wet, 0.95 - 0.42 * wet, Hollows(at)) * wet;
-  float close = smoothstep(20.0, 6.0, metres) * DROPS;
-  if (close > 0.0) {
-    n.xz += Rings(at, 3.5) * (0.36 * close * (0.45 + 0.55 * puddle));
-    n = normalize(n);
-  }
   float far = length(p);
   vec3 v = p / far;
   float facing = max(-dot(v, n), 0.0);
-  float mirror = 0.045 + 0.955 * pow(1.0 - facing, 5.0);
+  float grazing = 1.0 - facing, twice = grazing * grazing;
+  float mirror = 0.045 + 0.955 * twice * twice * grazing;
   // A film on asphalt mirrors less than a puddle and spreads it more.
   float strength = mirror * mix(0.42, 0.95, puddle) * wet;
   vec3 r = reflect(v, n);
@@ -208,14 +204,15 @@ void main() {
     // a line in clip space too: its start and its way, x, y and metres from the camera.
     vec3 from = vec3(dot(u.right.xyz, p), dot(u.up.xyz, p), metres);
     vec3 way = vec3(dot(u.right.xyz, r), dot(u.up.xyz, r), dot(u.forward.xyz, r));
-    float step = 0.12 + 0.045 * metres, t = step, before = 0.0;
+    // Above the height of cars and barriers it ends: what is higher stands far enough back to be looked up.
+    float step = 0.14 + 0.055 * metres, t = step, before = 0.0, last = 5.0 / r.y;
     vec2 found = vec2(-1.0);
-    for (int i = 0; i < 8; ++i) {
+    for (int i = 0; i < 7 && before < last; ++i) {
       vec3 q = from + way * t;
-      vec2 uv = 0.5 + vec2(0.5, -0.5) * q.xy / q.z;
-      if (q.z < 0.3 || abs(uv.x - 0.5) > 0.5 || abs(uv.y - 0.5) > 0.5) break;
-      float there = u.forward.w / max(textureLod(depths, uv, 0.0).r, 1e-6);
-      if (q.z > there && q.z - there < 0.6 + (t - before) * 1.3) {
+      vec2 c = q.xy / q.z;
+      if (q.z < 0.3 || max(abs(c.x), abs(c.y)) > 1.0) break;
+      float there = textureLod(depths, 0.5 + vec2(0.5, -0.5) * c, 0.0).r;
+      if (q.z * there > u.forward.w && (q.z - 0.6 - (t - before) * 1.3) * there < u.forward.w) {
         float low = before, high = t;
         for (int k = 0; k < 3; ++k) {
           float middle = 0.5 * (low + high);
@@ -228,7 +225,7 @@ void main() {
       }
       before = t;
       t += step;
-      step *= 1.85;
+      step *= 2.0;
     }
     // Past the side of the picture it is read turned over: trees go on as trees. Behind the cabin's roof or a pillar: lower down.
     for (int i = 0; i < 2 && found.x < 0.0; ++i) {
@@ -241,18 +238,60 @@ void main() {
     }
     if (found.x >= 0.0) {
       // Up and down the rough film smears lights into the long streaks of a wet night road.
-      float smear = mix(0.022, 0.004, puddle) * smoothstep(1.0, 12.0, metres);
-      vec3 a = textureLod(picture, found, 0.0).rgb;
-      vec3 b = textureLod(picture, found + vec2(0.0, smear), 0.0).rgb;
-      vec3 c = textureLod(picture, found - vec2(0.0, smear), 0.0).rgb;
-      seen = mix(sky, (a * a * 2.0 + b * b + c * c) * 0.25, smoothstep(0.0, 0.06, found.y) * smoothstep(0.03, 0.06, strength));
+      float smear = mix(0.014, 0.002, puddle) * smoothstep(1.0, 12.0, metres);
+      vec3 a = textureLod(picture, found + vec2(0.0, smear), 0.0).rgb;
+      vec3 b = textureLod(picture, found - vec2(0.0, smear), 0.0).rgb;
+      seen = mix(sky, (a * a + b * b) * 0.5, smoothstep(0.0, 0.06, found.y) * smoothstep(0.03, 0.06, strength));
     }
   }
   // The target holds the square root of the light: what to add over a road of usual brightness for the light to add up.
   float dark = mix(0.74, 0.62, puddle);
   float keep = mix(1.0, dark, wet);
   vec3 dry = u.colour.rgb * 0.055;
-  colour = vec4(sqrt(dry * keep * keep + seen * strength) - sqrt(dry) * keep, keep);
+  water.rgb = sqrt(dry * keep * keep + seen * strength) - sqrt(dry) * keep;
+  kept = keep;
+}
+)";
+
+// The wet road on the road: what is not road around a pixel has no say. The drops' rings bend it, at the scene's own size.
+constexpr const char* kWaterFs = R"(
+layout(location = 0) in vec3 ray;
+layout(location = 0) out vec4 colour;
+layout(binding = 1) uniform sampler2D depths;
+layout(binding = 3) uniform sampler2D water;
+layout(binding = 4) uniform sampler2D kept;
+// One ring a cell, at its own moment. The slope of the water.
+vec2 Rings(vec2 p) {
+  p *= 3.5;
+  vec2 c = floor(p);
+  float life = TIME * 1.6 + fract(c.x * 0.618 + c.y * 0.381);
+  vec3 h = fract((c.xyx + floor(life) * 1.618) * vec3(0.1031, 0.1030, 0.0973));
+  h += dot(h, h.yzx + 33.33);
+  life = fract(life);
+  vec2 d = p - c - 0.3 - 0.4 * fract((h.xx + h.yz) * h.zy);
+  float l = length(d) + 1e-4;
+  float x = (l - life * 0.42) * 26.0;
+  if (abs(x) > 3.5 || l > 0.5) return vec2(0.0);
+  return d / l * sin(x) * smoothstep(3.5, 0.0, abs(x)) * (1.0 - life) * smoothstep(0.5, 0.36, l);
+}
+void main() {
+  vec2 at = min(gl_FragCoord.xy, u.half_screen.xy * 2.0 - 1.0) * 0.5 / vec2(textureSize(water, 0));
+  vec4 w = textureLod(water, at, 0.0);
+  if (w.a < 0.01) discard;
+  float keep = textureLod(kept, at, 0.0).r / w.a;
+  float metres = u.forward.w / max(texelFetch(depths, ivec2(gl_FragCoord.xy), 0).r, 1e-6);
+  float close = smoothstep(20.0, 6.0, metres) * DROPS;
+  if (close > 0.0) {
+    vec3 p = ray * metres;
+    vec2 ring = Rings(p.xz + u.world.xz) * close;
+    if (ring != vec2(0.0)) {
+      float along = dot(ring, normalize(p.xz));
+      vec4 bent = textureLod(water, at + vec2(0.0, along * 0.05), 0.0);
+      w = bent.a > 0.5 ? bent : w;
+      w.rgb *= 1.0 + 1.9 * along;
+    }
+  }
+  colour = vec4(w.rgb / w.a, keep);
 }
 )";
 
@@ -570,6 +609,7 @@ bool RenderDk::CrearShadersLluvia() {
   const Parte partes[] = {
       {&l.vs_gota, true, {kCommon, kStreakVs}},        {&l.fs_gota, false, {kStreakFs}},
       {&l.vs_entero, true, {kCommon, kFullVs}},        {&l.fs_calzada, false, {kCommon, kRoadFs}},
+      {&l.fs_agua, false, {kCommon, kWaterFs}},
       {&l.fs_coche, false, {kCommon, kDrops, kCarFs}}, {&l.vs_salpicadura, true, {kCommon, kSplashVs}},
       {&l.fs_salpicadura, false, {kSplashFs}},         {&l.vs_estela, true, {kCommon, kSprayVs}},
       {&l.fs_estela, false, {kCommon, kSprayFs}},      {&l.vs_lente, true, {kCommon, kLensVs}},
@@ -781,10 +821,68 @@ void RenderDk::DibujarLluvia() {
     dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
     dkCmdBufDraw(cmd, vertices == 3 ? DkPrimitive_Triangles : DkPrimitive_Quads, vertices, 1, 0, 0);
   };
+  // The wet road's two images, a quarter of the scene's pixels, and the scene's targets again.
+  const auto calcular_agua = [&] {
+    const uint32_t w = (uint32_t(ancho) + 1) / 2, h = (uint32_t(alto) + 1) / 2;
+    if (l.agua[0].viva && (l.agua[0].ancho < w || l.agua[0].alto < h)) {
+      DestruirImagen(l.agua[0]);
+      DestruirImagen(l.agua[1]);
+    }
+    if (!l.agua[0].viva && !(CrearImagen(l.agua[0], DkImageType_2D, DkImageFormat_RGBA8_Unorm, w, h, 1, 1,
+                                         DkImageFlags_UsageRender, "rain: water on the road") &&
+                             CrearImagen(l.agua[1], DkImageType_2D, DkImageFormat_R8_Unorm, w, h, 1, 1,
+                                         DkImageFlags_UsageRender, "rain: what the water keeps"))) {
+      return false;
+    }
+    const DkResHandle agua[2] = {dkMakeTextureHandle(VistaDe(l.agua[0], 0x688, 0x688), 0),
+                                 dkMakeTextureHandle(VistaDe(l.agua[1], 0x688, 0x688), 0)};
+    DkImageView vistas[5];
+    const DkImageView* colores[4] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+      dkImageViewDefaults(&vistas[i], &l.agua[i].imagen);
+      colores[i] = &vistas[i];
+    }
+    DesactivarTiledCache(true);
+    dkCmdBufBindRenderTargets(cmd, colores, 2, nullptr);
+    const DkViewport vp_media = {0.0f, 0.0f, ancho * 0.5f, alto * 0.5f, 0.0f, 1.0f};
+    const DkScissor media = {0, 0, w, h};
+    DkColorState sin_mezcla;
+    dkColorStateDefaults(&sin_mezcla);
+    DkColorWriteState todo;
+    dkColorWriteStateDefaults(&todo);
+    DkDepthStencilState sin_z;
+    dkDepthStencilStateDefaults(&sin_z);
+    sin_z.depthTestEnable = sin_z.depthWriteEnable = false;
+    dkCmdBufSetViewports(cmd, 0, &vp_media, 1);
+    dkCmdBufSetScissors(cmd, 0, &media, 1);
+    dkCmdBufBindColorState(cmd, &sin_mezcla);
+    dkCmdBufBindColorWriteState(cmd, &todo);
+    dkCmdBufBindDepthStencilState(cmd, &sin_z);
+    const DkShader* shaders[2] = {&l.vs_entero, &l.fs_calzada};
+    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+    dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < 4; ++i) {
+      if (imagenes_pase_[i]) {
+        dkImageViewDefaults(&vistas[n], &imagenes_pase_[i]->imagen);
+        colores[n] = &vistas[n];
+        ++n;
+      }
+    }
+    dkImageViewDefaults(&vistas[4], &z->imagen);
+    dkCmdBufBindRenderTargets(cmd, colores, n, &vistas[4]);
+    dkCmdBufSetScissors(cmd, 0, &tijera, 1);
+    dkCmdBufBindColorState(cmd, &cs);
+    dkCmdBufBindColorWriteState(cmd, &cws);
+    dkCmdBufBindTextures(cmd, DkStage_Fragment, 3, agua, 2);
+    return true;
+  };
   const bool dentro = camara_del_juego == 2;
   const bool hay_agua = con_z && mojado >= 0.02f;
-  if (hay_agua && escena) {
-    pintar(l.vs_entero, l.fs_calzada, 3, Z::kNada, rain::kRoadStencil | rain::kCarStencil, rain::kRoadStencil, true);
+  if (hay_agua && escena && calcular_agua()) {
+    pintar(l.vs_entero, l.fs_agua, 3, Z::kNada, rain::kRoadStencil | rain::kCarStencil, rain::kRoadStencil, true);
   }
   if (hay_agua && coches) {
     pintar(l.vs_entero, l.fs_coche, 3, Z::kNada, rain::kCarStencil, 0, false);

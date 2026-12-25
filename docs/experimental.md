@@ -13,7 +13,7 @@ Costs are estimates until a line says "measured".
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
 | Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
 | Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | 1.5-3 ms of GPU |
+| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | build 3, measured: 2-3 ms of GPU, 4-4.8 in a race; the next build about half to three quarters of that (estimate) |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
@@ -64,7 +64,7 @@ weather. The look only: grip does not change.
 |---|---|---|---|
 | Streaks | Up to 7600 quads in a 30 x 13 x 30 m box that repeats over the world, made in the vertex shader from `gl_VertexID`. Length and direction are 21 ms of the drop's movement against the camera's | `src/renderer/fh1_dk_rain.cpp`, `fh1_rain_core.h` | 7600 quads, about 0.06 of a screen in pixels |
 | Light and fog | Darker sun, brighter grey sky light, thicker and nearer fog in the track's own light block, after the realistic lighting | `app/src/fh1_world_lighting.cpp` | none on the GPU |
-| Wet road | A full-screen pass over the road's pixels: darker, puddles, ripples, and an 8-step search in the last frame's picture for the reflection (the overcast sky where it finds none). Wet in 18 s, dry in 45 s | `fh1_dk_rain.cpp` (`kRoadFs`) | 0.8-1.5 ms, the dearest layer |
+| Wet road | Darker, puddles, and a search of up to 7 steps in the last frame's picture for the reflection (the overcast sky where it finds none), for one pixel in four into two 640 x 360 images. Then a full-size pass over the road's pixels lays it down and adds the ripples. Wet in 18 s, dry in 45 s | `fh1_dk_rain.cpp` (`kRoadFs`, `kWaterFs`) | the dearest layer: 65-90 % of build 3's rain on the PC, where the half size takes 40-55 % off it |
 | Water on the cars | Resting beads and drops that run down, on the cars closer than 17 m, in the car's own space so they move with it | `kCarFs`, `kDrops` | 0.2-0.5 ms |
 | Splashes | Up to 640 quads that find the ground in the scene's depth | `kSplashVs` | under 0.1 ms |
 | Wheel spray | 32 soft puffs behind each of the 8 nearest cars, from their speed | `kSprayVs` | 0.1-0.3 ms |
@@ -83,7 +83,9 @@ weather. The look only: grip does not change.
 - **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Density and start move together: the game's own fog can be dense from 1 km on. Values out of range are left alone.
 - **Off:** no draw, no shader compile, no memory, no sound; the light hook reads one setting a frame.
 - **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`). The call is weak: with another SDK the rain is silent.
-- **Shaders:** the twelve rain shaders are compiled on the console by the compile thread when the setting is first on, not taken from
+- **Measured on the console** (build 3, TU4, handheld, logs of 2026-12-25; the full-size road): rain 2.3-3.0 ms a frame on average, 4.2-4.8 in a race
+  with 2400-2800 draws. The race took 35-37 ms of GPU and ran at 27 fps; free roam held 30 with 1-2 ms to spare.
+- **Shaders:** the thirteen rain shaders are compiled on the console by the compile thread when the setting is first on, not taken from
   the package. Nothing is drawn until all are ready (some seconds), and the game does not wait.
 - **What is road and what is a car:** the scene's stencil. The game writes 0 for the world and a number of 1-63 for each car; with the
   rain on, draws with a road pixel shader (`kRoadPs`) write bit 64 too, and the game's own stencil tests are told to ignore that bit.
@@ -92,8 +94,8 @@ weather. The look only: grip does not change.
   function is an exact twin (base 82B9B668, TU4 82C59DC8), reached by pointer. The same call says which camera is in use.
 - **With `fh1_msaa`** only the streaks are drawn.
 
-Not there: wipers, wet grass and dirt, water on people and buildings, and reflections of what is outside the picture (the grey sky is
-shown there). A roof the game has no echo for (a bridge, a petrol station) does not stop the rain.
+Not there: wipers, wet grass and dirt, water on people and buildings, and true reflections of what is outside the picture (past
+its sides the picture is read turned over). A roof the game has no echo for (a bridge, a petrol station) does not stop the rain.
 
 Checked on the PC: `tools/tests/run_rain_test.sh`, and the real renderer over three captured frames through an OpenGL stand-in for
 deko3d (chase, cockpit, a scene with people), dry, wet and under a test roof; every rain shader compiles with uam. To check on the console: the shader compile when the setting goes on and the sound pieces at the first shower (a hitch?), GPU ms with rain on against off in the
