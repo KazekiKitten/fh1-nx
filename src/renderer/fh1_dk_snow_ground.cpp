@@ -40,7 +40,7 @@ void main() {
   // At distance, pixel-quad derivatives cross edges and flicker; lean on a steady average slope instead.
   float up = mix(ny, mix(0.62, 0.92, is_road), clamp((metres - 45.0) * (1.0 / 85.0), 0.0, 1.0));
   float cover = WHITE * clamp((up - 0.28) * 2.0, 0.0, 1.0) * Clear(metres);
-  if (u.cover.w != 0.0) cover *= 1.0 - Roof(p.xz);
+  if (u.cover.w != 0.0) cover *= 1.0 - RoofSmooth(p.xz);
 
   // Periodic over 64 m (matching u.world.xz and u.wind.zw) so scrolling never seams.
   vec2 at = p.xz + u.world.xz;
