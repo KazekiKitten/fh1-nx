@@ -6,19 +6,20 @@ using fh1::nativo::clima::kCommon;
 
 constexpr const char* kGroundVs = R"(
 layout(location = 0) out vec3 ray;
-layout(location = 1) flat out vec3 air;
+layout(location = 1) flat out vec4 air;
 void main() {
   vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
   // Placed near the far end of the snow's reach: sky (depth 0) and farther land fail the test before the pixel shader runs.
   gl_Position = vec4(p, u.forward.w / 900.0, 1.0);
   ray = u.forward.xyz + p.x * u.ray_right.xyz + p.y * u.ray_up.xyz;
-  air = sqrt(u.colour.rgb / 1.65);  // the sky's light, as the target holds it
+  // The sky's light, as the target holds it; w: 0 by day to 1 at night, when lamps light the ground and not the sky.
+  air = vec4(sqrt(u.colour.rgb / 1.65), 1.0 - smoothstep(0.10, 0.25, dot(u.colour.rgb, vec3(0.21, 0.72, 0.07))));
 }
 )";
 
 constexpr const char* kGroundFs = R"(
 layout(location = 0) in vec3 ray;
-layout(location = 1) flat in vec3 air;
+layout(location = 1) flat in vec4 air;
 layout(location = 0, index = 0) out vec4 snow_add;
 layout(location = 0, index = 1) out vec4 snow_keep;
 layout(binding = 1) uniform sampler2D depths;
@@ -62,9 +63,10 @@ void main() {
 
   // Snow is a little darker than the sky it lies under, bluer in its hollows, dirty on the road.
   float shade = mix(0.77 + 0.05 * drift, 0.62 + 0.10 * slush + 0.12 * veil, is_road);
-  vec3 snow = air * (shade + vec3(-0.035, -0.012, 0.02) * (0.6 - 0.6 * drift));
+  vec3 snow = air.rgb * (shade + vec3(-0.035, -0.012, 0.02) * (0.6 - 0.6 * drift));
   snow_add = vec4(snow * c, 0.0);
-  snow_keep = vec4(vec3(1.0 - c), 1.0);
+  // By day the snow replaces the ground. Under lamps it is the lit ground made brighter (the target is a float one).
+  snow_keep = vec4(vec3(mix(1.0 - c, sqrt(1.0 + 1.8 * c), air.w)), 1.0);
 }
 )";
 
