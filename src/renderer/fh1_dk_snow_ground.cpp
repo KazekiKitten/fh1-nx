@@ -23,6 +23,7 @@ layout(location = 0, index = 0) out vec4 snow_add;
 layout(location = 0, index = 1) out vec4 snow_keep;
 layout(binding = 1) uniform sampler2D depths;
 layout(binding = 2) uniform usampler2D numbers;
+layout(binding = 4) uniform sampler2D hollows;  // G: snow drift, B: road slush, A: gale veil (64 m period, drawn once)
 
 void main() {
   ivec2 pixel = ivec2(gl_FragCoord.xy);
@@ -41,20 +42,19 @@ void main() {
   float up = mix(ny, mix(0.62, 0.92, is_road), clamp((metres - 45.0) * (1.0 / 85.0), 0.0, 1.0));
   float cover = WHITE * clamp((up - 0.28) * 2.0, 0.0, 1.0) * Clear(metres);
   if (u.cover.w != 0.0) cover *= 1.0 - RoofSmooth(p.xz);
+  if (cover < 0.004) discard;
 
-  // Periodic over 64 m (matching u.world.xz and u.wind.zw) so scrolling never seams.
+  // Periodic over 64 m (matching u.world.xz and u.wind.zw), precomputed once in hollows.gba.
   vec2 at = p.xz + u.world.xz;
-  vec2 q = at * (6.2831853 / 64.0);
-  float drift = sin(q.x * 2.0 + 1.7 * sin(q.y * 3.0)) * sin(q.y * 2.0 + 1.3 * sin(q.x * 3.0 + 1.0));
-  // The road is grey slush with thin and thick places, blotches rather than bands from any side.
-  float slush = 0.5 + 0.5 * sin(q.x * 11.0 + q.y * 6.0 + 3.0 * drift) * sin(q.y * 13.0 - q.x * 7.0 + 2.0 * drift);
+  vec2 pat = textureLod(hollows, (fract(at * (1.0 / 64.0)) * 256.0 + 0.5) * (1.0 / 257.0), 0.0).gb;
+  float drift = pat.x * 2.0 - 1.0;
+  float slush = pat.y;
   float c = cover * mix(0.86 + 0.09 * drift, 0.34 + 0.14 * drift + 0.24 * slush, is_road);
 
-  // Gale: loose snow veils snaking along the wind (integer wavevectors keep the 64 m period exact).
+  // Gale: loose snow veils snaking along the wind.
   float veil = 0.0;
-  if (GALE > 0.01) {
-    vec2 blow = (at - u.wind.zw) * (6.2831853 / 64.0);
-    float s = sin(-blow.x * 3.0 + blow.y * 7.0 + 1.4 * sin(blow.x * 2.0 + blow.y));
+  if (GALE > 0.01 && metres < 140.0) {
+    float s = textureLod(hollows, (fract((at - u.wind.zw) * (1.0 / 64.0)) * 256.0 + 0.5) * (1.0 / 257.0), 0.0).a * 2.0 - 1.0;
     veil = GALE * clamp((s - 0.35) * 1.8, 0.0, 1.0) * mix(0.22, 0.65, is_road) * cover *
            clamp((140.0 - metres) * (1.0 / 120.0), 0.0, 1.0);
   }

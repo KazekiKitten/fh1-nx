@@ -231,15 +231,19 @@ void main() {
 }
 )";
 
-// The puddles' hollows over one period of the patterns, 64 m, drawn once: a texel a quarter metre, the first again at the end.
+// The puddles' hollows and the ground snow's drift, slush and gale veil over one 64 m period, drawn once: a texel a quarter
+// metre, the first again at the end so bilinear lookups wrap cleanly.
 constexpr const char* kHollowsFs = R"(#version 460
 layout(location = 0) out vec4 colour;
 void main() {
-  // Two waves bent by two others. The frequencies are whole turns.
+  // Periodic waves over 64 m: all frequencies are whole turns.
   vec2 p = floor(gl_FragCoord.xy) * (6.2831853 / 256.0);
   float a = sin(p.x * 5.0 + 2.1 * sin(p.y * 3.0 + 1.0)) * sin(p.y * 6.0 + 1.9 * sin(p.x * 4.0));
   float b = sin(p.x * 17.0 + p.y * 9.0 + a) * sin(p.y * 15.0 - p.x * 8.0 + 2.0 * a);
-  colour = vec4(0.5 + 0.5 * (a * 0.62 + b * 0.38));
+  float drift = sin(p.x * 2.0 + 1.7 * sin(p.y * 3.0)) * sin(p.y * 2.0 + 1.3 * sin(p.x * 3.0 + 1.0));
+  float slush = 0.5 + 0.5 * sin(p.x * 11.0 + p.y * 6.0 + 3.0 * drift) * sin(p.y * 13.0 - p.x * 7.0 + 2.0 * drift);
+  float veil = 0.5 + 0.5 * sin(-p.x * 3.0 + p.y * 7.0 + 1.4 * sin(p.x * 2.0 + p.y));
+  colour = vec4(0.5 + 0.5 * (a * 0.62 + b * 0.38), 0.5 + 0.5 * drift, slush, veil);
 }
 )";
 
@@ -926,12 +930,18 @@ void RenderDk::DibujarLluvia() {
     return imagen.viva || CrearImagen(imagen, DkImageType_2D, formato, w, h, 1, 1, DkImageFlags_UsageRender, nombre);
   };
   const bool hay_hoyos = l.hoyos.viva;
+  const bool hay_suelo = con_z && aire_del_tiempo.white > 0.01f && l.suelo.estado > 0;
   const bool con_celdas = (hay_agua || (dentro && hay_cristal)) &&
                           existe(l.celdas, DkImageFormat_RGBA8_Unorm, 128, 128, "rain: the drops' cells");
-  const bool con_agua = hay_agua && escena && con_celdas &&
-                        existe(l.agua, DkImageFormat_RGBA8_Unorm, agua_ancho, agua_alto, "rain: water on the road") &&
-                        existe(l.hoyos, DkImageFormat_R8_Unorm, 257, 257, "rain: where puddles stand");
-  if (con_celdas) {
+  const bool quiere_hoyos = (hay_agua && escena && con_celdas) || hay_suelo;
+  const bool con_hoyos = quiere_hoyos &&
+                         existe(l.hoyos, DkImageFormat_RGBA8_Unorm, 257, 257, "rain: where puddles and snow lie");
+  const bool con_agua = hay_agua && escena && con_celdas && con_hoyos &&
+                        existe(l.agua, DkImageFormat_RGBA8_Unorm, agua_ancho, agua_alto, "rain: water on the road");
+  const auto leer = [&](uint32_t ranura, const ImagenDk& imagen) {
+    dkCmdBufBindTexture(cmd, DkStage_Fragment, ranura, dkMakeTextureHandle(VistaDe(imagen, 0x688, 0x688), 0));
+  };
+  if (con_celdas || (con_hoyos && !hay_hoyos)) {
     // What the layers read, each into its own image, and then the scene's targets again.
     DkImageView vistas[5];
     const DkImageView* colores[4] = {};
@@ -958,15 +968,16 @@ void RenderDk::DibujarLluvia() {
       dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
       dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
     };
-    const auto leer = [&](uint32_t ranura, const ImagenDk& imagen) {
-      dkCmdBufBindTexture(cmd, DkStage_Fragment, ranura, dkMakeTextureHandle(VistaDe(imagen, 0x688, 0x688), 0));
-    };
-    llenar(l.celdas, l.fs_celdas, 128.0f, 128.0f);
-    if (con_agua) {
-      if (!hay_hoyos) {
-        llenar(l.hoyos, l.fs_hoyos, 257.0f, 257.0f);
+    if (con_hoyos && !hay_hoyos) {
+      llenar(l.hoyos, l.fs_hoyos, 257.0f, 257.0f);
+      if (con_agua) {
         dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
       }
+    }
+    if (con_celdas) {
+      llenar(l.celdas, l.fs_celdas, 128.0f, 128.0f);
+    }
+    if (con_agua) {
       leer(4, l.hoyos);
       llenar(l.agua, l.fs_calzada, ancho * 0.5f, alto * 0.5f);
     }
@@ -974,7 +985,9 @@ void RenderDk::DibujarLluvia() {
     if (con_agua) {
       leer(3, l.agua);
     }
-    leer(5, l.celdas);
+    if (con_celdas) {
+      leer(5, l.celdas);
+    }
     uint32_t n = 0;
     for (uint32_t i = 0; i < 4; ++i) {
       if (imagenes_pase_[i]) {
@@ -989,10 +1002,13 @@ void RenderDk::DibujarLluvia() {
     dkCmdBufBindColorState(cmd, &cs);
     dkCmdBufBindColorWriteState(cmd, &cws);
   }
+  if (con_hoyos && hay_suelo) {
+    leer(4, l.hoyos);
+  }
   if (con_agua) {
     pase.Pintar(l.vs_entero, l.fs_agua, 3, Z::kNada, {rain::kRoadStencil | rain::kCarStencil, rain::kRoadStencil}, Mezcla::kSuma);
   }
-  if (con_z && aire_del_tiempo.white > 0.01f && l.suelo.estado > 0) {
+  if (hay_suelo && con_hoyos) {
     PintarSuelo(pase);
   }
   if (aire_del_tiempo.bolt_age >= 0.0f && l.relampago.estado > 0) {
