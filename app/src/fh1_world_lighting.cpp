@@ -149,7 +149,7 @@ void PlayWeather(const rain::Look& now, const rain::Storm& storm) {
     static auto& loop = *new rain::WindLoop;
     if (ready(loop, wind_made)) RexSwitchSetAmbientLoop(1, loop.samples(), rain::WindLoop::kFrames, (0.12f + 0.88f * gale) * outside);
   }
-  if (now.storm > 0.0f) {
+  if (now.storm > 0.0f || storm.thunder > 0.0f) {  // the last thunder can come after the storm
     static auto& close = *new rain::Thunder(rain::Thunder::kNear);
     static auto& far_off = *new rain::Thunder(rain::Thunder::kFar);
     const bool both = ready(close, close_made) && ready(far_off, far_made);

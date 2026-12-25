@@ -4,16 +4,17 @@
 namespace {
 using fh1::nativo::clima::kCommon;
 
-constexpr uint32_t kMainSegs = 28;
+constexpr uint32_t kMainSegs = 84;
 constexpr uint32_t kForks = 5;
-constexpr uint32_t kForkSegs = 7;
+constexpr uint32_t kForkSegs = 14;
 constexpr uint32_t kBoltQuads = kMainSegs + kForks * kForkSegs;
 
-// Main channel (28 quads) + 3 to 5 downward forks (7 quads each), built from gl_VertexID alone.
+// Main channel (84 quads) + 3 to 5 downward forks (14 quads each), built from gl_VertexID alone. Both quads at a joint use its same
+// two corners, so the light neither doubles nor gaps there.
 constexpr const char* kBoltVs = R"(
 layout(location = 0) out vec2 uv;
-layout(location = 1) flat out vec3 core_col;
-layout(location = 2) flat out vec3 glow_col;
+layout(location = 1) out vec3 core_col;
+layout(location = 2) out vec3 glow_col;
 layout(location = 3) flat out float core_k;
 
 float H01(float n, float seed) { return fract(sin(n * 127.1 + seed * 311.7) * 43758.5453); }
@@ -29,9 +30,10 @@ float Octave(float t, float freq, float seed, float salt) {
 vec3 MainPoint(float t, float seed, vec2 perp, vec2 along_xz) {
   float env = 1.0 - t * 0.25;
   float lat = (Octave(t, 3.0, seed, 1.0) * 85.0 +
-               Octave(t, 7.0, seed, 23.0) * 52.0 +
-               Octave(t, 14.0, seed, 59.0) * 28.0 +
-               Octave(t, 28.0, seed, 97.0) * 14.0) * env;
+               Octave(t, 7.0, seed, 23.0) * 44.0 +
+               Octave(t, 17.0, seed, 59.0) * 21.0 +
+               Octave(t, 42.0, seed, 97.0) * 9.0 +
+               Octave(t, 84.0, seed, 151.0) * 4.0) * env;
   float dep = (Octave(t, 3.0, seed, 131.0) * 32.0 +
                Octave(t, 9.0, seed, 173.0) * 16.0) * env;
   float y = mix(700.0, -150.0, t);
@@ -48,7 +50,7 @@ vec3 ForkPoint(int f, float ft, float seed, vec2 perp, vec2 along_xz) {
   float drift = side * mix(75.0, 135.0, H01(float(f) + 67.0, seed)) * ft;
   float kink = (Octave(ft, 4.0, fs, 7.0) * 32.0 +
                 Octave(ft, 9.0, fs, 29.0) * 18.0 +
-                Octave(ft, 16.0, fs, 47.0) * 9.0) * smoothstep(0.0, 0.2, ft);
+                Octave(ft, 14.0, fs, 47.0) * 9.0) * smoothstep(0.0, 0.2, ft);
   float lat = drift + kink;
   float dep = Octave(ft, 4.0, fs, 61.0) * 20.0 * ft;
   return root + vec3(perp.x * lat + along_xz.x * dep, -span_y * ft, perp.y * lat + along_xz.y * dep);
@@ -74,43 +76,39 @@ void main() {
   vec2 along_xz = xz / dist;
   vec2 perp = vec2(-along_xz.y, along_xz.x);
 
-  vec3 pa, pb;
+  // This corner's joint, and the ones before and after it for the way the bolt runs through it.
+  bool fork = quad >= 84;
+  int f = fork ? (quad - 84) / 14 : 0;
+  if (f >= 3 && H1(float(f) + 77.0, seed) <= 0.0) return;
+  float n = fork ? 14.0 : 84.0;
+  float i = float(fork ? (quad - 84) - f * 14 : quad) + (corner >= 2 ? 1.0 : 0.0);
+  float t = i / n, before = max(i - 1.0, 0.0) / n, after = min(i + 1.0, n) / n;
+  vec4 at, ca, cb;
   float w_mul = 1.0;
   float b_mul = 1.0;
-  if (quad < 28) {
-    float t0 = float(quad) * (1.0 / 28.0);
-    float t1 = float(quad + 1) * (1.0 / 28.0);
-    pa = MainPoint(t0, seed, perp, along_xz);
-    pb = MainPoint(t1, seed, perp, along_xz);
+  if (fork) {
+    at = Clip(ForkPoint(f, t, seed, perp, along_xz));
+    ca = Clip(ForkPoint(f, before, seed, perp, along_xz));
+    cb = Clip(ForkPoint(f, after, seed, perp, along_xz));
+    w_mul = mix(0.6, 0.2, t);
+    b_mul = 0.58 * (1.0 - t * t);
   } else {
-    int fq = quad - 28;
-    int f = fq / 7;
-    int s = fq - f * 7;
-    if (f >= 3 && H1(float(f) + 77.0, seed) <= 0.0) return;
-    float ft0 = float(s) * (1.0 / 7.0);
-    float ft1 = float(s + 1) * (1.0 / 7.0);
-    pa = ForkPoint(f, ft0, seed, perp, along_xz);
-    pb = ForkPoint(f, ft1, seed, perp, along_xz);
-    float tm = 0.5 * (ft0 + ft1);
-    w_mul = mix(0.55, 0.22, tm);
-    b_mul = mix(0.58, 0.0, tm * tm);
+    at = Clip(MainPoint(t, seed, perp, along_xz));
+    ca = Clip(MainPoint(before, seed, perp, along_xz));
+    cb = Clip(MainPoint(after, seed, perp, along_xz));
   }
-
-  vec4 ca = Clip(pa), cb = Clip(pb);
-  if (ca.w < 1.0 || cb.w < 1.0) return;
+  if (at.w < 1.0 || ca.w < 1.0 || cb.w < 1.0) return;
 
   // Brightest for 0.1 s, flickers once with the flash, fades and thins over 0.5 s.
   float alive = 1.0 - smoothstep(0.10, 0.65, age);
   float flicker = 0.55 + 0.45 * flash;
   float vis = max(Clear(dist), 0.35);
   float bright = alive * flicker * vis * b_mul;
-  if (bright <= 0.002) return;
 
   float dist_scale = clamp(1200.0 / dist, 0.65, 1.55);
   float px_scale = u.half_screen.y * (1.0 / 360.0);
   float core_half_px = (1.15 + 0.45 * alive) * dist_scale * px_scale * mix(0.45, 1.0, alive) * w_mul;
   float hw = max(core_half_px * 7.0, 2.5 * px_scale);
-  float pad = core_half_px * 0.9;
 
   vec2 sa = ca.xy / ca.w * u.half_screen.xy;
   vec2 sb = cb.xy / cb.w * u.half_screen.xy;
@@ -120,13 +118,10 @@ void main() {
   vec2 nrm = vec2(-dir.y, dir.x);
 
   float side = (corner == 1 || corner == 2) ? 1.0 : -1.0;
-  float end = corner >= 2 ? 1.0 : -1.0;
-  vec4 at = end > 0.0 ? cb : ca;
-  vec2 move = nrm * (side * hw) + dir * (end * pad);
   gl_Position = at;
-  gl_Position.xy += move / u.half_screen.xy * at.w;
+  gl_Position.xy += nrm * (side * hw) / u.half_screen.xy * at.w;
 
-  uv = vec2(side, end);
+  uv = vec2(side, 0.0);
   core_k = hw / max(core_half_px * 1.35, 0.5);
   // Target stores sqrt(light), so additive sums stay modest.
   core_col = vec3(0.95, 0.96, 1.0) * (bright * 0.95);
@@ -136,18 +131,17 @@ void main() {
 
 constexpr const char* kBoltFs = R"(#version 460
 layout(location = 0) in vec2 uv;
-layout(location = 1) flat in vec3 core_col;
-layout(location = 2) flat in vec3 glow_col;
+layout(location = 1) in vec3 core_col;
+layout(location = 2) in vec3 glow_col;
 layout(location = 3) flat in float core_k;
 layout(location = 0) out vec4 colour;
 
 void main() {
   float d = abs(uv.x);
-  float end = clamp((1.0 - abs(uv.y)) * 5.0, 0.0, 1.0);
   float c = max(1.0 - d * core_k, 0.0);
   float g = max(1.0 - d, 0.0);
   float g2 = g * g;
-  colour = vec4((core_col * (c * c) + glow_col * (g2 * g)) * end, 1.0);
+  colour = vec4(core_col * (c * c) + glow_col * (g2 * g), 1.0);
 }
 )";
 
