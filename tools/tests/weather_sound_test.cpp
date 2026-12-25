@@ -190,10 +190,6 @@ int main(int argc, char** argv) {
   Check(wst.rms > 0.02f && wst.rms < 0.14f, "WindLoop RMS in (0.02, 0.14)");
   Check(std::fabs(wst.mean_l) < 0.002f && std::fabs(wst.mean_r) < 0.002f, "WindLoop DC small");
   Check(wst.corr > 0.05f && wst.corr < 0.90f, "WindLoop stereo related but distinct");
-  Check(std::fabs(ws[0]) < 0.005f && std::fabs(ws[1]) < 0.005f, "WindLoop first sample near zero");
-  Check(std::fabs(ws[size_t(WindLoop::kFrames - 1) * 2]) < 0.005f &&
-            std::fabs(ws[size_t(WindLoop::kFrames - 1) * 2 + 1]) < 0.005f,
-        "WindLoop last sample near zero");
 
   // Seam check: continuity and level.
   const float seam_jump_l = std::fabs(ws[0] - ws[size_t(WindLoop::kFrames - 1) * 2]);
@@ -203,7 +199,12 @@ int main(int argc, char** argv) {
   const float seam_mid_rms = WindowRms(ws, WindLoop::kFrames / 2, WindLoop::kSeam);
   std::printf("  WindLoop seam: jump=(%.5f, %.5f) rms_start=%.4f rms_end=%.4f rms_mid=%.4f\n",
               seam_jump_l, seam_jump_r, seam_start_rms, seam_end_rms, seam_mid_rms);
-  Check(seam_jump_l < 0.01f && seam_jump_r < 0.01f, "WindLoop seam continuous");
+  // The end must run on into the start: no jump, and no dip in level either (a fade there would tick at every turn).
+  const float usual_jump = WindowDiffRms(ws, WindLoop::kFrames - WindLoop::kSeam, WindLoop::kSeam);
+  std::printf("  WindLoop usual step between samples: %.5f rms\n", usual_jump);
+  Check(std::max(seam_jump_l, seam_jump_r) < 4.0f * usual_jump, "WindLoop seam continuous");
+  const float edge_rms = std::max(WindowRms(ws, 0, 48), WindowRms(ws, WindLoop::kFrames - 48, 48));
+  Check(edge_rms > 0.25f * wst.rms, "WindLoop seam has no dip");
   Check(seam_start_rms > 0.01f && seam_end_rms > 0.01f, "WindLoop seam not dead");
 
   // Repeated Step after end is harmless.

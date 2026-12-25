@@ -131,22 +131,29 @@ void SetWeather(std::string_view value) {
 // first needed, a piece a frame, and kept for good: the audio thread reads it.
 void PlayWeather(const rain::Look& now, const rain::Storm& storm) {
   if (!RexSwitchSetAmbientLoop || !RexSwitchPlayAmbientOnce) return;
+  // Each sound is made once, a piece a frame, and never two in the same frame.
+  bool busy = false;
+  const auto ready = [&busy](auto& sound, bool& whole) {
+    if (!whole && !busy) busy = true, whole = sound.Step();
+    return whole;
+  };
+  static bool rain_made = false, wind_made = false, close_made = false, far_made = false;  // under StepWeather's lock
   // Under a roof only a little of what is outside is heard.
   const float outside = 1.0f - 0.85f * rain::g_shared.shelter.load(std::memory_order_relaxed);
   if (now.rain > 0.0f) {
     static auto& loop = *new rain::SoundLoop;
-    if (loop.Step()) RexSwitchSetAmbientLoop(0, loop.samples(), rain::SoundLoop::kFrames, now.rain * outside);
+    if (ready(loop, rain_made)) RexSwitchSetAmbientLoop(0, loop.samples(), rain::SoundLoop::kFrames, now.rain * outside);
   }
   const float gale = rain::Smooth(1.5f, 13.0f, rain::g_shared.wind.load(std::memory_order_relaxed));
   if (now.snow > 0.0f || now.storm > 0.0f) {
     static auto& loop = *new rain::WindLoop;
-    if (loop.Step()) RexSwitchSetAmbientLoop(1, loop.samples(), rain::WindLoop::kFrames, (0.12f + 0.88f * gale) * outside);
+    if (ready(loop, wind_made)) RexSwitchSetAmbientLoop(1, loop.samples(), rain::WindLoop::kFrames, (0.12f + 0.88f * gale) * outside);
   }
   if (now.storm > 0.0f) {
     static auto& close = *new rain::Thunder(rain::Thunder::kNear);
     static auto& far_off = *new rain::Thunder(rain::Thunder::kFar);
-    const bool ready = close.Step() && far_off.Step();
-    if (ready && storm.thunder > 0.0f) {
+    const bool both = ready(close, close_made) && ready(far_off, far_made);
+    if (both && storm.thunder > 0.0f) {
       RexSwitchPlayAmbientOnce((storm.near_ > 0.5f ? close : far_off).samples(), rain::Thunder::kFrames, storm.thunder * outside);
     }
   }

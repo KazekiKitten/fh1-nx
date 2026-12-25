@@ -127,20 +127,7 @@ class WindLoop {
         out[c] += seam_ * ch.dc.Process(raw);
       }
     }
-    if (at_ >= kFrames + kSeam) {
-      // Gentle 1 ms cosine taper on the outer edges so first and last samples sit near zero without clicking.
-      constexpr uint32_t kEdge = 48;
-      for (uint32_t i = 0; i < kEdge; ++i) {
-        const float w = 0.5f - 0.5f * std::cos(weather_sound_detail::kPi * float(i) / float(kEdge));
-        samples_[size_t(i) * 2] *= w;
-        samples_[size_t(i) * 2 + 1] *= w;
-        const uint32_t j = kFrames - 1 - i;
-        samples_[size_t(j) * 2] *= w;
-        samples_[size_t(j) * 2 + 1] *= w;
-      }
-      return true;
-    }
-    return false;
+    return at_ >= kFrames + kSeam;
   }
 
   const float* samples() const { return samples_.data(); }
