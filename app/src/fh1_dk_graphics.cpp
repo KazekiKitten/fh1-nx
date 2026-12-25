@@ -43,6 +43,7 @@
 #include "fh1_nativo_shaders.h"
 #include "fh1_fps_overlay.h"
 #include "fh1_perfil.h"
+#include "fh1_shader_library.h"
 
 extern "C" bool RexSwitchPinCurrentThreadToCore(int core);  // the SDK's core/threading_switch.h
 extern "C" void RexSwitchSystemCoreDescribe(char* out, size_t out_len);
@@ -2462,6 +2463,10 @@ bool Deko3dCommandProcessor::CieloCubierto(uint64_t huella) {
         cielo_deshacer_.emplace_back(indice, register_file_->values[indice]);
         WriteRegister(indice, std::bit_cast<uint32_t>(valor));
       });
+  if (static bool anotado = false; !anotado) {
+    anotado = true;
+    REXLOG_INFO("[rain] first overcast sky draw: PS {:016X}, {} constants", huella, cielo_deshacer_.size());
+  }
   return true;
 }
 
@@ -2546,8 +2551,11 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
     }
   }
   // fh1_rain: the sky's own shaders with an overcast sky's constants, put back after the draw (fh1_rain_core.h).
-  const bool cielo_lluvia = fh1::rain::g_shared.wanted.load(std::memory_order_relaxed) && ps && ps->entrada &&
-                            fh1::rain::IsSky(ps->entrada->huella) && CieloCubierto(ps->entrada->huella);
+  const uint64_t huella_cielo = fh1::rain::g_shared.wanted.load(std::memory_order_relaxed) && ps && ps->entrada &&
+                                        ps->entrada->shader
+                                    ? ps->entrada->shader->huella
+                                    : 0;
+  const bool cielo_lluvia = fh1::rain::IsSky(huella_cielo) && CieloCubierto(huella_cielo);
   fh1::nativo::PeticionDibujo peticion;
   peticion.registros = r;
   peticion.vs = vs->entrada;

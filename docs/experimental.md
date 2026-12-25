@@ -71,7 +71,10 @@ weather. The look only: grip does not change.
   write: cars, walls and roofs hide the drops behind them. None within 1.3 m of the camera, so none inside the cockpit.
 - **Camera:** read from the vertex constants the scene leaves behind (c128-c131 projection, c243-c245 view).
 - **The scene target holds the square root of the light**, and is mirrored and upside down until the game's last pass.
-- **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Values out of range are left alone.
+- **Shader fingerprints:** the renderer keeps two for each shader. The sky's are `Shader::huella` (the container's hash). The first
+  console build compared the microcode's own hash, so it had the rain's light and no streaks or grey sky. To check a change here on
+  the PC: `gpu_pipeline_bench --workload a` with the rain's shared values set has exactly one draw more a frame.
+- **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Density and start move together: the game's own fog can be dense from 1 km on. Values out of range are left alone.
 - **Off:** no draw, no shader compile, no memory, no sound; the light hook reads one setting a frame.
 - **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`). The call is weak: with another SDK the rain is silent.
 - **Shaders:** the two rain shaders are compiled on the console when the setting is first on, not taken from the package.

@@ -122,11 +122,17 @@ inline Colours Rain(const Colours& c, float overcast) {
           Mix(c.scatter, air, overcast)};  // no glow around the sun
 }
 
-// Rain in the air: heavy rain halves the view every 380 m, from the car on. Never thinner than the game's own fog.
-inline float RainFogDensity(float density, float amount) {
-  const float wet = 1.0f / 380.0f;
-  return density < wet ? density + (wet - density) * amount * amount : density;
+// Rain in the air: it starts at the car, and heavy rain halves the view every 380 m. The game's own fog can be denser but start
+// a kilometre away, so both values move together (`overcast` from 0 to 1): one alone would put a wall in front of the car.
+struct FogRange {
+  float density, start;
+};
+inline FogRange RainFog(FogRange game, float overcast, float amount) {
+  constexpr float kStart = 15.0f;
+  const float wet = amount / 380.0f;
+  // Where the view halves: a place that is foggier than the rain keeps its own fog.
+  if (wet <= 0.0f || (game.density > 0.0f && game.start + 1.0f / game.density <= kStart + 1.0f / wet)) return game;
+  return {game.density + (wet - game.density) * overcast, game.start + (kStart - game.start) * overcast};
 }
-inline float RainFogStart(float start, float amount) { return start > 15.0f ? start + (15.0f - start) * amount : start; }
 
 }  // namespace fh1nx::world_lighting

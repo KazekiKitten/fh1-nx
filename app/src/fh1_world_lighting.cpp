@@ -174,11 +174,12 @@ void ApplyRain(uint8_t* base, uint32_t presentation, wl::Colours& c, float amoun
   c = wl::Rain(c, rain::Overcast(amount));
   const float density = LoadF(base, presentation + wl::kFogDensity);
   const float start = LoadF(base, presentation + wl::kFogStart);
-  // Both are what the game's own time-of-day file gives (0.0003 and 993 m at noon); anything else is not that block.
+  // What the game's own time-of-day file gives (0.0003 from 993 m, 0.03 from 1000 m); anything else is not that block.
   const bool known = density >= 0.0f && density < 0.1f && start >= 0.0f && start < 50000.0f;
   if (known) {
-    StoreF(base, presentation + wl::kFogDensity, wl::RainFogDensity(density, amount));
-    StoreF(base, presentation + wl::kFogStart, wl::RainFogStart(start, amount));
+    const wl::FogRange fog = wl::RainFog({density, start}, rain::Overcast(amount), amount);
+    StoreF(base, presentation + wl::kFogDensity, fog.density);
+    StoreF(base, presentation + wl::kFogStart, fog.start);
   }
   if (!g_rain_logged.exchange(true, std::memory_order_relaxed)) {
     REXLOG_INFO("[rain] amount {:.2f}, light ({:.3f}, {:.3f}, {:.3f}), fog density {:.5f} start {:.0f} m{}", amount, air.r,

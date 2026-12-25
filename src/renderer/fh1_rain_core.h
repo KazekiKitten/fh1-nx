@@ -92,15 +92,16 @@ struct Shared {
 };
 inline Shared g_shared;
 
-// ---- The sky. Its pixel shaders by the renderer's fingerprint, the same bytes in the base game and Title Update 4.
+// ---- The sky. Its pixel shaders by their container's hash (fh1::native::Shader::huella, the one the renderer's other
+// constants use; not EntradaShader::huella, nor the microcode's). The base game and Title Update 4 have the same ones.
 
-inline constexpr uint64_t kSkyPs = 0xFF58DA006131AD7Aull;
-inline constexpr uint64_t kSunDiscPs = 0x316942EA9DEEFA51ull;
-inline constexpr uint64_t kCloudsPs = 0xB115FFBCF421DEC3ull;       // both cloud layers
-inline constexpr uint64_t kCloudsFrontPs = 0x3F93EF557286AC4Dull;  // the front one only
-inline constexpr uint64_t kCumulusPs = 0x5AAE885330BCECE2ull;
-inline constexpr uint64_t kCumulusBackPs = 0xDFC0D9613FD42CAFull;
-inline constexpr uint64_t kCumulusCubePs = 0x88322764CC996CC8ull;
+inline constexpr uint64_t kSkyPs = 0x21128113A1A53549ull;
+inline constexpr uint64_t kSunDiscPs = 0xA5D84AD2F1729E7Bull;
+inline constexpr uint64_t kCloudsPs = 0x4A2CCE8B7C3E72F1ull;       // both cloud layers
+inline constexpr uint64_t kCloudsFrontPs = 0xB8529DA71454FC70ull;  // the front one only
+inline constexpr uint64_t kCumulusPs = 0x83517A9CEEA926E5ull;
+inline constexpr uint64_t kCumulusBackPs = 0xEA36CD99AA220217ull;
+inline constexpr uint64_t kCumulusCubePs = 0xCDF5FC61212AAFE9ull;
 
 inline bool IsSky(uint64_t ps) {
   return ps == kSkyPs || ps == kSunDiscPs || ps == kCloudsPs || ps == kCloudsFrontPs || ps == kCumulusPs ||

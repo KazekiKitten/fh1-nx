@@ -72,9 +72,14 @@ static void Light() {
   const w::Colours night_wet = w::Rain(night, 1.0f);
   CHECK(w::Luma(night_wet.sky) + w::Luma(night_wet.sun) < w::Luma(night.sky) + w::Luma(night.sun));
 
-  CHECK(w::RainFogDensity(0.0003f, 0.0f) == 0.0003f && Near(w::RainFogDensity(0.0003f, 1.0f), 1.0 / 380.0, 1e-6));
-  CHECK(w::RainFogDensity(0.02f, 1.0f) == 0.02f);  // already thicker
-  CHECK(w::RainFogStart(993.0f, 0.0f) == 993.0f && Near(w::RainFogStart(993.0f, 1.0f), 15.0) && w::RainFogStart(5.0f, 1.0f) == 5.0f);
+  // The view in the rain: where the fog halves it. The same from thin fog and from dense fog a kilometre away.
+  const auto half = [](w::FogRange f) { return f.start + 1.0f / f.density; };
+  for (const w::FogRange game : {w::FogRange{0.0003f, 993.0f}, w::FogRange{0.03f, 1000.0f}}) {
+    CHECK(half(w::RainFog(game, 0.0f, 0.0f)) == half(game));
+    CHECK(Near(half(w::RainFog(game, 1.0f, 1.0f)), 395.0, 0.5) && Near(half(w::RainFog(game, 1.0f, 0.5f)), 775.0, 0.5));
+  }
+  CHECK(half(w::RainFog({0.03f, 1000.0f}, 0.5f, 0.2f)) > 500.0f);  // no wall while it comes in
+  CHECK(w::RainFog({0.02f, 100.0f}, 1.0f, 1.0f).density == 0.02f);  // already foggier
 }
 
 static void Sky() {
