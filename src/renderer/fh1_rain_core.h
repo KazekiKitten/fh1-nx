@@ -1,14 +1,16 @@
-// FH1-nx: rain (fh1_rain), the parts without SDK or deko3d: when it rains, the camera the streaks are drawn with, and the
-// game's sky turned overcast. Host test: tools/tests/run_rain_test.sh. Design: docs/experimental.md, "Rain".
+// FH1-nx: weather (fh1_weather), the parts without SDK or deko3d: which weather it is, the camera its layers are drawn with and
+// their constants. Host test: tools/tests/run_rain_test.sh. Design: docs/experimental.md, "Weather".
 //
-// One amount from 0 (dry) to 1 (heavy) drives everything: the light (app/src/fh1_world_lighting.cpp), the sky's constants
-// (app/src/fh1_dk_graphics.cpp) and the streaks (fh1_dk_rain.cpp).
+// A weather is a few amounts (Look). They fade on their own and drive everything: the light and fog
+// (app/src/fh1_world_lighting.cpp), the sky's constants (fh1_weather_sky.h) and what is drawn (fh1_dk_rain.cpp and its
+// neighbours fh1_dk_snow_ground.cpp, fh1_dk_snowfall.cpp, fh1_dk_lightning.cpp).
 #pragma once
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
@@ -17,10 +19,12 @@
 
 namespace fh1::rain {
 
-enum class Mode : uint8_t { kOff, kOn, kChanging };
+enum class Mode : uint8_t { kOff, kOvercast, kRain, kStorm, kSnow, kBlizzard, kChanging, kWinter };
 
 inline Mode ParseMode(std::string_view v) {
-  return v == "on" ? Mode::kOn : v == "changing" ? Mode::kChanging : Mode::kOff;
+  constexpr std::string_view kNames[] = {"off", "overcast", "rain", "storm", "snow", "blizzard", "changing", "winter"};
+  const auto it = std::find(std::begin(kNames), std::end(kNames), v);
+  return it == std::end(kNames) ? Mode::kOff : Mode(it - std::begin(kNames));
 }
 
 inline float Smooth(float a, float b, float x) {
@@ -28,10 +32,41 @@ inline float Smooth(float a, float b, float x) {
   return t * t * (3.0f - 2.0f * t);
 }
 
-// ---- When it rains
+// ---- Which weather it is
 
-inline constexpr float kSteady = 0.8f;        // ON: steady rain
+inline constexpr float kSteady = 0.8f;        // RAIN: steady rain
+inline constexpr float kSnowfall = 0.45f;     // SNOW: large calm flakes
 inline constexpr float kFadeSeconds = 15.0f;  // the fastest change from dry to heavy, whatever the game's clock does
+
+// Clouds come before the first drops and leave after the last.
+inline float Overcast(float amount) { return Smooth(0.0f, 0.45f, amount); }
+
+// What a weather is made of. Each value fades on its own, so any weather runs into any other.
+struct Look {
+  float cloud = 0.0f;  // the grey sky and its light, 0 to 1
+  float rain = 0.0f;   // drops in the air, 0 to 1
+  float snow = 0.0f;   // flakes in the air, 0 to 1
+  float storm = 0.0f;  // dark clouds, wind and lightning, 0 to 1
+  float white = 0.0f;  // snow on the ground, 0 to 1
+  float thick = 0.0f;  // the air: the view halves every 1 / thick metres
+  float wind = 1.0f;   // metres a second
+};
+
+inline Look GreyLook(float s) { return {.cloud = Overcast(s), .thick = Overcast(s) / 2600.0f}; }
+// Rain up to a thunderstorm: one scale.
+inline Look RainLook(float s) {
+  const float storm = Smooth(0.85f, 1.0f, s);
+  return {.cloud = Overcast(s), .rain = s, .storm = storm, .thick = s / 380.0f, .wind = 1.0f + 6.0f * storm};
+}
+// Snowfall up to a blizzard: one scale.
+inline Look SnowLook(float s) {
+  const float gale = Smooth(0.6f, 1.0f, s);
+  return {.cloud = Overcast(s),
+          .snow = s,
+          .white = s > 0.0f ? 1.0f : 0.0f,
+          .thick = s / 260.0f + (1.0f / 130.0f - s / 260.0f) * gale,
+          .wind = 1.0f + 12.0f * gale};
+}
 
 inline uint32_t Hash(uint32_t v) {
   v = (v ^ 61u) ^ (v >> 16);
@@ -42,11 +77,11 @@ inline uint32_t Hash(uint32_t v) {
 }
 
 // CHANGING: the strength wanted at a time of the game's day. Each game hour is dry or has a strength, and the hours run into
-// each other, so showers come and go with the clock. `day` picks another pattern.
-inline float ShowerAt(uint32_t day, double seconds) {
-  const auto hour_strength = [](uint32_t hour) {
-    const uint32_t h = Hash(hour * 2654435761u + 17u);
-    return (h & 0xFFu) < 97u ? 0.4f + 0.6f * float((h >> 8) & 0xFFu) / 255.0f : 0.0f;  // 38 % of the hours
+// each other, so showers come and go with the clock. `day` picks another pattern; `chance` in 256 hours are not dry.
+inline float Hourly(uint32_t day, double seconds, uint32_t salt, uint32_t chance) {
+  const auto hour_strength = [&](uint32_t hour) {
+    const uint32_t h = Hash(hour * 2654435761u + salt);
+    return (h & 0xFFu) < chance ? 0.4f + 0.6f * float((h >> 8) & 0xFFu) / 255.0f : 0.0f;
   };
   const double hours = std::clamp(seconds, 0.0, 86400.0) / 3600.0;
   const uint32_t whole = std::min(uint32_t(hours), 23u);
@@ -54,6 +89,27 @@ inline float ShowerAt(uint32_t day, double seconds) {
   const float t = Smooth(0.0f, 1.0f, float(hours - double(whole)));
   const float a = hour_strength(first), b = hour_strength(first + 1u);
   return a + (b - a) * t;
+}
+inline float ShowerAt(uint32_t day, double seconds) { return Hourly(day, seconds, 17u, 97u); }  // 38 % of the hours
+
+inline Look LookOf(Mode mode, uint32_t day, double seconds) {
+  switch (mode) {
+    case Mode::kOff: return {};
+    case Mode::kOvercast: return GreyLook(1.0f);
+    case Mode::kRain: return RainLook(kSteady);
+    case Mode::kStorm: return RainLook(1.0f);
+    case Mode::kSnow: return SnowLook(kSnowfall);
+    case Mode::kBlizzard: return SnowLook(1.0f);
+    default: break;
+  }
+  const bool winter = mode == Mode::kWinter;
+  const float shower = ShowerAt(day, seconds);
+  Look look = winter ? SnowLook(shower) : RainLook(shower);
+  const Look grey = GreyLook(Hourly(day, seconds, 91u, 90u));  // some of the dry hours are grey
+  look.cloud = std::max(look.cloud, grey.cloud);
+  look.thick = std::max(look.thick, grey.thick);
+  if (winter) look.white = 1.0f;  // it stays between the showers
+  return look;
 }
 
 // How wet the ground is: it takes a while to get wet and longer to dry.
@@ -63,33 +119,46 @@ inline float StepWet(float wet, float amount, float dt) {
   return wet + std::clamp(wanted - wet, -step, step);
 }
 
-// The amount, stepped once a frame. Without a world (`clock` < 0: menus, loading) it is dry.
+// The weather now, stepped once a frame. Without a world (`clock` < 0: menus, loading) there is none.
 struct Weather {
-  float amount = 0.0f;
+  Look now;
   float wet = 0.0f;
   uint32_t day = 0;
   double last_clock = -1.0;
+  double seconds = 0.0;
 
-  float Step(Mode mode, double clock, float dt) {
+  void Step(Mode mode, double clock, float dt) {
     if (mode == Mode::kOff || clock < 0.0) {
-      amount = wet = 0.0f;
+      now = {};
+      wet = 0.0f;
       last_clock = -1.0;
-      return amount;
+      return;
     }
-    const bool first = last_clock < 0.0;
+    const bool first = last_clock < 0.0;  // the world appears already in its weather
     if (!first && clock < last_clock - 43200.0) ++day;  // past midnight
     last_clock = clock;
-    const float wanted = mode == Mode::kOn ? kSteady : ShowerAt(day, clock);
-    // The world appears already in its weather.
-    const float step = first ? 1.0f : std::clamp(dt, 0.0f, 0.25f) / kFadeSeconds;
-    amount += std::clamp(wanted - amount, -step, step);
-    wet = StepWet(wet, amount, first ? 1e9f : std::clamp(dt, 0.0f, 0.25f));
-    return amount;
+    dt = first ? 1e9f : std::clamp(dt, 0.0f, 0.25f);
+    if (!first) seconds = std::fmod(seconds + dt, 3600.0);
+    const Look to = LookOf(mode, day, clock);
+    const auto go = [&](float& v, float wanted, float range, float over) {
+      v += std::clamp(wanted - v, -range * dt / over, range * dt / over);
+    };
+    go(now.rain, to.rain, 1.0f, kFadeSeconds);
+    go(now.snow, to.snow, 1.0f, kFadeSeconds);
+    go(now.storm, to.storm, 1.0f, kFadeSeconds);
+    go(now.cloud, std::max({to.cloud, Overcast(now.rain), Overcast(now.snow)}), 1.0f, kFadeSeconds * 0.5f);
+    go(now.thick, to.thick, 1.0f / 130.0f, kFadeSeconds);
+    go(now.wind, to.wind, 12.0f, kFadeSeconds);
+    go(now.white, to.white, 1.0f, to.white > now.white ? 40.0f : 60.0f);
+    wet = StepWet(wet, now.rain, dt);
+  }
+  // Gusts: the wind never blows evenly, a gale least.
+  float Gust() const {
+    const float t = float(seconds);
+    return now.wind * (1.0f + 0.22f * std::sin(t * 0.61f) * std::sin(t * 0.23f + 1.0f) + 0.13f * std::sin(t * 1.7f + 2.0f));
   }
 };
 
-// Clouds come before the first drops and leave after the last.
-inline float Overcast(float amount) { return Smooth(0.0f, 0.45f, amount); }
 inline float Drops(float amount) {
   const float a = std::clamp((amount - 0.1f) / 0.9f, 0.0f, 1.0f);
   return a * std::sqrt(a);
@@ -151,16 +220,32 @@ struct Cover {
 // What the game's hooks (game thread) hand to the renderer. Each value is whole on its own and changes slowly, so no lock; the
 // cover map has one.
 struct Shared {
-  std::atomic<bool> wanted{false};  // fh1_rain is not "off"
-  std::atomic<float> amount{0.0f};
-  std::atomic<float> wet{0.0f};             // the ground
-  std::array<std::atomic<float>, 3> air{};  // the overcast sky's light, linear
+  std::atomic<bool> wanted{false};      // fh1_weather is not "off"
+  std::atomic<uint32_t> layers{0};      // the Layers it can need: their shaders are made before the first drop
+  std::atomic<float> cloud{0.0f}, amount{0.0f}, snow{0.0f}, storm{0.0f}, white{0.0f};  // Look, amount: its rain
+  std::atomic<float> wind{1.0f};        // metres a second, with its gusts
+  std::atomic<float> wet{0.0f};         // the ground
+  std::array<std::atomic<float>, 3> air{};  // the overcast sky's light, linear, a lightning's flash in it
+  std::atomic<float> fog_density{0.0f}, fog_start{0.0f};  // the scene's: the view halves every 1 / density metres after start
+  std::atomic<float> flash{0.0f};       // the lightning's light now, 0 to 1 (fh1_storm_core.h)
+  std::atomic<uint32_t> strike{0};      // the last lightning's number, 0: none yet
+  std::atomic<float> strike_age{1e9f};  // seconds
   std::atomic<int> view{-1};                // the game's camera: 0 front, 1 behind the car, 2 cockpit; -1 not known
   std::atomic<float> shelter{0.0f};         // the roof over the camera, 0 to 1
   std::mutex cover_lock;
   Cover cover;
 };
 inline Shared g_shared;
+
+enum Layers : uint32_t { kRainLayers = 1, kSnowLayers = 2, kStormLayers = 4 };
+inline uint32_t LayersOf(Mode mode) {
+  switch (mode) {
+    case Mode::kRain: return kRainLayers;
+    case Mode::kStorm: case Mode::kChanging: return kRainLayers | kStormLayers;
+    case Mode::kSnow: case Mode::kBlizzard: case Mode::kWinter: return kRainLayers | kSnowLayers;  // the rain's spray and drops
+    default: return 0;  // an overcast sky is only constants
+  }
+}
 
 // ---- The sky. Its pixel shaders by their container's hash (fh1::native::Shader::huella, the one the renderer's other
 // constants use; not EntradaShader::huella, nor the microcode's). The base game and Title Update 4 have the same ones.
@@ -200,51 +285,6 @@ inline bool IsRoad(uint64_t ps) { return std::binary_search(std::begin(kRoadPs),
 // rains the road gets 0x40 on top, and the draws that test the stencil do not look at that bit.
 inline constexpr uint32_t kRoadStencil = 0x40;
 inline constexpr uint32_t kCarStencil = 0x3F;
-
-// The constants of one sky draw for an overcast sky. read(register, component) gives the game's pixel constant,
-// write(register, component, value) replaces it. air: Shared::air; k: Overcast(amount).
-template <typename Read, typename Write>
-void OvercastSky(uint64_t ps, const float air[3], float k, Read&& read, Write&& write) {
-  const auto colour = [&](uint32_t reg, float scale) {
-    for (uint32_t c = 0; c < 3; ++c) {
-      const float v = read(reg, c);
-      write(reg, c, v + (air[c] * scale - v) * k);
-    }
-  };
-  const auto fade = [&](uint32_t reg, uint32_t c, float to) {
-    const float v = read(reg, c);
-    write(reg, c, v + (to - v) * k);
-  };
-  switch (ps) {
-    case kSkyPs: {
-      // The shader writes sqrt(saturate(colour) * Gain.x): c6 zenith, c7 towards the horizon, c2 haze, c100 gain.
-      const float gain = std::max(read(100, 0), 0.05f);
-      colour(6, 0.62f / gain);
-      colour(7, 1.0f / gain);
-      colour(2, 1.05f / gain);
-      break;
-    }
-    case kCloudsPs:
-      fade(5, 0, 0.06f);  // the back layer's threshold: lower covers more of the sky
-      colour(6, 0.55f);
-      colour(7, 1.1f);
-      [[fallthrough]];
-    case kCloudsFrontPs:
-      fade(1, 0, 0.12f);
-      colour(2, 0.48f);
-      colour(3, 1.0f);
-      break;
-    case kSunDiscPs:
-      for (uint32_t c = 0; c < 4; ++c) fade(1, c, 0.0f);
-      break;
-    case kCumulusBackPs:
-      fade(2, 1, 0.0f);
-      [[fallthrough]];
-    default:  // the painted fair-weather clouds: their layers' fade, x front and y back
-      fade(2, 0, 0.0f);
-      break;
-  }
-}
 
 // ---- The camera, from the vertex constants that are in place when the scene pass ends.
 
@@ -304,8 +344,10 @@ inline constexpr uint32_t kSpeeds = 4;         // drops of four sizes fall at fo
 inline constexpr float kBox[3] = {30.0f, 13.0f, 30.0f};
 inline constexpr float kBoxAhead = 11.0f;    // the box's centre, metres in front of the camera
 inline constexpr float kExposure = 0.021f;   // seconds of movement a streak shows
-inline constexpr float kWind[2] = {0.9f, 0.4f};
+inline constexpr float kWindWay[2] = {0.914f, 0.406f};               // where it blows, x and z
 inline constexpr float kFall[kSpeeds] = {7.0f, 8.4f, 9.6f, 11.0f};  // metres a second
+inline constexpr float kSnowFall[kSpeeds] = {0.9f, 1.2f, 1.5f, 1.9f};
+inline constexpr float kNoisePeriod = 64.0f;  // the ground's patterns repeat every so many metres
 
 // The drops live in one box of rain that repeats over the world, and the shader folds them into the box around the camera. What
 // it needs is each speed's shift, in doubles here: the world is kilometres wide and the time grows.
@@ -314,13 +356,18 @@ struct Fall {
   double camera[3] = {};
   double last_position[3] = {};  // at the last step that took time
   float velocity[3] = {};        // the camera's, smoothed
+  float wind = 1.0f, snowy = 0.0f;  // now; snowy 0: rain falls, 1: snow
+  double blown[2] = {};             // metres the wind has gone, within kNoisePeriod
   bool started = false;
+
+  float FallSpeed(uint32_t s) const { return kFall[s] + (kSnowFall[s] - kFall[s]) * snowy; }
 
   void Step(const double position[3], double dt) {
     dt = std::clamp(dt, 0.0, 0.1);
     std::copy(position, position + 3, camera);
+    for (uint32_t c = 0; c < 2; ++c) blown[c] = std::fmod(blown[c] + double(kWindWay[c] * wind) * dt, double(kNoisePeriod));
     for (uint32_t s = 0; s < kSpeeds; ++s) {
-      const double v[3] = {kWind[0], -kFall[s], kWind[1]};
+      const double v[3] = {kWindWay[0] * wind, -FallSpeed(s), kWindWay[1] * wind};
       for (uint32_t c = 0; c < 3; ++c) shift[s][c] = std::fmod(shift[s][c] + v[c] * dt, double(kBox[c]));
     }
     if (dt > 0.001) {
@@ -350,9 +397,9 @@ struct Fall {
   // The streak from its tail to its head, in metres: the drop's movement as the camera sees it. Capped, so that rain at 400 km/h
   // stays rain instead of a tunnel of lines.
   void Streak(uint32_t s, float out[3]) const {
-    out[0] = (kWind[0] - velocity[0]) * kExposure;
-    out[1] = (-kFall[s] - velocity[1]) * kExposure;
-    out[2] = (kWind[1] - velocity[2]) * kExposure;
+    out[0] = (kWindWay[0] * wind - velocity[0]) * kExposure;
+    out[1] = (-FallSpeed(s) - velocity[1]) * kExposure;
+    out[2] = (kWindWay[1] * wind - velocity[2]) * kExposure;
     const float length = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
     const float cap = 0.85f;
     if (length > cap) {
@@ -497,7 +544,6 @@ struct Glass {
 inline constexpr uint32_t kMaxSplashes = 640;
 inline constexpr uint32_t kSprayPuffs = 32;  // a car
 inline constexpr uint32_t kLensDrops = 64;
-inline constexpr float kNoisePeriod = 64.0f;  // the ground's patterns repeat every so many metres
 
 struct Wet {
   Block streaks;
@@ -506,10 +552,35 @@ struct Wet {
   float world[4];      // the camera's place within the patterns' period; w: Drops(amount)
   float cover[4];      // the cover map's low corner from the camera (x, z), cells a metre; w: 1 with a roof in it
   float view[4];       // x: the ground's height from the camera; y: the roof over the camera; z: Glass::travel; w: cockpit, water down 1 or up -1
+  float snow[4];       // x: flakes in the air 0-1; y: snow on the ground 0-1; z: gale 0-1; w: thunderstorm 0-1
+  float wind[4];       // xy: the wind over the ground (x and z), metres a second; zw: metres it has blown, within the patterns' period
+  float haze[4];       // the scene's fog, x: density, y: start (the view halves every 1 / x metres after y); z, w: 0
+  float bolt[4];       // the last lightning: its foot from the camera; w: seconds since, or -1
+  float flash[4];      // x: the lightning's light now, 0-1; y: its number, for a hash; z, w: 0
   float car[kMaxCars][4][4];  // right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car)
   uint32_t cells[Cover::kCells * Cover::kCells / 16][4];
 };
-static_assert(sizeof(Wet) == 16 * (16 + 5 + 32 + 144));
+static_assert(sizeof(Wet) == 16 * (16 + 5 + 5 + 32 + 144));
+
+// The weather beside the rain, for Wet.
+struct Air {
+  float snow = 0.0f, white = 0.0f, storm = 0.0f;
+  float fog_density = 0.0f, fog_start = 0.0f;
+  float flash = 0.0f;
+  float bolt[3] = {};  // from the camera
+  float bolt_age = -1.0f;
+  uint32_t strike = 0;
+};
+inline void FillAir(Wet& w, const Air& air, const Fall& fall) {
+  const float gale = Smooth(3.0f, 12.0f, fall.wind);
+  const float values[5][4] = {{air.snow, air.white, gale, air.storm},
+                              {kWindWay[0] * fall.wind, kWindWay[1] * fall.wind, float(fall.blown[0]), float(fall.blown[1])},
+                              {air.fog_density, air.fog_start, 0.0f, 0.0f},
+                              {air.bolt[0], air.bolt[1], air.bolt[2], air.bolt_age},
+                              {air.flash, float(air.strike % 4096u), 0.0f, 0.0f}};
+  static_assert(offsetof(Wet, car) - offsetof(Wet, snow) == sizeof(values));
+  std::memcpy(w.snow, values, sizeof(values));
+}
 
 inline void FillWet(Wet& w, const Block& streaks, const Camera& camera, const Traffic& traffic,
                     const Cover& cover, float wet, float drops, float shelter, const Glass& glass, bool cockpit,

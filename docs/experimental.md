@@ -1,6 +1,6 @@
 # Experimental features
 
-The plan for the branch `experimental` (2026-12-25, from main a78fecb). Five features from the PC ports and rain. Everything here
+The plan for the branch `experimental` (2026-12-25, from main a78fecb). Five features from the PC ports and weather. Everything here
 is a setting on one new menu page, EXPERIMENTAL, off by default. With all of them off the picture and the speed stay main's.
 Costs are estimates until a line says "measured".
 
@@ -13,7 +13,7 @@ Costs are estimates until a line says "measured".
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
 | Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
 | Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | build 3, measured: 2-3 ms of GPU, 4-4.8 in a race; the next build about half to three quarters of that (estimate) |
+| Weather | `fh1_weather` = "off", "overcast", "rain", "storm", "snow", "blizzard", "changing", "winter" | both | ours | build 3, measured: 2-3 ms of GPU, 4-4.8 in a race; the next build about half to three quarters of that (estimate) |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
@@ -54,11 +54,37 @@ reflink copies: no disk space), never from main's.
 - Console, by the user, stock clocks 1020/460/1333: first everything off against v1.0.0 in the same spot (GPU ms, FPS), then each
   setting on its own, then all of them, on the base game and on TU4.
 
-## Rain
+## Weather
 
-One rain amount from 0 to 1 drives every layer, so a shower fades in and out as a whole (15 s). "on" holds it at 0.8; "changing"
-picks dry and wet hours from the game's own day and clock (38 % of the hours), so the same hour of the same day always has the same
-weather. The look only: grip does not change.
+A weather is seven amounts (`Look` in `fh1_rain_core.h`): cloud, rain, snow, storm, snow on the ground, how thick the air is, wind.
+Each fades on its own (15 s; the ground's snow 40-60 s), so any weather runs into any other. The look only: grip does not change.
+
+| Weather | Looks like | Is made of |
+|---|---|---|
+| Overcast | Soft grey daylight, no hard shadows, far hills pale | Constants of the game's own light, fog and sky. Nothing drawn |
+| Rain | A steady shower | The above and the rain's layers (below) at 0.8 |
+| Thunderstorm | Forza Horizon 2's: dark blue-grey clouds, slanting rain, lightning that lights the clouds and the land, thunder after it | Rain at 1.0, darker light, wind, a bolt and its glow in the sky for a second |
+| Snow | Large calm flakes, white verges and trees, grey tracks on the road, bright soft light | Ground snow and flakes. No wet road and no water on cars, the rain's two dearest layers |
+| Blizzard | Forza Horizon 3's Blizzard Mountain: a white-out at 130 m, flakes flying sideways, snow snaking over the road | The same with a gale: more flakes, thicker fog |
+| Changing | Clear, grey and wet hours, sometimes a storm | The game's own day and clock pick (38 % of the hours have a shower), so the same hour of the same day has the same weather |
+| Changing, winter | The same with snow; the ground stays white | |
+
+What costs nothing does most of the work: light, fog and sky are the game's own constants. The budget on the console, handheld: overcast
+0, snow and blizzard under the rain's cost (2 ms), a storm the rain's cost and nothing more between lightnings.
+
+| Part | File |
+|---|---|
+| Which weather, its amounts, the constants of every shader | `src/renderer/fh1_rain_core.h` |
+| Light and fog | `app/src/fh1_world_lighting.h`, `.cpp` |
+| Sky, clouds and sun | `src/renderer/fh1_weather_sky.h` |
+| When lightning strikes, its flash and thunder | `src/renderer/fh1_storm_core.h` |
+| Sounds | `app/src/fh1_rain_sound.h` (rain), `fh1_weather_sound.h` (wind, thunder) |
+| The pass, and the rain's layers | `src/renderer/fh1_dk_rain.cpp` |
+| Snow on the ground, flakes, lightning | `fh1_dk_snow_ground.cpp`, `fh1_dk_snowfall.cpp`, `fh1_dk_lightning.cpp` |
+
+Lightning keeps to at most three flashes in any second and never fills the screen with white (photosensitivity, WCAG 2.3.1).
+
+### The rain's layers
 
 | Layer | How | Where | Cost (estimate) |
 |---|---|---|---|
@@ -70,7 +96,7 @@ weather. The look only: grip does not change.
 | Wheel spray | 32 soft puffs behind each of the 8 nearest cars, from their speed | `kSprayVs` | 0.1-0.3 ms |
 | Drops on the lens | 64 small drops that show the picture bent; outside views only | `kLensVs` | under 0.1 ms |
 | Drops on the windscreen | Cockpit view only, instead of the lens: they run down, and up at speed. Drawn 1.3 m away, so the cabin hides them | `kGlassFs` | 0.8-1.5 ms, instead of the lens drops |
-| Sky | Constants of the game's own sky, cloud, sun and star shaders, changed for those draws only | `app/src/fh1_dk_graphics.cpp` (`CieloCubierto`) | none |
+| Sky | Constants of the game's own sky, cloud, sun and star shaders, changed for those draws only | `fh1_weather_sky.h`, `app/src/fh1_dk_graphics.cpp` (`CieloCubierto`) | none |
 | Sound | An 8 s loop made from noise and drops at the first shower (83 frames, a piece each), 3 MB of memory | `app/src/fh1_rain_sound.h` | two multiply-adds a sample on the audio thread |
 
 - **Draw point:** once a frame at the first copy after the sky draw, so before the HUD and the post effects. Depth test on, no depth
@@ -82,7 +108,8 @@ weather. The look only: grip does not change.
   the PC: `gpu_pipeline_bench --workload a` with the rain's shared values set has exactly one draw more a frame.
 - **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Density and start move together: the game's own fog can be dense from 1 km on. Values out of range are left alone.
 - **Off:** no draw, no shader compile, no memory, no sound; the light hook reads one setting a frame.
-- **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`). The call is weak: with another SDK the rain is silent.
+- **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`, `RexSwitchPlayAmbientOnce`). The calls are weak: with another SDK
+  the weather is silent.
 - **Measured on the console** (build 3, TU4, handheld, logs of 2026-12-25; the full-size road): rain 2.3-3.0 ms a frame on average, 4.2-4.8 in a race
   with 2400-2800 draws. The race took 35-37 ms of GPU and ran at 27 fps; free roam held 30 with 1-2 ms to spare.
 - **Shaders:** the thirteen rain shaders are compiled on the console by the compile thread when the setting is first on, not taken from

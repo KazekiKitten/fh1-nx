@@ -4,12 +4,14 @@
 // Hooks CTrackPresentation::SetAnimatedSettings (base sub_82D4F258, TU4 sub_82E114D8) and
 // CDynamicPost::Update (base sub_824F1AE0, TU4 sub_8255D848). Off by default ("console");
 // when off, no guest memory is read or written beyond the original calls.
-// Rain (fh1_rain) changes the same colours after it, and hands the amount and the light to the renderer.
+// Weather (fh1_weather) changes the same colours after it, and hands what it is like and the light to the renderer.
 
 #include "fh1_world_lighting.h"
 
 #include "fh1_rain_core.h"
 #include "fh1_rain_sound.h"
+#include "fh1_storm_core.h"
+#include "fh1_weather_sound.h"
 #include "fh1_tu4_addresses.h"
 #include "live/guest_memory_nx.h"
 #include "pinyon_shift_runtime_hooks.h"
@@ -29,9 +31,9 @@
 REXCVAR_DEFINE_STRING(fh1_world_lighting, "console", "FH1",
                       "World lighting: console (default, original colours) or realistic "
                       "(neutral daylight, less orange haze, lighter colour grading). Live");
-REXCVAR_DEFINE_STRING(fh1_rain, "off", "FH1",
-                      "Rain (experimental): off, on (steady rain) or changing (showers that come and go with the game's "
-                      "clock). The look only: grip does not change. Live");
+REXCVAR_DEFINE_STRING(fh1_weather, "off", "FH1",
+                      "Weather (experimental): off, overcast, rain, storm, snow, blizzard, changing (grey hours, showers and "
+                      "storms with the game's clock) or winter (the same with snow). The look only: grip does not change. Live");
 
 #if FH1_IS_TITLE_UPDATE_V4
 #define FH1_WL_SET_ANIMATED sub_82E114D8
@@ -48,8 +50,9 @@ REXCVAR_DEFINE_STRING(fh1_rain, "off", "FH1",
 extern "C" REX_FUNC(FH1_WL_ORIG_SET_ANIMATED);
 extern "C" REX_FUNC(FH1_WL_ORIG_POST_UPDATE);
 
-// The SDK's Switch audio output mixes the loop over the game's sound. Weak: with an SDK that has no such call the rain is silent.
-extern "C" __attribute__((weak)) void RexSwitchSetAmbientLoop(const float* stereo_48k, uint32_t frames, float volume);
+// The SDK's Switch audio output mixes these over the game's sound. Weak: with an SDK that has no such calls the weather is silent.
+extern "C" __attribute__((weak)) void RexSwitchSetAmbientLoop(uint32_t slot, const float* stereo_48k, uint32_t frames, float volume);
+extern "C" __attribute__((weak)) void RexSwitchPlayAmbientOnce(const float* stereo_48k, uint32_t frames, float volume);
 
 namespace {
 namespace wl = fh1nx::world_lighting;
@@ -114,41 +117,73 @@ void StoreColours(uint8_t* base, uint32_t p, const wl::Colours& c) {
 std::atomic<int> g_mode{int(wl::Mode::kConsole)};
 std::atomic<bool> g_logged{false};
 
-std::atomic<int> g_rain_mode{int(rain::Mode::kOff)};
-std::atomic<bool> g_rain_logged{false};
+std::atomic<int> g_weather_mode{int(rain::Mode::kOff)};
+std::atomic<bool> g_weather_logged{false};
 
-void SetRain(std::string_view value) {
+void SetWeather(std::string_view value) {
   const rain::Mode mode = rain::ParseMode(value);
-  g_rain_mode.store(int(mode), std::memory_order_relaxed);
+  g_weather_mode.store(int(mode), std::memory_order_relaxed);
+  rain::g_shared.layers.store(rain::LayersOf(mode), std::memory_order_relaxed);
   rain::g_shared.wanted.store(mode != rain::Mode::kOff, std::memory_order_relaxed);
 }
 
-// Called every frame while it rains; without the calls the sound fades out by itself.
-void PlayRain(float amount) {
-  if (!RexSwitchSetAmbientLoop) return;
-  static auto& loop = *new rain::SoundLoop;  // for good: the audio thread reads it
-  if (loop.Step()) RexSwitchSetAmbientLoop(loop.samples(), rain::SoundLoop::kFrames, amount);
+// Called every frame while there is weather; without the calls the loops fade out by themselves. Each sound is made when it is
+// first needed, a piece a frame, and kept for good: the audio thread reads it.
+void PlayWeather(const rain::Look& now, const rain::Storm& storm) {
+  if (!RexSwitchSetAmbientLoop || !RexSwitchPlayAmbientOnce) return;
+  // Under a roof only a little of what is outside is heard.
+  const float outside = 1.0f - 0.85f * rain::g_shared.shelter.load(std::memory_order_relaxed);
+  if (now.rain > 0.0f) {
+    static auto& loop = *new rain::SoundLoop;
+    if (loop.Step()) RexSwitchSetAmbientLoop(0, loop.samples(), rain::SoundLoop::kFrames, now.rain * outside);
+  }
+  const float gale = rain::Smooth(1.5f, 13.0f, rain::g_shared.wind.load(std::memory_order_relaxed));
+  if (now.snow > 0.0f || now.storm > 0.0f) {
+    static auto& loop = *new rain::WindLoop;
+    if (loop.Step()) RexSwitchSetAmbientLoop(1, loop.samples(), rain::WindLoop::kFrames, (0.12f + 0.88f * gale) * outside);
+  }
+  if (now.storm > 0.0f) {
+    static auto& close = *new rain::Thunder(rain::Thunder::kNear);
+    static auto& far_off = *new rain::Thunder(rain::Thunder::kFar);
+    const bool ready = close.Step() && far_off.Step();
+    if (ready && storm.thunder > 0.0f) {
+      RexSwitchPlayAmbientOnce((storm.near_ > 0.5f ? close : far_off).samples(), rain::Thunder::kFrames, storm.thunder * outside);
+    }
+  }
 }
 
-// The rain's amount now. The game sets its light once a frame, which is this clock's step.
-float StepRain() {
+// The weather now. The game sets its light once a frame, which is this clock's step. false: none.
+bool StepWeather(rain::Look& look) {
   static std::mutex lock;
   static rain::Weather weather;
+  static rain::Storm storm;
   static auto last = std::chrono::steady_clock::now();
-  const auto mode = rain::Mode(g_rain_mode.load(std::memory_order_relaxed));
-  if (mode == rain::Mode::kOff && rain::g_shared.amount.load(std::memory_order_relaxed) == 0.0f &&
-      rain::g_shared.wet.load(std::memory_order_relaxed) == 0.0f) {
-    return 0.0f;
-  }
+  const auto mode = rain::Mode(g_weather_mode.load(std::memory_order_relaxed));
+  rain::Shared& shared = rain::g_shared;
+  if (mode == rain::Mode::kOff && shared.cloud.load(std::memory_order_relaxed) == 0.0f) return false;
   const std::lock_guard guard(lock);
   const auto now = std::chrono::steady_clock::now();
-  const float amount = weather.Step(mode, PinyonShiftGameSecondsOfDay(), std::chrono::duration<float>(now - last).count());
+  const float dt = std::chrono::duration<float>(now - last).count();
+  weather.Step(mode, PinyonShiftGameSecondsOfDay(), dt);
   last = now;
-  rain::g_shared.amount.store(amount, std::memory_order_relaxed);
-  rain::g_shared.wet.store(weather.wet, std::memory_order_relaxed);
-  // Under a roof only a little of the rain outside is heard.
-  if (amount > 0.0f) PlayRain(amount * (1.0f - 0.85f * rain::g_shared.shelter.load(std::memory_order_relaxed)));
-  return amount;
+  look = weather.now;
+  storm.Step(look.storm, std::clamp(dt, 0.0f, 0.25f));
+  const auto set = [](auto& to, auto v) { to.store(v, std::memory_order_relaxed); };
+  set(shared.cloud, look.cloud);
+  set(shared.amount, look.rain);
+  set(shared.snow, look.snow);
+  set(shared.storm, look.storm);
+  set(shared.white, look.white);
+  set(shared.wind, weather.Gust());
+  set(shared.wet, weather.wet);
+  set(shared.flash, storm.flash);
+  set(shared.strike_age, storm.age);
+  set(shared.strike, storm.strike);
+  if (look.cloud > 0.0f || look.white > 0.0f) {
+    PlayWeather(look, storm);
+    return true;
+  }
+  return false;
 }
 
 wl::Mode CurrentMode() { return wl::Mode(g_mode.load(std::memory_order_relaxed)); }
@@ -159,10 +194,10 @@ void InitOnce() {
     g_mode.store(int(wl::ParseMode(value)), std::memory_order_relaxed);
     REXLOG_INFO("[world-lighting] mode: {}", value);
   });
-  SetRain(REXCVAR_GET(fh1_rain));
-  rex::cvar::RegisterChangeCallback("fh1_rain", [](std::string_view, std::string_view value) {
-    SetRain(value);
-    REXLOG_INFO("[rain] mode: {}", value);
+  SetWeather(REXCVAR_GET(fh1_weather));
+  rex::cvar::RegisterChangeCallback("fh1_weather", [](std::string_view, std::string_view value) {
+    SetWeather(value);
+    REXLOG_INFO("[weather] mode: {}", value);
   });
 }
 
@@ -171,32 +206,38 @@ void Init() {
   std::call_once(once, InitOnce);
 }
 
-void ApplyRain(uint8_t* base, uint32_t presentation, wl::Colours& c, float amount) {
-  const wl::Rgb air = wl::OvercastAir(c);
-  rain::g_shared.air[0].store(air.r, std::memory_order_relaxed);
-  rain::g_shared.air[1].store(air.g, std::memory_order_relaxed);
-  rain::g_shared.air[2].store(air.b, std::memory_order_relaxed);
-  c = wl::Rain(c, rain::Overcast(amount));
+void ApplyWeather(uint8_t* base, uint32_t presentation, wl::Colours& c, const rain::Look& look) {
+  rain::Shared& shared = rain::g_shared;
+  const float flash = shared.flash.load(std::memory_order_relaxed) * (1.0f - shared.shelter.load(std::memory_order_relaxed));
+  const wl::Weather weather{look.cloud, look.storm, look.snow, look.white, flash};
+  const wl::Rgb air = wl::OvercastAir(c, weather);
+  shared.air[0].store(air.r, std::memory_order_relaxed);
+  shared.air[1].store(air.g, std::memory_order_relaxed);
+  shared.air[2].store(air.b, std::memory_order_relaxed);
+  c = wl::Weathered(c, weather);
   const float density = LoadF(base, presentation + wl::kFogDensity);
   const float start = LoadF(base, presentation + wl::kFogStart);
   // What the game's own time-of-day file gives (0.0003 from 993 m, 0.03 from 1000 m); anything else is not that block.
   const bool known = density >= 0.0f && density < 0.1f && start >= 0.0f && start < 50000.0f;
   if (known) {
-    const wl::FogRange fog = wl::RainFog({density, start}, rain::Overcast(amount), amount);
+    const wl::FogRange fog = wl::WeatherFog({density, start}, look.cloud, look.thick);
     StoreF(base, presentation + wl::kFogDensity, fog.density);
     StoreF(base, presentation + wl::kFogStart, fog.start);
+    shared.fog_density.store(fog.density, std::memory_order_relaxed);
+    shared.fog_start.store(fog.start, std::memory_order_relaxed);
   }
-  if (!g_rain_logged.exchange(true, std::memory_order_relaxed)) {
-    REXLOG_INFO("[rain] amount {:.2f}, light ({:.3f}, {:.3f}, {:.3f}), fog density {:.5f} start {:.0f} m{}", amount, air.r,
-                air.g, air.b, density, start, known ? "" : " (not as expected: fog left as it is)");
+  if (!g_weather_logged.exchange(true, std::memory_order_relaxed)) {
+    REXLOG_INFO("[weather] cloud {:.2f} rain {:.2f} snow {:.2f} storm {:.2f}, light ({:.3f}, {:.3f}, {:.3f}), fog density {:.5f} "
+                "start {:.0f} m{}", look.cloud, look.rain, look.snow, look.storm, air.r, air.g, air.b, density, start,
+                known ? "" : " (not as expected: fog left as it is)");
   }
 }
 
-void Apply(uint8_t* base, uint32_t presentation, wl::Mode mode, float amount) {
+void Apply(uint8_t* base, uint32_t presentation, wl::Mode mode, const rain::Look* look) {
   const wl::Colours before = LoadColours(base, presentation);
   wl::Colours after = before;
   if (mode == wl::Mode::kRealistic) after = wl::Realistic(after);
-  if (amount > 0.0f) ApplyRain(base, presentation, after, amount);
+  if (look) ApplyWeather(base, presentation, after, *look);
   StoreColours(base, presentation, after);
   if (!g_logged.exchange(true, std::memory_order_relaxed)) {
     REXLOG_INFO("[world-lighting] sun ({:.3f}, {:.3f}, {:.3f}) -> ({:.3f}, {:.3f}, {:.3f}); "
@@ -218,8 +259,9 @@ extern "C" REX_FUNC(FH1_WL_SET_ANIMATED) {
   Init();
   if (!presentation) return;
   const wl::Mode mode = CurrentMode();
-  const float amount = StepRain();
-  if (mode != wl::Mode::kConsole || amount > 0.0f) Apply(base, presentation, mode, amount);
+  rain::Look look;
+  const bool weather = StepWeather(look);
+  if (mode != wl::Mode::kConsole || weather) Apply(base, presentation, mode, weather ? &look : nullptr);
 }
 
 extern "C" REX_FUNC(FH1_WL_POST_UPDATE) {

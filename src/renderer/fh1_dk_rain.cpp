@@ -1,4 +1,4 @@
-// FH1-nx: what the rain draws (fh1_rain; the logic is in fh1_rain_core.h, the plan in docs/experimental.md): the wet road, the
+// FH1-nx: the weather's pass and what the rain draws (fh1_weather; the logic is in fh1_rain_core.h, the plan in docs/experimental.md): the wet road, the
 // water on the cars, splashes, the wheels' spray, the falling streaks, and drops on the lens or, in the cockpit, on the
 // windscreen. All of it at the end of the scene pass, before the game resolves it: the scene's own depth hides what is behind
 // something, its stencil says what is road and what is a car, and the game's bloom, blur and grading treat it like the rest of
@@ -14,61 +14,11 @@
 #include <rex/logging.h>
 
 #include "fh1_dk_render.h"
+#include "fh1_dk_weather.h"
 #include "fh1_rain_core.h"
 
 namespace {
-
-// What every shader below starts with: the constants (rain::Wet), the cover map and a hash.
-constexpr const char* kCommon = R"(#version 460
-layout(std140, binding = 0) uniform Rain {
-  vec4 right, up, forward;
-  vec4 low, box;
-  vec4 offset[4];
-  vec4 streak[4];
-  vec4 colour, lamps, half_screen;
-  vec4 ray_right, ray_up, world, cover, view;
-  vec4 car[32];
-  uvec4 cells[144];
-} u;
-#define TIME u.ray_right.w
-#define WET u.ray_up.w
-#define DROPS u.world.w
-
-float Cell(ivec2 c) {
-  if (any(lessThan(c, ivec2(0))) || any(greaterThan(c, ivec2(47)))) return 0.0;
-  int i = c.y * 48 + c.x;
-  return float((u.cells[i >> 4][(i >> 2) & 3] >> uint((i & 3) << 3)) & 255u) * (1.0 / 255.0);
-}
-// How much of a roof is over a place (x and z from the camera).
-float Roof(vec2 p) {
-  return u.cover.w == 0.0 ? 0.0 : Cell(ivec2(floor((p - u.cover.xy) * u.cover.z)));
-}
-float RoofSmooth(vec2 p) {
-  if (u.cover.w == 0.0) return 0.0;
-  vec2 g = (p - u.cover.xy) * u.cover.z - 0.5;
-  ivec2 c = ivec2(floor(g));
-  vec2 f = g - vec2(c);
-  return mix(mix(Cell(c), Cell(c + ivec2(1, 0)), f.x), mix(Cell(c + ivec2(0, 1)), Cell(c + ivec2(1, 1)), f.x), f.y);
-}
-vec3 Hash(ivec3 v) {  // PCG 3D
-  uvec3 h = uvec3(v) * 1664525u + 1013904223u;
-  h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
-  h ^= h >> 16u;
-  h.x += h.y * h.z; h.y += h.z * h.x; h.z += h.x * h.y;
-  return vec3(h >> 8u) * (1.0 / 16777216.0);
-}
-// The pixel shaders' own: a third of the instructions, good enough for small whole numbers.
-vec3 Grain(vec2 c, float salt) {
-  vec3 k = vec3(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)), dot(c, vec2(419.2, 371.9))) + salt;
-  return fract(sin(k) * 43758.547);
-}
-vec4 Clip(vec3 p) {
-  float w = dot(u.forward.xyz, p);
-  return vec4(dot(u.right.xyz, p), dot(u.up.xyz, p), w - u.forward.w, w);
-}
-vec2 Place(vec4 clip) { return vec2(0.5, 0.5) + vec2(0.5, -0.5) * clip.xy / clip.w; }  // on the picture, 0 to 1
-#line 1
-)";
+using fh1::nativo::clima::kCommon;
 
 constexpr const char* kStreakVs = R"(
 layout(location = 0) out vec2 across;
@@ -596,17 +546,47 @@ void main() {
 
 namespace fh1::nativo {
 
-bool RenderDk::CrearShadersLluvia() {
-  if (lluvia_shaders_ != 0) {
-    return lluvia_shaders_ > 0;
+// Has a group of shaders made by the compile thread. false until they are all ready, or for good if one fails.
+bool RenderDk::CompilarClima(ShadersClima& g, std::span<const ParteClima> partes, const char* nombre) {
+  if (g.estado != 0) {
+    return g.estado > 0;
   }
+  if (!g.taller) {
+    g.taller = std::make_shared<ShadersClima::Taller>();
+    g.taller->hechos.resize(partes.size());
+    for (size_t i = 0; i < partes.size(); ++i) {
+      std::string glsl;
+      for (const char* parte : partes[i].glsl) glsl += parte;
+      compilador_.Encolar(partes[i].vertices, std::move(glsl), [taller = g.taller, i](deko::Compilador::Resultado r) {
+        const std::lock_guard guardia(taller->candado);
+        taller->hechos[i] = std::move(r);
+        ++taller->cuantos;
+      });
+    }
+    return false;
+  }
+  const std::lock_guard guardia(g.taller->candado);
+  if (g.taller->cuantos < partes.size()) {
+    return false;
+  }
+  g.estado = 1;
+  for (size_t i = 0; i < partes.size(); ++i) {
+    const deko::Compilador::Resultado& r = g.taller->hechos[i];
+    if (!r.ok || !nucleo_.CargarShader(*partes[i].shader, r.dksh, nombre)) {
+      REXLOG_ERROR("[weather] {}: could not make shader {}, so none of it is drawn: {}", nombre, i, r.log);
+      g.estado = -1;
+    }
+  }
+  g.taller->hechos.clear();
+  if (g.estado > 0) {
+    REXLOG_INFO("[weather] {}: shaders ready at frame {}", nombre, fotograma_);
+  }
+  return g.estado > 0;
+}
+
+bool RenderDk::CrearShadersLluvia() {
   LluviaDk& l = lluvia_;
-  struct Parte {
-    DkShader* shader;
-    bool vertices;
-    std::initializer_list<const char*> glsl;
-  };
-  const Parte partes[] = {
+  const ParteClima partes[] = {
       {&l.vs_gota, true, {kCommon, kStreakVs}},        {&l.fs_gota, false, {kStreakFs}},
       {&l.vs_entero, true, {kCommon, kFullVs}},        {&l.fs_calzada, false, {kCommon, kRoadFs}},
       {&l.fs_agua, false, {kCommon, kWaterFs}},
@@ -615,43 +595,25 @@ bool RenderDk::CrearShadersLluvia() {
       {&l.fs_estela, false, {kCommon, kSprayFs}},      {&l.vs_lente, true, {kCommon, kLensVs}},
       {&l.fs_lente, false, {kCommon, kLensFs}},        {&l.fs_parabrisas, false, {kCommon, kDrops, kGlassFs}},
   };
-  if (!l.taller) {
-    l.taller = std::make_shared<LluviaDk::Taller>();
-    l.taller->hechos.resize(std::size(partes));
-    for (size_t i = 0; i < std::size(partes); ++i) {
-      std::string glsl;
-      for (const char* parte : partes[i].glsl) glsl += parte;
-      compilador_.Encolar(partes[i].vertices, std::move(glsl), [taller = l.taller, i](deko::Compilador::Resultado r) {
-        const std::lock_guard guardia(taller->candado);
-        taller->hechos[i] = std::move(r);
-        ++taller->cuantos;
-      });
-    }
-    return false;
-  }
-  const std::lock_guard guardia(l.taller->candado);
-  if (l.taller->cuantos < std::size(partes)) {
-    return false;
-  }
-  lluvia_shaders_ = 1;
-  for (size_t i = 0; i < std::size(partes); ++i) {
-    const deko::Compilador::Resultado& r = l.taller->hechos[i];
-    if (!r.ok || !nucleo_.CargarShader(*partes[i].shader, r.dksh, "rain")) {
-      REXLOG_ERROR("[rain] could not make shader {}, so no rain is drawn: {}", i, r.log);
-      lluvia_shaders_ = -1;
-    }
-  }
-  l.taller->hechos.clear();
-  if (lluvia_shaders_ > 0) {
-    REXLOG_INFO("[rain] shaders ready at frame {}", fotograma_);
-  }
-  return lluvia_shaders_ > 0;
+  return CompilarClima(l.shaders, partes, "rain");
 }
 
 // The sky's draw in a screen-sized pass (Dibujar): this pass shows the outdoors, so it gets rain when it ends.
 void RenderDk::AnotarCieloLluvia(const uint32_t* registros, const uint64_t claves[5], uint32_t pitch) {
-  if (pitch != 1280 || !claves[0] || !claves[4] || !rain::g_shared.wanted.load(std::memory_order_relaxed) ||
-      !CrearShadersLluvia()) {  // made with the setting on, not when the first shower starts
+  if (pitch != 1280 || !claves[0] || !claves[4] || !rain::g_shared.wanted.load(std::memory_order_relaxed)) {
+    return;
+  }
+  // Made with the setting on, not when the first shower starts. The rain's are the base of the others.
+  const uint32_t capas = rain::g_shared.layers.load(std::memory_order_relaxed);
+  const bool lista = capas ? CrearShadersLluvia() : lluvia_.shaders.estado > 0;
+  if (capas & rain::kSnowLayers) {
+    CrearShadersSuelo();
+    CrearShadersCopos();
+  }
+  if (capas & rain::kStormLayers) {
+    CrearShadersRayo();
+  }
+  if (!lista) {
     return;
   }
   lluvia_registros_ = registros;
@@ -695,6 +657,38 @@ const ImagenDk* RenderDk::EscenaAnteriorLluvia() {
   return sirve ? &r.imagen : nullptr;
 }
 
+// One layer. Three vertices are a triangle over the whole picture, more are quads.
+void RenderDk::PaseClima::Pintar(const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, Estencil estencil,
+                                 Mezcla mezcla) const {
+  DkBlendState bs;
+  dkBlendStateDefaults(&bs);
+  dkBlendStateSetFactors(&bs, mezcla == Mezcla::kAlfa ? DkBlendFactor_SrcAlpha : DkBlendFactor_One,
+                         mezcla == Mezcla::kAlfa    ? DkBlendFactor_InvSrcAlpha
+                         : mezcla == Mezcla::kSuma  ? DkBlendFactor_SrcAlpha
+                         : mezcla == Mezcla::kDoble ? DkBlendFactor_Src1Color
+                                                    : DkBlendFactor_One,
+                         DkBlendFactor_Zero, DkBlendFactor_One);
+  DkDepthStencilState ds;
+  dkDepthStencilStateDefaults(&ds);
+  ds.depthTestEnable = prueba != Z::kNada;
+  ds.depthWriteEnable = false;
+  // The scene's depth is 1 at the near plane and 0 in the sky.
+  ds.depthCompareOp = prueba == Z::kDetras ? DkCompareOp_Lequal : DkCompareOp_Gequal;
+  ds.stencilTestEnable = estencil.bits != 0;
+  if (estencil.bits) {
+    ds.stencilFrontFailOp = ds.stencilFrontPassOp = ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
+    ds.stencilBackFailOp = ds.stencilBackPassOp = ds.stencilBackDepthFailOp = DkStencilOp_Keep;
+    ds.stencilFrontCompareOp = ds.stencilBackCompareOp = estencil.igual ? DkCompareOp_Equal : DkCompareOp_NotEqual;
+    dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, 0, uint8_t(estencil.valor), uint8_t(estencil.bits));
+  }
+  dkCmdBufSetViewports(cmd, 0, vertices == 3 ? &vp_entera : &vp, 1);
+  dkCmdBufBindBlendState(cmd, 0, &bs);
+  dkCmdBufBindDepthStencilState(cmd, &ds);
+  const DkShader* shaders[2] = {&vs, &fs};
+  dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+  dkCmdBufDraw(cmd, vertices == 3 ? DkPrimitive_Triangles : DkPrimitive_Quads, vertices, 1, 0, 0);
+}
+
 // Copiar, before the first resolve after the sky: everything of the scene is drawn.
 void RenderDk::DibujarLluvia() {
   const uint32_t* const registros = lluvia_registros_;
@@ -714,15 +708,42 @@ void RenderDk::DibujarLluvia() {
     l.trafico.Clear();
     return;
   }
+  const rain::Shared& tiempo = rain::g_shared;
+  const float mojado = tiempo.wet.load(std::memory_order_relaxed);
+  const float lluvia = tiempo.amount.load(std::memory_order_relaxed);
+  const float gotas = rain::Drops(lluvia);
+  rain::Air aire_del_tiempo;
+  aire_del_tiempo.snow = tiempo.snow.load(std::memory_order_relaxed);
+  aire_del_tiempo.white = tiempo.white.load(std::memory_order_relaxed);
+  aire_del_tiempo.storm = tiempo.storm.load(std::memory_order_relaxed);
   const double paso = double(ahora - lluvia_ns_) / 1e9;
   lluvia_ns_ = ahora;
+  lluvia_caida_.wind = tiempo.wind.load(std::memory_order_relaxed);
+  lluvia_caida_.snowy = aire_del_tiempo.snow > 0.0f ? aire_del_tiempo.snow / (aire_del_tiempo.snow + lluvia) : 0.0f;
   lluvia_caida_.Step(camara.position, paso);
   l.trafico.Step(paso);
   l.cristal.Step(lluvia_caida_.Speed(), paso);
   l.segundos += std::clamp(paso, 0.0, 0.1);
-  const float mojado = rain::g_shared.wet.load(std::memory_order_relaxed);
-  const float gotas = rain::Drops(rain::g_shared.amount.load(std::memory_order_relaxed));
-  if ((gotas <= 0.0f && mojado < 0.02f) || oclusion_.Abierta() ||
+  // Where the last lightning stands: chosen from where the camera looked when it struck.
+  aire_del_tiempo.strike = tiempo.strike.load(std::memory_order_relaxed);
+  if (aire_del_tiempo.strike != l.rayo) {
+    l.rayo = aire_del_tiempo.strike;
+    const rain::Bolt rayo = rain::BoltOf(l.rayo);
+    const float giro = std::atan2(camara.forward[0], camara.forward[2]) + rayo.bearing;
+    l.rayo_pie[0] = camara.position[0] + double(rayo.distance * std::sin(giro));
+    l.rayo_pie[1] = camara.position[1];
+    l.rayo_pie[2] = camara.position[2] + double(rayo.distance * std::cos(giro));
+  }
+  const float edad = tiempo.strike_age.load(std::memory_order_relaxed);
+  if (l.rayo && edad < 2.0f) {
+    aire_del_tiempo.bolt_age = edad;
+    aire_del_tiempo.flash = tiempo.flash.load(std::memory_order_relaxed);
+    for (uint32_t c = 0; c < 3; ++c) aire_del_tiempo.bolt[c] = float(l.rayo_pie[c] - camara.position[c]);
+  }
+  aire_del_tiempo.fog_density = tiempo.fog_density.load(std::memory_order_relaxed);
+  aire_del_tiempo.fog_start = tiempo.fog_start.load(std::memory_order_relaxed);
+  const bool hay_nieve = aire_del_tiempo.snow > 0.0f || aire_del_tiempo.white > 0.01f;
+  if ((gotas <= 0.0f && mojado < 0.02f && !hay_nieve && aire_del_tiempo.bolt_age < 0.0f) || oclusion_.Abierta() ||
       ((!g_.pase_valido || !std::equal(lluvia_claves_, lluvia_claves_ + 5, g_.pase)) &&
        !EmpezarPase(lluvia_claves_, 1280, nullptr, 0, nullptr, 0))) {
     l.trafico.Clear();
@@ -746,6 +767,7 @@ void RenderDk::DibujarLluvia() {
     rain::FillWet(*reinterpret_cast<rain::Wet*>(l.bloque), rain::MakeBlock(camara, lluvia_caida_, aire, ancho, alto), camara,
                   l.trafico, rain::g_shared.cover, mojado, gotas,
                   rain::g_shared.shelter.load(std::memory_order_relaxed), l.cristal, camara_del_juego == 2, l.segundos);
+    rain::FillAir(*reinterpret_cast<rain::Wet*>(l.bloque), aire_del_tiempo, lluvia_caida_);
   }
   const uint32_t coches = l.trafico.count;
   l.trafico.Clear();
@@ -794,33 +816,16 @@ void RenderDk::DibujarLluvia() {
     dkCmdBufBindTextures(cmd, DkStage_Fragment, 0, texturas, 3);
     dkCmdBufBindTexture(cmd, DkStage_Vertex, 0, texturas[1]);
   }
-  // One layer. estencil: 0 none; otherwise the bits to look at, equal to `ref` or, with ref 0, not zero.
-  enum class Z : uint8_t { kNada, kEscena };
-  const auto pintar = [&](const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, uint32_t estencil, uint32_t ref,
-                          bool suma) {
-    DkBlendState bs;
-    dkBlendStateDefaults(&bs);
-    dkBlendStateSetFactors(&bs, suma ? DkBlendFactor_One : DkBlendFactor_SrcAlpha,
-                           suma ? DkBlendFactor_SrcAlpha : DkBlendFactor_InvSrcAlpha, DkBlendFactor_Zero, DkBlendFactor_One);
-    DkDepthStencilState ds;
-    dkDepthStencilStateDefaults(&ds);
-    ds.depthTestEnable = prueba == Z::kEscena;
-    ds.depthWriteEnable = false;
-    ds.depthCompareOp = DkCompareOp_Gequal;  // the scene's depth is 1 at the near plane
-    ds.stencilTestEnable = estencil != 0;
-    if (estencil) {
-      ds.stencilFrontFailOp = ds.stencilFrontPassOp = ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
-      ds.stencilBackFailOp = ds.stencilBackPassOp = ds.stencilBackDepthFailOp = DkStencilOp_Keep;
-      ds.stencilFrontCompareOp = ds.stencilBackCompareOp = ref ? DkCompareOp_Equal : DkCompareOp_NotEqual;
-      dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, 0, uint8_t(ref), uint8_t(estencil));
-    }
-    dkCmdBufSetViewports(cmd, 0, vertices == 3 ? &vp_entera : &vp, 1);
-    dkCmdBufBindBlendState(cmd, 0, &bs);
-    dkCmdBufBindDepthStencilState(cmd, &ds);
-    const DkShader* shaders[2] = {&vs, &fs};
-    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
-    dkCmdBufDraw(cmd, vertices == 3 ? DkPrimitive_Triangles : DkPrimitive_Quads, vertices, 1, 0, 0);
-  };
+  PaseClima pase;
+  pase.cmd = cmd;
+  pase.vp = vp;
+  pase.vp_entera = vp_entera;
+  pase.con_z = con_z;
+  pase.escena = escena;
+  pase.coches = coches;
+  pase.aire = aire_del_tiempo;
+  using Z = PaseClima::Z;
+  using Mezcla = PaseClima::Mezcla;
   // The wet road's two images, a quarter of the scene's pixels, and the scene's targets again.
   const auto calcular_agua = [&] {
     const uint32_t w = (uint32_t(ancho) + 1) / 2, h = (uint32_t(alto) + 1) / 2;
@@ -882,27 +887,36 @@ void RenderDk::DibujarLluvia() {
   const bool dentro = camara_del_juego == 2;
   const bool hay_agua = con_z && mojado >= 0.02f;
   if (hay_agua && escena && calcular_agua()) {
-    pintar(l.vs_entero, l.fs_agua, 3, Z::kNada, rain::kRoadStencil | rain::kCarStencil, rain::kRoadStencil, true);
+    pase.Pintar(l.vs_entero, l.fs_agua, 3, Z::kNada, {rain::kRoadStencil | rain::kCarStencil, rain::kRoadStencil}, Mezcla::kSuma);
+  }
+  if (con_z && aire_del_tiempo.white > 0.01f && l.suelo.estado > 0) {
+    PintarSuelo(pase);
+  }
+  if (aire_del_tiempo.bolt_age >= 0.0f && l.relampago.estado > 0) {
+    PintarRayo(pase);
   }
   if (hay_agua && coches) {
-    pintar(l.vs_entero, l.fs_coche, 3, Z::kNada, rain::kCarStencil, 0, false);
+    pase.Pintar(l.vs_entero, l.fs_coche, 3, Z::kNada, {rain::kCarStencil, 0, false}, Mezcla::kAlfa);
   }
   const uint32_t salpicaduras = con_z ? uint32_t(float(rain::kMaxSplashes) * gotas) : 0;
   if (salpicaduras) {
-    pintar(l.vs_salpicadura, l.fs_salpicadura, salpicaduras * 4, Z::kEscena, 0, 0, false);
+    pase.Pintar(l.vs_salpicadura, l.fs_salpicadura, salpicaduras * 4, Z::kEscena, {}, Mezcla::kAlfa);
   }
-  if (hay_agua && coches) {
-    pintar(l.vs_estela, l.fs_estela, coches * rain::kSprayPuffs * 4, Z::kEscena, 0, 0, false);
+  if ((hay_agua || (con_z && aire_del_tiempo.white > 0.05f)) && coches) {
+    pase.Pintar(l.vs_estela, l.fs_estela, coches * rain::kSprayPuffs * 4, Z::kEscena, {}, Mezcla::kAlfa);
   }
   const uint32_t rayas = uint32_t(float(rain::kMaxStreaks) * gotas);
   if (rayas) {
-    pintar(l.vs_gota, l.fs_gota, rayas * 4, Z::kEscena, 0, 0, false);
+    pase.Pintar(l.vs_gota, l.fs_gota, rayas * 4, Z::kEscena, {}, Mezcla::kAlfa);
   }
-  if (gotas > 0.0f && escena) {
+  if (aire_del_tiempo.snow > 0.0f && l.copos.estado > 0) {
+    PintarCopos(pase);
+  }
+  if ((gotas > 0.0f || aire_del_tiempo.snow > 0.0f) && escena) {
     if (dentro) {
-      pintar(l.vs_entero, l.fs_parabrisas, 3, Z::kEscena, 0, 0, false);
+      pase.Pintar(l.vs_entero, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
     } else {
-      pintar(l.vs_lente, l.fs_lente, rain::kLensDrops * 4, Z::kNada, 0, 0, false);
+      pase.Pintar(l.vs_lente, l.fs_lente, rain::kLensDrops * 4, Z::kNada, {}, Mezcla::kAlfa);
     }
   }
   MarcarGpu(categoria_pase_);
@@ -914,7 +928,7 @@ void RenderDk::DibujarLluvia() {
   OlvidarEstado();
   if (!lluvia_anotada_) {
     lluvia_anotada_ = true;
-    REXLOG_INFO("[rain] first rain at frame {}: {} streaks, {} splashes, {} cars, wet {:.2f}, game camera {}, last picture {}, "
+    REXLOG_INFO("[weather] first drawn at frame {}: {} streaks, {} splashes, {} cars, wet {:.2f}, game camera {}, last picture {}, "
                 "camera {:.1f} {:.1f} {:.1f}, projection {:.3f} {:.3f}, near {:.3f}, air {:.3f} {:.3f} {:.3f}, {}x{}, {} samples",
                 fotograma_, rayas, salpicaduras, coches, mojado, camara_del_juego, escena ? "yes" : "no", camara.position[0],
                 camara.position[1], camara.position[2], camara.px, camara.py, camara.near_plane, aire[0], aire[1], aire[2],

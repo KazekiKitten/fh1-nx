@@ -3636,7 +3636,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
   }
   EmitirCieloPendiente();  // a resolve reads the pass's target: the deferred sky goes in first
   if (lluvia_registros_) [[unlikely]] {
-    DibujarLluvia();  // fh1_rain: the last thing in the scene
+    DibujarLluvia();  // fh1_weather: the last thing in the scene
   }
   const uint32_t control = reg.rb_copy_control;
   seleccion_muestras_ = (control >> 4) & 0x7;  // fh1_msaa: the sample select (Copiar3D's multisampled copies)
@@ -3859,7 +3859,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // a linear blit, as the Vulkan path does; otherwise it is copied texel for texel.
       if (lluvia_.espera_escena && y0 == 0 && resuelta->imagen.ancho == 1280) [[unlikely]] {
         lluvia_.espera_escena = false;
-        lluvia_.escena_base = base_resuelta;  // fh1_rain: next frame's reflections
+        lluvia_.escena_base = base_resuelta;  // fh1_weather: next frame's reflections
       }
       const bool ms = destino_render->muestras > 1;  // fh1_msaa: read by Copiar3D's multisampled shader only
       if (fy1 > int32_t(destino_render->alto)) {

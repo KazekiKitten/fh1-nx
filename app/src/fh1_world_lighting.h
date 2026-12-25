@@ -102,19 +102,26 @@ inline Colours Realistic(Colours c) {
   return {sun, sky, ground, Fog(c.fog, sky), Fog(c.scatter, sky)};
 }
 
-// ---- Rain (fh1_rain, docs/experimental.md). It works on the colours the game would show, realistic or not, so rain has the
-// right light at noon, at dusk and at night. `overcast` from 0 to 1.
+// ---- Weather (fh1_weather, docs/experimental.md). It works on the colours the game would show, realistic or not, so each weather
+// has the right light at noon, at dusk and at night.
+
+// How much of what there is, each 0 to 1 (fh1::rain::Look).
+struct Weather {
+  float cloud = 0.0f, storm = 0.0f, snow = 0.0f, white = 0.0f, flash = 0.0f;
+};
 
 inline Rgb Mix(Rgb a, Rgb b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
 
 // The light of an overcast sky: what is left of the sun comes from all of it, a little blue.
-inline Rgb OvercastAir(const Colours& c) {
+inline Rgb OvercastAir(const Colours& c, const Weather& weather) {
+  (void)weather;
   const float l = 0.72f * Luma(c.sky) + 0.30f * Luma(c.sun);
   return {0.93f * l, 1.0f * l, 1.08f * l};
 }
 
-inline Colours Rain(const Colours& c, float overcast) {
-  const Rgb air = OvercastAir(c);
+inline Colours Weathered(const Colours& c, const Weather& weather) {
+  const float overcast = weather.cloud;
+  const Rgb air = OvercastAir(c, weather);
   const float sun = 0.09f * Luma(c.sun);  // no shadows to speak of
   const float ground = 0.55f * Luma(c.ground) + 0.05f * Luma(c.sun);
   return {Mix(c.sun, {sun, sun, sun}, overcast), Mix(c.sky, air, overcast),
@@ -122,15 +129,15 @@ inline Colours Rain(const Colours& c, float overcast) {
           Mix(c.scatter, air, overcast)};  // no glow around the sun
 }
 
-// Rain in the air: it starts at the car, and heavy rain halves the view every 380 m. The game's own fog can be denser but start
+// Rain or snow in the air: it starts at the car, and the view halves every 1 / `thick` metres (heavy rain: 380 m). The game's own fog can be denser but start
 // a kilometre away, so both values move together (`overcast` from 0 to 1): one alone would put a wall in front of the car.
 struct FogRange {
   float density, start;
 };
-inline FogRange RainFog(FogRange game, float overcast, float amount) {
+inline FogRange WeatherFog(FogRange game, float overcast, float thick) {
   constexpr float kStart = 15.0f;
-  const float wet = amount / 380.0f;
-  // Where the view halves: a place that is foggier than the rain keeps its own fog.
+  const float wet = thick;
+  // Where the view halves: a place that is foggier than the weather keeps its own fog.
   if (wet <= 0.0f || (game.density > 0.0f && game.start + 1.0f / game.density <= kStart + 1.0f / wet)) return game;
   return {game.density + (wet - game.density) * overcast, game.start + (kStart - game.start) * overcast};
 }

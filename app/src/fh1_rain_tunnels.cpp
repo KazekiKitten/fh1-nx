@@ -1,4 +1,4 @@
-// FH1-nx: rain (fh1_rain): where there is a roof, and which camera the game is showing.
+// FH1-nx: rain (fh1_weather): where there is a roof, and which camera the game is showing.
 //
 // The game's own reverb knows both: COpenWorldReverb::Update (base sub_82B9B668, TU4 sub_82C59DC8, the same fields) gets the
 // camera each frame and holds the zones of the loaded part of the map: height bands with triangles seen from above, each corner

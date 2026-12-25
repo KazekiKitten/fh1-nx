@@ -3559,9 +3559,9 @@ void RenderDk::RefrescarCalientes() {
   if (huella_ps == rain::kSkyPs) [[unlikely]] {
     AnotarCieloLluvia(r, claves, pitch);
   }
-  // fh1_rain: this draw is of the scene, and the stencil it writes gets the road's bit (8) or is not to see it (16).
+  // fh1_weather: this draw is of the scene, and the stencil it writes gets the road's bit (8) or is not to see it (16).
   uint32_t estencil_lluvia = 0;
-  if (lluvia_shaders_ > 0 && pitch == 1280 && claves[0] && claves[4] &&
+  if (lluvia_.shaders.estado > 0 && pitch == 1280 && claves[0] && claves[4] &&
       rain::g_shared.wanted.load(std::memory_order_relaxed)) [[unlikely]] {
     estencil_lluvia = AnotarDibujoLluvia(r, control_profundidad, huella_ps);
   }

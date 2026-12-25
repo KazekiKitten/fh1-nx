@@ -52,6 +52,7 @@
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_vertices_dedupe.h"
 #include "fh1_rain_core.h"
+#include "fh1_storm_core.h"
 
 namespace rex::memory {
 class Memory;
@@ -722,8 +723,46 @@ class RenderDk final : public DestinosNativos {
   bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
                    DkImage* destino_directo = nullptr, uint32_t ancho_salida = 0, uint32_t alto_salida = 0,
                    bool con_rampa = false, float nitidez = 0.0f, float saturacion = 1.0f);
-  // The rain (fh1_rain, fh1_dk_rain.cpp).
+  // The weather (fh1_weather): fh1_dk_rain.cpp runs its pass; the ground's snow, the flakes and the lightning have their own files.
+  struct ShadersClima {
+    struct Taller {  // shared with the compile thread
+      std::mutex candado;
+      std::vector<deko::Compilador::Resultado> hechos;
+      size_t cuantos = 0;
+    };
+    std::shared_ptr<Taller> taller;
+    int estado = 0;  // 1 ready, -1 failed
+  };
+  struct ParteClima {
+    DkShader* shader;
+    bool vertices;
+    std::initializer_list<const char*> glsl;  // put together in this order
+  };
+  // What a layer needs to draw itself, in the scene's pass. Bound for all: the constants (rain::Wet) at uniform buffer 0 of both
+  // stages; fragment textures 0 the last frame's picture, 1 the scene's depth, 2 its stencil; vertex texture 0 the depth.
+  struct PaseClima {
+    enum class Z : uint8_t { kNada, kEscena, kDetras };  // no test; in front of the scene; behind it (over what is nearer)
+    enum class Mezcla : uint8_t { kAlfa, kSuma, kDoble, kLuz };  // c*a + dst*(1-a); c + dst*a; c + dst * second output; c + dst
+    struct Estencil {
+      uint32_t bits = 0, valor = 0;  // none; else the bits to look at and what they have to be
+      bool igual = true;             // or not to be
+    };
+    DkCmdBuf cmd{};
+    DkViewport vp{}, vp_entera{};
+    bool con_z = false;  // the depth can be sampled (not with fh1_msaa)
+    const ImagenDk* escena = nullptr;
+    uint32_t coches = 0;
+    rain::Air aire;
+    void Pintar(const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, Estencil estencil, Mezcla mezcla) const;
+  };
+  bool CompilarClima(ShadersClima& g, std::span<const ParteClima> partes, const char* nombre);
   bool CrearShadersLluvia();
+  bool CrearShadersSuelo();
+  void PintarSuelo(const PaseClima& pase);
+  bool CrearShadersCopos();
+  void PintarCopos(const PaseClima& pase);
+  bool CrearShadersRayo();
+  void PintarRayo(const PaseClima& pase);
   void AnotarCieloLluvia(const uint32_t* registros, const uint64_t claves[5], uint32_t pitch);
   const ImagenDk* EscenaAnteriorLluvia();
   uint32_t AnotarDibujoLluvia(const uint32_t* registros, uint32_t control_profundidad, uint64_t huella_ps);
@@ -1928,16 +1967,14 @@ class RenderDk final : public DestinosNativos {
   uint32_t smaa_ancho_ = 0, smaa_alto_ = 0;
   ImagenDk smaa_area_, smaa_busqueda_, smaa_bordes_, smaa_pesos_, smaa_salida_, smaa_profundidad_;
   int smaa_anotado_ = -1;
-  // The rain (fh1_dk_rain.cpp).
+  // The weather (fh1_dk_rain.cpp).
   struct LluviaDk {
     DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_agua{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
         fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{};
-    struct Taller {  // shared with the compile thread
-      std::mutex candado;
-      std::vector<deko::Compilador::Resultado> hechos;
-      size_t cuantos = 0;
-    };
-    std::shared_ptr<Taller> taller;
+    DkShader vs_suelo{}, fs_suelo{}, vs_copo{}, fs_copo{}, vs_rayo{}, fs_rayo{}, vs_resplandor{}, fs_resplandor{};
+    ShadersClima shaders, suelo, copos, relampago;
+    uint32_t rayo = 0;       // the last lightning's number
+    double rayo_pie[3] = {};  // where it stands
     ImagenDk agua[2];  // the wet road, half as wide and high
     rain::Traffic trafico;
     rain::Glass cristal;
@@ -1947,7 +1984,6 @@ class RenderDk final : public DestinosNativos {
     alignas(16) uint8_t bloque[sizeof(rain::Wet)]{};  // filled here, then copied: the upload memory is not cached
   };
   LluviaDk lluvia_;
-  int lluvia_shaders_ = 0;                      // 1 compiled, -1 failed
   const uint32_t* lluvia_registros_ = nullptr;  // not null: this pass drew the sky and gets rain at its first resolve
   uint64_t lluvia_claves_[5] = {};
   uint64_t lluvia_fotograma_ = 0, lluvia_ns_ = 0;
