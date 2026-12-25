@@ -62,6 +62,28 @@ static void CheckHorizonMatchesFog(const w::Colours& base, const w::Weather& wx,
     CHECK(Near(now[{7, c}] * gain, fog_c, 1e-3f));
     CHECK(Near(now[{2, c}] * gain, fog_c, 1e-3f));
   }
+  // Horizon fog band (main scene and cockpit mirrors) matches the same horizon / gain with scatter removed.
+  now.clear();
+  r::OvercastSky(r::kSkyFogPs, sky, read, write);
+  for (uint32_t c = 0; c < 3; ++c) {
+    const float fog_c = c == 0 ? out.fog.r : c == 1 ? out.fog.g : out.fog.b;
+    CHECK(Near(now[{40, c}] * gain, fog_c, 1e-3f));
+    CHECK(Near(now[{41, c}] * gain, fog_c, 1e-3f));
+  }
+  // Reflection cubemap sky vertex shaders match the main sky's zenith and horizon.
+  for (const uint64_t vs : {r::kCumulusCubeVs, r::kSkyCubeVs}) {
+    const uint32_t haze = vs == r::kCumulusCubeVs ? 9u : 8u;
+    const uint32_t top = haze + 1u, bot = haze + 2u;
+    std::map<std::pair<uint32_t, uint32_t>, float> vs_now;
+    const auto vs_write = [&](uint32_t reg, uint32_t c, float v) { vs_now[{reg, c}] = v; };
+    r::OvercastSkyVs(vs, sky, read, vs_write);
+    for (uint32_t c = 0; c < 3; ++c) {
+      const float fog_c = c == 0 ? out.fog.r : c == 1 ? out.fog.g : out.fog.b;
+      CHECK(Near(vs_now[{haze, c}] * gain, fog_c, 1e-3f));
+      CHECK(Near(vs_now[{bot, c}] * gain, fog_c, 1e-3f));
+      CHECK((vs_now[{top, c}] > 0.0f));
+    }
+  }
 }
 
 int main() {

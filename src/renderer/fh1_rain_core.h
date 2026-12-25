@@ -257,10 +257,16 @@ inline constexpr uint64_t kCloudsFrontPs = 0xB8529DA71454FC70ull;  // the front 
 inline constexpr uint64_t kCumulusPs = 0x83517A9CEEA926E5ull;
 inline constexpr uint64_t kCumulusBackPs = 0xEA36CD99AA220217ull;
 inline constexpr uint64_t kCumulusCubePs = 0xCDF5FC61212AAFE9ull;
+inline constexpr uint64_t kSkyCubePs = 0xBBC3A9CE20EF9031ull;      // reflection cubemap sky without clouds
+inline constexpr uint64_t kSkyFogPs = 0xE119328808ACE145ull;       // horizon fog + sun scatter over the sky dome
+inline constexpr uint64_t kStarsPs = 0x4E1DE3C16B190559ull;        // night stars
+// Reflection cubemap sky vertex shaders (they compute the sky gradient in VS and pass sqrt(sky) to PS).
+inline constexpr uint64_t kCumulusCubeVs = 0x658DC2C5851A7B07ull;  // paired with kCumulusCubePs
+inline constexpr uint64_t kSkyCubeVs = 0x2F4FC1C582E0CFEDull;      // paired with kSkyCubePs
 
 inline bool IsSky(uint64_t ps) {
   return ps == kSkyPs || ps == kSunDiscPs || ps == kCloudsPs || ps == kCloudsFrontPs || ps == kCumulusPs ||
-         ps == kCumulusBackPs || ps == kCumulusCubePs;
+         ps == kCumulusBackPs || ps == kCumulusCubePs || ps == kSkyCubePs || ps == kSkyFogPs || ps == kStarsPs;
 }
 
 // The game's road pixel shaders (H_ROAD_*), by the same hash, sorted: only what they draw gets wet and shiny. The six they

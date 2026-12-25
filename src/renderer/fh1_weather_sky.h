@@ -13,6 +13,22 @@ struct Sky {
   float storm = 0.0f, snow = 0.0f, flash = 0.0f;
 };
 
+// Shared zenith and horizon scales (matches fog_scale in Weathered so distant hills and sky-fog meet the sky).
+inline void SkyLevels(const Sky& sky, float& zenith, float& horizon) {
+  const float storm = std::clamp(sky.storm, 0.0f, 1.0f);
+  const float snow = std::clamp(sky.snow, 0.0f, 1.0f);
+  const float flash = std::clamp(sky.flash, 0.0f, 1.0f);
+  const float calm_snow = Smooth(0.0f, 0.45f, snow);
+  const float blizzard = Smooth(0.45f, 1.0f, snow);
+  const auto lerp = [](float a, float b, float t) { return a + (b - a) * t; };
+  zenith = 0.62f;
+  zenith = lerp(zenith, 0.26f, storm);
+  zenith = lerp(zenith, 0.85f, calm_snow);
+  zenith = lerp(zenith, 1.0f, blizzard);
+  zenith = lerp(zenith, std::max(zenith, 0.90f), flash);
+  horizon = lerp(1.0f, 0.62f, storm * (1.0f - flash));
+}
+
 // The constants of one sky draw. read(register, component) gives the game's pixel constant, write(register, component, value)
 // replaces it.
 template <typename Read, typename Write>
@@ -41,18 +57,28 @@ void OvercastSky(uint64_t ps, const Sky& sky, Read&& read, Write&& write) {
     case kSkyPs: {
       // The shader writes sqrt(saturate(colour) * Gain.x): c6 zenith, c7 towards the horizon, c2 haze, c100 gain.
       const float gain = std::max(read(100, 0), 0.05f);
-      float zenith = 0.62f;
-      zenith = lerp(zenith, 0.26f, storm);
-      zenith = lerp(zenith, 0.85f, calm_snow);
-      zenith = lerp(zenith, 1.0f, blizzard);
-      zenith = lerp(zenith, std::max(zenith, 0.90f), flash);
-      // Matches fog_scale in Weathered so distant hills fade into the horizon sky.
-      const float horizon = lerp(1.0f, 0.62f, storm * (1.0f - flash));
+      float zenith, horizon;
+      SkyLevels(sky, zenith, horizon);
       colour(6, zenith / gain);
       colour(7, horizon / gain);
       colour(2, horizon / gain);
       break;
     }
+    case kSkyFogPs: {
+      // Horizon fog + sun-scatter band drawn over the sky in both the main scene and the cockpit mirrors:
+      // sqrt(abs(lerp(FogColor c40, FogScatterColor c41, sun_pow) * Gain c100.x)). Matching both to horizon / gain
+      // removes sunset orange scatter and avoids the 2x gain seam / dark hole when kFogScatter is zeroed.
+      const float gain = std::max(read(100, 0), 0.05f);
+      float zenith, horizon;
+      SkyLevels(sky, zenith, horizon);
+      colour(40, horizon / gain);
+      colour(41, horizon / gain);
+      break;
+    }
+    case kStarsPs:
+      // StarPowers (c1): .w scales alpha; leave .x/.y alone so rcp(y - x) stays finite.
+      fade(1, 3, 0.0f);
+      break;
     case kCloudsPs: {
       const float back_thresh = lerp(lerp(0.06f, 0.03f, storm), 0.0f, blizzard);
       float back_dark = lerp(lerp(0.78f, 0.36f, storm), 0.86f, calm_snow);
@@ -85,10 +111,54 @@ void OvercastSky(uint64_t ps, const Sky& sky, Read&& read, Write&& write) {
     case kCumulusBackPs:
       fade(2, 1, 0.0f);
       [[fallthrough]];
-    default:  // the painted fair-weather clouds: their layers' fade, x front and y back
+    case kCumulusPs:  // the painted fair-weather clouds: their layers' fade, x front and y back
       fade(2, 0, 0.0f);
       break;
+    case kCumulusCubePs: {
+      // Reflection cubemap sky+clouds: fade out fair-weather clouds (c2.x) and neutralise CubeClear (c12, below-horizon
+      // colour already in sqrt-linear space matching the VS sky output).
+      fade(2, 0, 0.0f);
+      const float clear_scale = lerp(lerp(0.22f, 0.14f, storm), 0.55f, calm_snow);
+      for (uint32_t c = 0; c < 3; ++c) fade(12, c, std::sqrt(std::max(air[c] * clear_scale, 0.0f)));
+      break;
+    }
+    case kSkyCubePs:
+    default:
+      break;
   }
+}
+
+// Vertex constants of the reflection cubemap sky shaders: they compute sqrt(saturate(sky) * GainAndMinSkyHeight.x) in VS.
+template <typename Read, typename Write>
+void OvercastSkyVs(uint64_t vs, const Sky& sky, Read&& read, Write&& write) {
+  uint32_t haze_reg, top_reg, bot_reg;
+  switch (vs) {
+    case kCumulusCubeVs:
+      haze_reg = 9;
+      top_reg = 10;
+      bot_reg = 11;
+      break;
+    case kSkyCubeVs:
+      haze_reg = 8;
+      top_reg = 9;
+      bot_reg = 10;
+      break;
+    default:
+      return;
+  }
+  const float k = std::clamp(sky.cloud, 0.0f, 1.0f);
+  const float gain = std::max(read(100, 0), 0.05f);
+  float zenith, horizon;
+  SkyLevels(sky, zenith, horizon);
+  const auto colour = [&](uint32_t reg, float scale) {
+    for (uint32_t c = 0; c < 3; ++c) {
+      const float v = read(reg, c);
+      write(reg, c, v + (sky.air[c] * scale - v) * k);
+    }
+  };
+  colour(top_reg, zenith / gain);
+  colour(bot_reg, horizon / gain);
+  colour(haze_reg, horizon / gain);
 }
 
 }  // namespace fh1::rain

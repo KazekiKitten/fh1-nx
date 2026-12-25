@@ -122,15 +122,31 @@ static void Sky() {
   now.clear();
   r::OvercastSky(r::kSkyPs, r::Sky{}, read, write);
   CHECK((now[{7, 0}] == 0.48f));
-  for (const uint64_t ps : {r::kCloudsPs, r::kCloudsFrontPs, r::kSunDiscPs, r::kCumulusPs, r::kCumulusBackPs, r::kCumulusCubePs}) {
+  for (const uint64_t ps : {r::kCloudsPs, r::kCloudsFrontPs, r::kSunDiscPs, r::kCumulusPs, r::kCumulusBackPs,
+                            r::kCumulusCubePs, r::kSkyFogPs, r::kStarsPs}) {
     CHECK(r::IsSky(ps));
     now.clear();
     game.clear();
     game[{1, 0}] = game[{5, 0}] = 0.43f;
+    game[{1, 3}] = 0.8f;
+    game[{100, 0}] = 2.0f;
     r::OvercastSky(ps, air, read, write);
     CHECK(!now.empty());
     if (ps == r::kCloudsPs) CHECK((now[{1, 0}] < 0.2f) && (now[{5, 0}] < 0.2f));
+    if (ps == r::kStarsPs) CHECK((now[{1, 3}] == 0.0f) && !now.count({1, 0}));
+    if (ps == r::kCumulusCubePs) CHECK((now[{2, 0}] == 0.0f) && (now[{12, 1}] > 0.2f));
   }
+  CHECK(r::IsSky(r::kSkyCubePs));
+  now.clear();
+  game.clear();
+  r::OvercastSky(r::kSkyCubePs, air, read, write);
+  CHECK(now.empty());  // sky-only cubemap PS has no colour constants; gradient is in kSkyCubeVs
+  game[{100, 0}] = 2.0f;
+  r::OvercastSkyVs(r::kCumulusCubeVs, air, read, write);
+  CHECK(Near(now[{11, 0}] * 2.0f, 0.37f) && (now[{10, 0}] < now[{11, 0}]));
+  now.clear();
+  r::OvercastSkyVs(0x123456789ABCDEF0ull, air, read, write);
+  CHECK(now.empty());
   CHECK(!r::IsSky(0x0B099C32607F6926ull));
 }
 
