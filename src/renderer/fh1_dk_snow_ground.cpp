@@ -41,7 +41,8 @@ void main() {
 
   // At distance, pixel-quad derivatives cross edges and flicker; lean on a steady average slope instead.
   float up = mix(ny, mix(0.62, 0.92, is_road), clamp((metres - 45.0) * (1.0 / 85.0), 0.0, 1.0));
-  float cover = WHITE * clamp((up - 0.28) * 2.0, 0.0, 1.0) * Clear(metres);
+  float seen = Clear(metres);
+  float cover = WHITE * clamp((up - 0.28) * 2.0, 0.0, 1.0) * seen;
   if (u.cover.w != 0.0) cover *= 1.0 - RoofSmooth(p.xz);
   if (cover < 0.004) discard;
 
@@ -64,9 +65,12 @@ void main() {
   // Snow is a little darker than the sky it lies under, bluer in its hollows, dirty on the road.
   float shade = mix(0.77 + 0.05 * drift, 0.62 + 0.10 * slush + 0.12 * veil, is_road);
   vec3 snow = air.rgb * (shade + vec3(-0.035, -0.012, 0.02) * (0.6 - 0.6 * drift));
-  snow_add = vec4(snow * c, 0.0);
   // By day the snow replaces the ground. Under lamps it is the lit ground made brighter (the target is a float one).
-  snow_keep = vec4(vec3(mix(1.0 - c, sqrt(1.0 + 1.8 * c), air.w)), 1.0);
+  float keep = mix(1.0 - c, sqrt(1.0 + 1.8 * c), air.w);
+  float more = keep - (1.0 - c);
+  snow_keep = vec4(vec3(keep), 1.0);
+  // Ground no lamp reaches is made brighter too: take off enough that it is about as bright as the sky, and in the fog all of it.
+  snow_add = vec4(max(snow * c - air.rgb * more * mix(1.0, 0.15, seen), 0.0), 0.0);
 }
 )";
 
