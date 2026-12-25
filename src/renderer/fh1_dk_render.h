@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "fh1_dk_borrado_quad.h"
+#include "fh1_dk_compilador.h"
 #include "fh1_dk_copia.h"
 #include "fh1_dk_dr.h"
 #include "fh1_dk_entrada.h"
@@ -721,9 +722,17 @@ class RenderDk final : public DestinosNativos {
   bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
                    DkImage* destino_directo = nullptr, uint32_t ancho_salida = 0, uint32_t alto_salida = 0,
                    bool con_rampa = false, float nitidez = 0.0f, float saturacion = 1.0f);
-  // The rain's streaks (fh1_rain, fh1_dk_rain.cpp).
+  // The rain (fh1_rain, fh1_dk_rain.cpp).
   bool CrearShadersLluvia();
   void AnotarCieloLluvia(const uint32_t* registros, const uint64_t claves[5], uint32_t pitch);
+  const ImagenDk* EscenaAnteriorLluvia();
+  uint32_t AnotarDibujoLluvia(const uint32_t* registros, uint32_t control_profundidad, uint64_t huella_ps);
+  // A stencil reference and mask register as the rain needs it: reference in bits 0-7, the bits tested in 8-15.
+  static uint32_t EstencilLluvia(uint32_t refmascara, uint32_t marcas) {
+    if (marcas & 8u) refmascara |= rain::kRoadStencil;
+    if (marcas & 16u) refmascara &= ~(rain::kRoadStencil << 8);
+    return refmascara;
+  }
   void DibujarLluvia();
   void RecalcularRampa();
   void GuardarCacheSiHaceFalta(bool ya);
@@ -1388,8 +1397,8 @@ class RenderDk final : public DestinosNativos {
     std::array<uint64_t, 16> vtx_epoca{};
     static uint64_t EmpaquetarEstadoFijo(uint32_t rr, uint32_t cm, uint32_t ds, bool re, bool pm) {
       if (rr == UINT32_MAX || cm == UINT32_MAX || ds == UINT32_MAX) return UINT64_MAX;
-      return uint64_t(rr & 0x1Fu) | (uint64_t(cm & 0xFFFFFu) << 5) | (uint64_t(ds & 0x7u) << 25) |
-             (uint64_t(re ? 1u : 0u) << 28) | (uint64_t(pm ? 1u : 0u) << 29);
+      return uint64_t(rr & 0x1Fu) | (uint64_t(cm & 0xFFFFFu) << 5) | (uint64_t(ds & 0x1Fu) << 25) |
+             (uint64_t(re ? 1u : 0u) << 30) | (uint64_t(pm ? 1u : 0u) << 31);
     }
     void RefrescarEstadoFijo() {
       raw_estado_fijo = EmpaquetarEstadoFijo(raw_raster, raw_color_mask, raw_ds_flags, reinicio, viewport_primer_mosaico);
@@ -1920,7 +1929,23 @@ class RenderDk final : public DestinosNativos {
   ImagenDk smaa_area_, smaa_busqueda_, smaa_bordes_, smaa_pesos_, smaa_salida_, smaa_profundidad_;
   int smaa_anotado_ = -1;
   // The rain (fh1_dk_rain.cpp).
-  DkShader vs_lluvia_{}, fs_lluvia_{};
+  struct LluviaDk {
+    DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
+        fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{};
+    struct Taller {  // shared with the compile thread
+      std::mutex candado;
+      std::vector<deko::Compilador::Resultado> hechos;
+      size_t cuantos = 0;
+    };
+    std::shared_ptr<Taller> taller;
+    rain::Traffic trafico;
+    rain::Glass cristal;
+    uint32_t escena_base = 0;    // where the game resolves the scene's colour
+    bool espera_escena = false;  // the scene pass has ended and that resolve has not come yet
+    double segundos = 0.0;
+    alignas(16) uint8_t bloque[sizeof(rain::Wet)]{};  // filled here, then copied: the upload memory is not cached
+  };
+  LluviaDk lluvia_;
   int lluvia_shaders_ = 0;                      // 1 compiled, -1 failed
   const uint32_t* lluvia_registros_ = nullptr;  // not null: this pass drew the sky and gets rain at its first resolve
   uint64_t lluvia_claves_[5] = {};

@@ -136,13 +136,18 @@ float StepRain() {
   static rain::Weather weather;
   static auto last = std::chrono::steady_clock::now();
   const auto mode = rain::Mode(g_rain_mode.load(std::memory_order_relaxed));
-  if (mode == rain::Mode::kOff && rain::g_shared.amount.load(std::memory_order_relaxed) == 0.0f) return 0.0f;
+  if (mode == rain::Mode::kOff && rain::g_shared.amount.load(std::memory_order_relaxed) == 0.0f &&
+      rain::g_shared.wet.load(std::memory_order_relaxed) == 0.0f) {
+    return 0.0f;
+  }
   const std::lock_guard guard(lock);
   const auto now = std::chrono::steady_clock::now();
   const float amount = weather.Step(mode, PinyonShiftGameSecondsOfDay(), std::chrono::duration<float>(now - last).count());
   last = now;
   rain::g_shared.amount.store(amount, std::memory_order_relaxed);
-  if (amount > 0.0f) PlayRain(amount);
+  rain::g_shared.wet.store(weather.wet, std::memory_order_relaxed);
+  // Under a roof only a little of the rain outside is heard.
+  if (amount > 0.0f) PlayRain(amount * (1.0f - 0.85f * rain::g_shared.shelter.load(std::memory_order_relaxed)));
   return amount;
 }
 

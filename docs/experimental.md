@@ -13,7 +13,7 @@ Costs are estimates until a line says "measured".
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
 | Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
 | Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | 0.1-0.5 ms of GPU |
+| Rain | `fh1_rain` = "off", "on", "changing" | both | ours | 1.5-3 ms of GPU |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
@@ -64,6 +64,12 @@ weather. The look only: grip does not change.
 |---|---|---|---|
 | Streaks | Up to 7600 quads in a 30 x 13 x 30 m box that repeats over the world, made in the vertex shader from `gl_VertexID`. Length and direction are 21 ms of the drop's movement against the camera's | `src/renderer/fh1_dk_rain.cpp`, `fh1_rain_core.h` | 7600 quads, about 0.06 of a screen in pixels |
 | Light and fog | Darker sun, brighter grey sky light, thicker and nearer fog in the track's own light block, after the realistic lighting | `app/src/fh1_world_lighting.cpp` | none on the GPU |
+| Wet road | A full-screen pass over the road's pixels: darker, puddles, ripples, and an 8-step search in the last frame's picture for the reflection (the overcast sky where it finds none). Wet in 18 s, dry in 45 s | `fh1_dk_rain.cpp` (`kRoadFs`) | 0.8-1.5 ms, the dearest layer |
+| Water on the cars | Resting beads and drops that run down, on the cars closer than 17 m, in the car's own space so they move with it | `kCarFs`, `kDrops` | 0.2-0.5 ms |
+| Splashes | Up to 640 quads that find the ground in the scene's depth | `kSplashVs` | under 0.1 ms |
+| Wheel spray | 32 soft puffs behind each of the 8 nearest cars, from their speed | `kSprayVs` | 0.1-0.3 ms |
+| Drops on the lens | 64 small drops that show the picture bent; outside views only | `kLensVs` | under 0.1 ms |
+| Drops on the windscreen | Cockpit view only, instead of the lens: they run down, and up at speed. Drawn 1.3 m away, so the cabin hides them | `kGlassFs` | 0.8-1.5 ms, instead of the lens drops |
 | Sky | Constants of the game's own sky, cloud, sun and star shaders, changed for those draws only | `app/src/fh1_dk_graphics.cpp` (`CieloCubierto`) | none |
 | Sound | An 8 s loop made from noise and drops at the first shower (83 frames, a piece each), 3 MB of memory | `app/src/fh1_rain_sound.h` | two multiply-adds a sample on the audio thread |
 
@@ -77,11 +83,18 @@ weather. The look only: grip does not change.
 - **Fog in CTrackPresentation:** colour +0x510, density +0x520, start +0x524 (m), scatter +0x530. Density and start move together: the game's own fog can be dense from 1 km on. Values out of range are left alone.
 - **Off:** no draw, no shader compile, no memory, no sound; the light hook reads one setting a frame.
 - **The sound needs the SDK's branch `experimental`** (`RexSwitchSetAmbientLoop`). The call is weak: with another SDK the rain is silent.
-- **Shaders:** the two rain shaders are compiled on the console when the setting is first on, not taken from the package.
+- **Shaders:** the twelve rain shaders are compiled on the console by the compile thread when the setting is first on, not taken from
+  the package. Nothing is drawn until all are ready (some seconds), and the game does not wait.
+- **What is road and what is a car:** the scene's stencil. The game writes 0 for the world and a number of 1-63 for each car; with the
+  rain on, draws with a road pixel shader (`kRoadPs`) write bit 64 too, and the game's own stencil tests are told to ignore that bit.
+- **Roofs:** the game's reverb zones (`app/src/fh1_rain_tunnels.cpp`): tunnels, underpasses, car parks and warehouses are triangles on
+  the map with a height band. They go into a 96 x 96 m map around the camera that every layer looks at, and mute the sound. The
+  function is an exact twin (base 82B9B668, TU4 82C59DC8), reached by pointer. The same call says which camera is in use.
+- **With `fh1_msaa`** only the streaks are drawn.
 
-Not in the first version: wet, reflecting roads (new packaged road shaders, and the only layer with a real GPU price), splashes, spray,
-drops on the camera. Known gap: in a tunnel it still rains near the camera; the game's tunnel state has not been found.
+Not there: wipers, wet grass and dirt, water on people and buildings, and reflections of what is outside the picture (the grey sky is
+shown there). A roof the game has no echo for (a bridge, a petrol station) does not stop the rain.
 
-Checked on the PC: `tools/tests/run_rain_test.sh`, and the real shaders over two captured frames with those frames' own cameras (one
-with its depth). To check on the console: the shader compile when the setting goes on and the sound pieces at the first shower (a hitch?), GPU ms with rain on against off in the
-same spot, day and night, cockpit and chase, a tunnel, the pause menu and a loading screen (the sound must fade), both versions.
+Checked on the PC: `tools/tests/run_rain_test.sh`, and the real renderer over three captured frames through an OpenGL stand-in for
+deko3d (chase, cockpit, a scene with people), dry, wet and under a test roof; every rain shader compiles with uam. To check on the console: the shader compile when the setting goes on and the sound pieces at the first shower (a hitch?), GPU ms with rain on against off in the
+same spot, day and night, cockpit and chase, a tunnel (in and out), the pause menu and a loading screen (the sound must fade), both versions.

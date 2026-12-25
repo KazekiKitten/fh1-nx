@@ -3857,6 +3857,10 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       const uint32_t alto = std::min(pedido_alto, cabe_alto);
       // A scene larger than its resolved texture (an internal resolution above the front buffer's) is shrunk with
       // a linear blit, as the Vulkan path does; otherwise it is copied texel for texel.
+      if (lluvia_.espera_escena && y0 == 0 && resuelta->imagen.ancho == 1280) [[unlikely]] {
+        lluvia_.espera_escena = false;
+        lluvia_.escena_base = base_resuelta;  // fh1_rain: next frame's reflections
+      }
       const bool ms = destino_render->muestras > 1;  // fh1_msaa: read by Copiar3D's multisampled shader only
       if (fy1 > int32_t(destino_render->alto)) {
         static bool avisado_ms = false, avisado_1x = false;
@@ -7764,10 +7768,10 @@ void RenderDk::InformePeriodico() {
   };
   FH1_INFORME_ANILLO(
       "[deko3d] per frame: GPU shadows {:.2f} ms, scene {:.2f}, reflection {:.2f}, 320 {:.2f}, smaller {:.2f}, copies "
-      "{:.2f}, clears {:.2f}, rest {:.2f}, scene without depth {:.2f}, GPU idle between works {:.2f}, SMAA {:.2f}; the "
+      "{:.2f}, clears {:.2f}, rest {:.2f}, scene without depth {:.2f}, GPU idle between works {:.2f}, SMAA {:.2f}, rain {:.2f}; the "
       "ring waited for the GPU {:.2f} ms; clears skipped {:.1f}; draws with early Z {:.0f}",
       ms(kGpuSombras), ms(kGpuEscena), ms(kGpuReflejo), ms(kGpu320), ms(kGpuMenores), ms(kGpuCopias), ms(kGpuBorrados),
-      ms(kGpuOtros), ms(kGpuEscenaSinProfundidad), ms(kGpuHuecoEntreTrabajos), ms(kGpuSmaa),
+      ms(kGpuOtros), ms(kGpuEscenaSinProfundidad), ms(kGpuHuecoEntreTrabajos), ms(kGpuSmaa), ms(kGpuLluvia),
       double(nucleo_.NsEsperandoValla() - informe_espera_ns_) / 1e6 / fotogramas,
       double(borrados_saltados_ - informe_saltados_) / fotogramas,
       double(dibujos_z_temprana_ - informe_z_temprana_) / fotogramas);
@@ -8179,7 +8183,7 @@ void RenderDk::InformeDelPerfil() {
   dkMemBlockFlushCpuCache(perfil_bloque_, 0, uint32_t(perfil_marcas_.size()) * 32);
   static constexpr const char* kCategorias[kGpuCategorias] = {"other",   "shadows", "scene",  "reflection",
                                                               "320",     "smaller", "copies",  "clears",
-                                                              "scene without Z", "gap",     "SMAA"};
+                                                              "scene without Z", "gap",     "SMAA",    "rain"};
   struct Suma {
     double ns = 0;
     uint32_t dibujos = 0;

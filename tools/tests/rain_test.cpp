@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace r = fh1::rain;
@@ -172,6 +173,86 @@ static void CameraAndDrops() {
   CHECK(r::MakeBlock(camera, fall, dark, 1280.0f, 720.0f).lamps[0] > 0.3f);
 }
 
+static void Wetness() {
+  r::Weather weather;
+  weather.Step(r::Mode::kOn, 40000.0, 0.03f);
+  CHECK(weather.wet == 1.0f);  // the world appears already wet
+  weather.Step(r::Mode::kOff, 40000.0, 0.03f);
+  CHECK(weather.wet == 0.0f);
+  float wet = 0.0f;
+  int frames = 0;
+  for (; wet < 1.0f; ++frames) wet = r::StepWet(wet, r::kSteady, 1.0f / 30.0f);
+  CHECK(Near(frames / 30.0, 18.0, 0.2));
+  for (frames = 0; wet > 0.0f; ++frames) wet = r::StepWet(wet, 0.0f, 1.0f / 30.0f);
+  CHECK(Near(frames / 30.0, 45.0, 0.3));
+}
+
+static void Roofs() {
+  r::Cover cover;
+  cover.Begin(-1000.7f, 502.3f);
+  CHECK(!cover.any && cover.At(-1000.7f, 502.3f) == 0.0f);
+  // A tunnel 10 m wide along z, open (0) at z 480 and closed (1) from z 500 on, in both windings.
+  const float a[3][3] = {{-1005, 480, 0}, {-995, 480, 0}, {-995, 500, 1}}, b[3][3] = {{-1005, 480, 0}, {-1005, 500, 1}, {-995, 500, 1}};
+  const float c[3][3] = {{-1005, 500, 1}, {-995, 500, 1}, {-995, 5000, 1}}, d[3][3] = {{-1005, 500, 1}, {-995, 5000, 1}, {-1005, 5000, 1}};
+  for (const auto* p : {a, b, c, d}) cover.Add(p);
+  CHECK(cover.any && cover.At(-1000.0f, 520.0f) > 0.99f && cover.At(-1000.0f, 470.0f) == 0.0f);
+  CHECK(Near(cover.At(-1000.0f, 490.0f), 0.5, 0.06) && cover.At(-990.0f, 520.0f) == 0.0f && cover.At(-1010.0f, 520.0f) == 0.0f);
+  CHECK(cover.At(-1000.0f, 3000.0f) == 0.0f);  // outside the map
+  const float line[3][3] = {{-1000, 500, 1}, {-1000, 510, 1}, {-1000, 520, 1}};
+  cover.Begin(-1000.0f, 500.0f);
+  cover.Add(line);
+  CHECK(!cover.any);
+}
+
+static void Cars() {
+  CHECK(std::is_sorted(std::begin(r::kRoadPs), std::end(r::kRoadPs)) && r::IsRoad(r::kRoadPs[7]) && !r::IsRoad(r::kSkyPs));
+  std::vector<uint32_t> k(256 * 4);
+  const auto set = [&](uint32_t reg, uint32_t c, float v) { k[reg * 4 + c] = std::bit_cast<uint32_t>(v); };
+  for (uint32_t c = 0; c < 3; ++c) set(8 + c, c, 1.0f);
+  r::Traffic traffic;
+  const double dt = 1.0 / 30.0;
+  for (int i = 0; i < 60; ++i) {
+    traffic.Clear();
+    set(11, 0, 5.0f);
+    set(11, 1, 1.0f);
+    set(11, 2, float(i * dt * 20.0));
+    traffic.Note(k.data(), 3);
+    set(11, 1, 9.0f);
+    traffic.Note(k.data(), 3);  // the same car's wheel: the body's draw counts
+    set(11, 0, 500.0f);
+    traffic.Note(k.data(), 4);  // too far
+    traffic.Step(dt);
+  }
+  CHECK(traffic.count == 1 && traffic.cars[0].position[1] == 1.0 && Near(traffic.movers[3].velocity[2], 20.0, 0.05));
+  set(8, 0, 2.0f);
+  set(11, 0, 5.0f);
+  traffic.Clear();
+  traffic.Note(k.data(), 5);  // not a car's axes
+  CHECK(traffic.count == 0);
+  traffic.Step(dt);
+  CHECK(!traffic.movers[3].known);
+  set(8, 0, 1.0f);
+  for (uint32_t id = 1; id < 20; ++id) traffic.Note(k.data(), id);
+  CHECK(traffic.count == r::kMaxCars);
+  traffic.Step(dt);
+
+  r::Glass glass;
+  glass.Step(0.0f, dt);
+  CHECK(!glass.up && glass.travel > 0.0f);
+  glass.Step(40.0f, dt);
+  CHECK(glass.up);
+
+  r::Camera camera;
+  camera.px = camera.py = 1.0f;
+  camera.position[0] = -3.0;
+  camera.position[1] = 2.5;
+  r::Cover cover;
+  auto wet = std::make_unique<r::Wet>();
+  r::FillWet(*wet, r::Block{}, camera, traffic, cover, 0.7f, 0.6f, 0.0f, glass, true, 5000.0);
+  CHECK(wet->world[0] == r::kNoisePeriod - 3.0f && wet->ray_up[3] == 0.7f && wet->world[3] == 0.6f && wet->view[3] == -1.0f);
+  CHECK(wet->cover[3] == 0.0f && wet->ray_right[3] < 1024.0f && wet->car[0][3][0] == 8.0f);
+}
+
 void Sound() {
   r::SoundLoop loop;
   int steps = 1;
@@ -196,5 +277,8 @@ int main() {
   Light();
   Sky();
   CameraAndDrops();
+  Wetness();
+  Roofs();
+  Cars();
   std::printf("rain: all passed\n");
 }

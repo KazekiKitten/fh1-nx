@@ -444,6 +444,7 @@ add_executable(${FH1_TARGET}
     src/fh1_radio.cpp
     src/fh1_re_fixes.cpp
     src/fh1_world_lighting.cpp
+    src/fh1_rain_tunnels.cpp
     src/fh1_re_stability.cpp
     src/fh1_cull_nativo.cpp
     src/fh1_crt_nativo.cpp

@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
+#include <mutex>
 #include <string_view>
 
 namespace fh1::rain {
@@ -54,15 +56,23 @@ inline float ShowerAt(uint32_t day, double seconds) {
   return a + (b - a) * t;
 }
 
+// How wet the ground is: it takes a while to get wet and longer to dry.
+inline float StepWet(float wet, float amount, float dt) {
+  const float wanted = Smooth(0.05f, 0.55f, amount);
+  const float step = dt / (wanted > wet ? 18.0f : 45.0f);
+  return wet + std::clamp(wanted - wet, -step, step);
+}
+
 // The amount, stepped once a frame. Without a world (`clock` < 0: menus, loading) it is dry.
 struct Weather {
   float amount = 0.0f;
+  float wet = 0.0f;
   uint32_t day = 0;
   double last_clock = -1.0;
 
   float Step(Mode mode, double clock, float dt) {
     if (mode == Mode::kOff || clock < 0.0) {
-      amount = 0.0f;
+      amount = wet = 0.0f;
       last_clock = -1.0;
       return amount;
     }
@@ -73,6 +83,7 @@ struct Weather {
     // The world appears already in its weather.
     const float step = first ? 1.0f : std::clamp(dt, 0.0f, 0.25f) / kFadeSeconds;
     amount += std::clamp(wanted - amount, -step, step);
+    wet = StepWet(wet, amount, first ? 1e9f : std::clamp(dt, 0.0f, 0.25f));
     return amount;
   }
 };
@@ -84,11 +95,70 @@ inline float Drops(float amount) {
   return a * std::sqrt(a);
 }
 
-// What the lighting hook (game thread) hands to the renderer. Each value is whole on its own and changes slowly, so no lock.
+// ---- Where it does not rain: tunnels, underpasses, car parks. The game has no list of them, but its sound does: each place
+// with an echo of its own is a set of triangles on the map with a height band (app/src/fh1_rain_tunnels.cpp). Those under a
+// roof go into this map around the camera, seen from above.
+
+struct Cover {
+  static constexpr int kCells = 48;
+  static constexpr float kCell = 2.0f;  // metres
+  float low[2] = {};                    // the world x and z of the first cell's corner
+  bool any = false;
+  std::array<uint8_t, kCells * kCells> cells{};  // 255: under a roof; rows go along z
+
+  void Begin(float x, float z) {
+    low[0] = (std::floor(x / kCell) - float(kCells / 2)) * kCell;
+    low[1] = (std::floor(z / kCell) - float(kCells / 2)) * kCell;
+    any = false;
+    cells.fill(0);
+  }
+  // Corners x, z and how much of a roof is over them (0 to 1).
+  void Add(const float p[3][3]) {
+    const float area = (p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[2][0] - p[0][0]) * (p[1][1] - p[0][1]);
+    if (!(std::fabs(area) > 1e-3f)) return;
+    const auto cell = [](float v) { return int(std::clamp(v, -1.0f, float(kCells) + 1.0f)); };
+    int from[2], to[2];
+    for (int c = 0; c < 2; ++c) {
+      const auto [a, b] = std::minmax({p[0][c], p[1][c], p[2][c]});
+      from[c] = std::max(cell(std::floor((a - low[c]) / kCell - 0.5f)), 0);
+      to[c] = std::min(cell(std::ceil((b - low[c]) / kCell - 0.5f)), kCells - 1);
+    }
+    for (int j = from[1]; j <= to[1]; ++j) {
+      for (int i = from[0]; i <= to[0]; ++i) {
+        const float x = low[0] + (float(i) + 0.5f) * kCell, z = low[1] + (float(j) + 0.5f) * kCell;
+        float weight[3], roof = 0.0f;
+        bool inside = true;
+        for (int k = 0; k < 3; ++k) {
+          const float* a = p[(k + 1) % 3];
+          const float* b = p[(k + 2) % 3];
+          weight[k] = ((a[0] - x) * (b[1] - z) - (b[0] - x) * (a[1] - z)) / area;
+          inside = inside && weight[k] >= -0.001f;
+          roof += weight[k] * p[k][2];
+        }
+        if (!inside) continue;
+        uint8_t& out = cells[size_t(j * kCells + i)];
+        out = std::max(out, uint8_t(std::clamp(roof, 0.0f, 1.0f) * 255.0f));
+        any = any || out;
+      }
+    }
+  }
+  float At(float x, float z) const {
+    const int i = int(std::floor((x - low[0]) / kCell)), j = int(std::floor((z - low[1]) / kCell));
+    return i < 0 || j < 0 || i >= kCells || j >= kCells ? 0.0f : float(cells[size_t(j * kCells + i)]) / 255.0f;
+  }
+};
+
+// What the game's hooks (game thread) hand to the renderer. Each value is whole on its own and changes slowly, so no lock; the
+// cover map has one.
 struct Shared {
   std::atomic<bool> wanted{false};  // fh1_rain is not "off"
   std::atomic<float> amount{0.0f};
+  std::atomic<float> wet{0.0f};             // the ground
   std::array<std::atomic<float>, 3> air{};  // the overcast sky's light, linear
+  std::atomic<int> view{-1};                // the game's camera: 0 front, 1 behind the car, 2 cockpit; -1 not known
+  std::atomic<float> shelter{0.0f};         // the roof over the camera, 0 to 1
+  std::mutex cover_lock;
+  Cover cover;
 };
 inline Shared g_shared;
 
@@ -107,6 +177,29 @@ inline bool IsSky(uint64_t ps) {
   return ps == kSkyPs || ps == kSunDiscPs || ps == kCloudsPs || ps == kCloudsFrontPs || ps == kCumulusPs ||
          ps == kCumulusBackPs || ps == kCumulusCubePs;
 }
+
+// The game's road pixel shaders (H_ROAD_*), by the same hash, sorted: only what they draw gets wet and shiny. The six they
+// share with the terrain's shaders are left out.
+inline constexpr uint64_t kRoadPs[] = {
+    0x051BA68597F7167Cull, 0x05829E704C02CE5Aull, 0x101CB7DFFEAF2E55ull, 0x162F00D8E50980C0ull, 0x1773354422DED07Eull,
+    0x2452B4EA94D82E29ull, 0x2CB081CD12A6C245ull, 0x3284C1EB529F3FEDull, 0x33BD2CB216DC3AD7ull, 0x347B32141EFF3D90ull,
+    0x365DE697F02CBDD8ull, 0x38BD0F37CB3CA3B8ull, 0x3B724F3E66BEE07Bull, 0x3BCC0CBF1F52C622ull, 0x3FEEC7C3DC4488D1ull,
+    0x415DD87D3DD362CFull, 0x43483325523FEECAull, 0x47E3FCE28654A53Bull, 0x4DCF5B76C1EA66E4ull, 0x4EDFFF6933A4BDC5ull,
+    0x5059D07F9B8D163Aull, 0x511623C8CB9F2E22ull, 0x597DBD8595A5131Cull, 0x59907EAAB441B9E1ull, 0x5F370A72BB621709ull,
+    0x617E94038738CA1Cull, 0x6913244AAC6DF23Cull, 0x6AD367019447F2B2ull, 0x6AF8B233D288F35Cull, 0x6D4106DF0EEAA19Aull,
+    0x6FFC006E9AC225D2ull, 0x80D7489FCE9D4260ull, 0x8802B4783316FF24ull, 0x949FD882A1875197ull, 0xA513638A3E8D938Cull,
+    0xA5EA5FEC6424E8D4ull, 0xA9BC666291030988ull, 0xABB3543110AD1AA5ull, 0xAEFE444E76036BF8ull, 0xB2128DB3C2A9EC54ull,
+    0xB2325F6C84B2ECF3ull, 0xB89186AE735C90ECull, 0xBB243F55DD05E5D9ull, 0xBB7F9FD99C81E23Cull, 0xBCC9A821240AE284ull,
+    0xC300C42498DBAD7Eull, 0xC89A4B2CC91C3616ull, 0xE3C181E5A07C1970ull, 0xE77510ADA1D69AB1ull, 0xE79FE120B3FF68A3ull,
+    0xE965A6F1E314DB9Full, 0xEDBCD1A77FDA7233ull, 0xEF3241F143436EB0ull, 0xF277B3B7B1DD445Eull, 0xF32A6AF203B1F09Dull,
+    0xF4FCEA0F8D27B707ull, 0xF624A869CD1B423Aull, 0xF9460BC5AF11C2EAull, 0xFD867E2B8B23EEADull, 0xFE7CADABB36B8432ull,
+};
+inline bool IsRoad(uint64_t ps) { return std::binary_search(std::begin(kRoadPs), std::end(kRoadPs), ps); }
+
+// The scene's stencil: 0 the world, 0x01-0x3F each car's own number, 0x80 where a car's shadow is being worked out. While it
+// rains the road gets 0x40 on top, and the draws that test the stencil do not look at that bit.
+inline constexpr uint32_t kRoadStencil = 0x40;
+inline constexpr uint32_t kCarStencil = 0x3F;
 
 // The constants of one sky draw for an overcast sky. read(register, component) gives the game's pixel constant,
 // write(register, component, value) replaces it. air: Shared::air; k: Overcast(amount).
@@ -244,6 +337,10 @@ struct Fall {
     }
   }
 
+  float Speed() const {
+    return std::sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1] + velocity[2] * velocity[2]);
+  }
+
   // Where speed s's drops are from the camera, before the fold: in [0, box).
   float Offset(uint32_t s, uint32_t c) const {
     const double b = kBox[c];
@@ -306,6 +403,160 @@ inline Block MakeBlock(const Camera& camera, const Fall& fall, const float air[3
   b.screen[0] = width * 0.5f;
   b.screen[1] = height * 0.5f;
   return b;
+}
+
+// ---- The cars near the camera, from their draws: the drops on their bodies and the spray behind their wheels.
+
+inline constexpr uint32_t kMaxCars = 8;
+inline constexpr float kCarRange = 45.0f;  // metres
+
+struct Car {
+  uint32_t id = 0;     // its stencil
+  float axis[3][3]{};  // right, up, forward
+  double position[3]{};
+};
+
+// The vertex constants of a car's draw: c8-c10 its axes and c11 its place. The body is its first draw; the wheels come later.
+inline bool ReadCar(const uint32_t* constants, uint32_t id, Car& car) {
+  const auto at = [&](uint32_t reg, uint32_t c) {
+    float f;
+    std::memcpy(&f, constants + reg * 4 + c, 4);
+    return f;
+  };
+  car.id = id;
+  double from_camera = 0.0;
+  for (uint32_t c = 0; c < 3; ++c) {
+    float length = 0.0f;
+    for (uint32_t k = 0; k < 3; ++k) {
+      car.axis[c][k] = at(8 + c, k);
+      length += car.axis[c][k] * car.axis[c][k];
+    }
+    if (!(std::fabs(length - 1.0f) < 0.02f)) return false;
+    car.position[c] = at(11, c);
+    const double d = car.position[c] - double(at(243 + c, 3));
+    from_camera += d * d;
+  }
+  return from_camera < double(kCarRange * kCarRange);
+}
+
+// The cars of one frame, and how fast each goes: its place against the last frame's.
+struct Traffic {
+  std::array<Car, kMaxCars> cars{};
+  uint32_t count = 0;
+  uint32_t last_id = 0;  // the last draw's, to look at each car once
+  struct Mover {
+    double position[3]{};
+    float velocity[3]{};
+    bool known = false, seen = false;
+  };
+  std::array<Mover, kCarStencil + 1> movers{};
+
+  void Clear() { count = last_id = 0; }
+  void Note(const uint32_t* constants, uint32_t id) {
+    last_id = id;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (cars[i].id == id) return;
+    }
+    if (count < kMaxCars && ReadCar(constants, id, cars[count])) ++count;
+  }
+  void Step(double dt) {
+    for (Mover& m : movers) m.seen = false;
+    for (uint32_t i = 0; i < count; ++i) {
+      Mover& m = movers[cars[i].id & kCarStencil];
+      double moved[3], speed2 = 0.0;
+      for (uint32_t c = 0; c < 3; ++c) {
+        moved[c] = dt > 0.001 ? (cars[i].position[c] - m.position[c]) / dt : 0.0;
+        speed2 += moved[c] * moved[c];
+      }
+      const bool same = m.known && speed2 < 150.0 * 150.0;  // else another car took the number
+      const float keep = float(std::exp(-dt / 0.15));
+      for (uint32_t c = 0; c < 3; ++c) {
+        m.velocity[c] = same ? float(moved[c]) + (m.velocity[c] - float(moved[c])) * keep : 0.0f;
+        m.position[c] = cars[i].position[c];
+      }
+      m.known = m.seen = true;
+    }
+    for (Mover& m : movers) m.known = m.seen;
+  }
+};
+
+// The water on the windscreen: it runs down when the car is slow and the wind pushes it up when it is fast. The way it has gone
+// is added up here, so that a change of speed changes its pace and not its place.
+struct Glass {
+  float travel = 0.0f;
+  bool up = false;
+  void Step(float speed, double dt) {
+    const float pace = -0.12f + 0.6f * Smooth(6.0f, 30.0f, speed);
+    up = pace > 0.0f;
+    travel = std::fmod(travel + std::fabs(pace) * float(std::clamp(dt, 0.0, 0.1)), 1024.0f);
+  }
+};
+
+// ---- The constants of every rain shader (std140, fh1_dk_rain.cpp): the streaks' block and the rest.
+
+inline constexpr uint32_t kMaxSplashes = 640;
+inline constexpr uint32_t kSprayPuffs = 32;  // a car
+inline constexpr uint32_t kLensDrops = 64;
+inline constexpr float kNoisePeriod = 64.0f;  // the ground's patterns repeat every so many metres
+
+struct Wet {
+  Block streaks;
+  float ray_right[4];  // a pixel's direction is forward + x * ray_right + y * ray_up (x, y in clip space); w: seconds
+  float ray_up[4];     // w: how wet the ground is
+  float world[4];      // the camera's place within the patterns' period; w: Drops(amount)
+  float cover[4];      // the cover map's low corner from the camera (x, z), cells a metre; w: 1 with a roof in it
+  float view[4];       // x: the ground's height from the camera; y: the roof over the camera; z: Glass::travel; w: cockpit, water down 1 or up -1
+  float car[kMaxCars][4][4];  // right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car)
+  uint32_t cells[Cover::kCells * Cover::kCells / 16][4];
+};
+static_assert(sizeof(Wet) == 16 * (16 + 5 + 32 + 144));
+
+inline void FillWet(Wet& w, const Block& streaks, const Camera& camera, const Traffic& traffic,
+                    const Cover& cover, float wet, float drops, float shelter, const Glass& glass, bool cockpit,
+                    double seconds) {
+  w.streaks = streaks;
+  const float rx = -1.0f / camera.px, ry = -1.0f / camera.py;
+  for (uint32_t c = 0; c < 3; ++c) {
+    w.ray_right[c] = rx * camera.right[c];
+    w.ray_up[c] = ry * camera.up[c];
+    const double m = std::fmod(camera.position[c], double(kNoisePeriod));
+    w.world[c] = float(m < 0.0 ? m + double(kNoisePeriod) : m);
+  }
+  w.ray_right[3] = float(std::fmod(seconds, 1024.0));
+  w.ray_up[3] = wet;
+  w.world[3] = drops;
+  w.cover[0] = float(double(cover.low[0]) - camera.position[0]);
+  w.cover[1] = float(double(cover.low[1]) - camera.position[2]);
+  w.cover[2] = 1.0f / Cover::kCell;
+  w.cover[3] = cover.any ? 1.0f : 0.0f;
+  float nearest = 1e9f;
+  int own = -1;
+  std::memset(w.car, 0, sizeof(w.car));
+  for (uint32_t i = 0; i < traffic.count; ++i) {
+    const Car& car = traffic.cars[i];
+    const float* v = traffic.movers[car.id & kCarStencil].velocity;
+    float distance = 0.0f;
+    for (uint32_t c = 0; c < 3; ++c) {
+      for (uint32_t a = 0; a < 3; ++a) w.car[i][a][c] = car.axis[a][c];
+      w.car[i][3][c] = float(car.position[c] - camera.position[c]);
+      distance += w.car[i][3][c] * w.car[i][3][c];
+      w.car[i][1][3] += v[c] * car.axis[2][c];
+      w.car[i][2][3] += v[c] * car.axis[0][c];
+    }
+    w.car[i][0][3] = float(car.id);
+    if (distance < nearest) {
+      nearest = distance;
+      own = int(i);
+    }
+  }
+  // The ground under the nearest car (its origin is a hand over the hubs' middle), or a guess.
+  w.view[0] = own >= 0 && nearest < 64.0f ? w.car[own][3][1] - 0.25f : -1.3f;
+  w.view[1] = shelter;
+  w.view[2] = glass.travel;
+  w.view[3] = !cockpit ? 0.0f : glass.up ? -1.0f : 1.0f;
+  if (own >= 0 && nearest < 6.0f) w.car[own][3][3] = 1.0f;  // the camera is in or on it
+  static_assert(sizeof(w.cells) == Cover::kCells * Cover::kCells);
+  std::memcpy(w.cells, cover.cells.data(), sizeof(w.cells));
 }
 
 }  // namespace fh1::rain

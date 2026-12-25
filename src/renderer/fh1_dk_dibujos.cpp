@@ -3559,6 +3559,12 @@ void RenderDk::RefrescarCalientes() {
   if (huella_ps == rain::kSkyPs) [[unlikely]] {
     AnotarCieloLluvia(r, claves, pitch);
   }
+  // fh1_rain: this draw is of the scene, and the stencil it writes gets the road's bit (8) or is not to see it (16).
+  uint32_t estencil_lluvia = 0;
+  if (lluvia_shaders_ > 0 && pitch == 1280 && claves[0] && claves[4] &&
+      rain::g_shared.wanted.load(std::memory_order_relaxed)) [[unlikely]] {
+    estencil_lluvia = AnotarDibujoLluvia(r, control_profundidad, huella_ps);
+  }
   const bool prueba_z_dibujo = (control_profundidad >> 1) & 0x1;
   const bool escribe_z_dibujo = prueba_z_dibujo && ((control_profundidad >> 2) & 0x1) && claves[4];
   bool es_cielo = false;
@@ -4176,7 +4182,8 @@ void RenderDk::RefrescarCalientes() {
   const uint32_t raw_raster = (modo_sc & 0x7u) | ((tipo == 8) ? 8u : 0u) | (con_sesgo ? 16u : 0u);
   const uint32_t c_mask = (claves[0] ? 1u : 0u) | (claves[1] ? 2u : 0u) | (claves[2] ? 4u : 0u) | (claves[3] ? 8u : 0u);
   const uint32_t raw_color_mask = (c_mask << 16) | (mascaras & 0xFFFFu);
-  const uint32_t raw_ds_flags = (con_z ? 1u : 0u) | (stencil_inerte ? 2u : 0u) | (poligonal ? 4u : 0u);
+  const uint32_t raw_ds_flags =
+      (con_z ? 1u : 0u) | (stencil_inerte ? 2u : 0u) | (poligonal ? 4u : 0u) | estencil_lluvia;
   static_assert(sizeof(DkScissor) == 16);
   constexpr float kSesgoClamp = 0.0f;
   uint64_t sesgo_bits = 0, g_sesgo_bits = 0;
@@ -4337,9 +4344,10 @@ void RenderDk::RefrescarCalientes() {
         }
         const DkDepthStencilState& ds = cdp.estado;
         if (con_z) {
-          const uint32_t frente = r[gr::XE_GPU_REG_RB_STENCILREFMASK];
-          const uint32_t dorso =
-              ((control_profundidad >> 7) & 0x1) && poligonal ? r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] : frente;
+          const uint32_t frente = EstencilLluvia(r[gr::XE_GPU_REG_RB_STENCILREFMASK], estencil_lluvia);
+          const uint32_t dorso = ((control_profundidad >> 7) & 0x1) && poligonal
+                                     ? EstencilLluvia(r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF], estencil_lluvia)
+                                     : frente;
           if (ds.stencilTestEnable && (!g_.valido || frente != g_.stencil[0] || dorso != g_.stencil[1])) {
             if (frente == dorso) {
               dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, uint8_t(frente >> 16), uint8_t(frente),
@@ -4359,9 +4367,10 @@ void RenderDk::RefrescarCalientes() {
         g_.raw_ds_flags = raw_ds_flags;
         g_.raw_ds_ctrl = raw_ds_ctrl;
       } else if (con_z && g_.profundidad.stencilTestEnable) {
-        const uint32_t frente = r[gr::XE_GPU_REG_RB_STENCILREFMASK];
-        const uint32_t dorso =
-            ((control_profundidad >> 7) & 0x1) && poligonal ? r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF] : frente;
+        const uint32_t frente = EstencilLluvia(r[gr::XE_GPU_REG_RB_STENCILREFMASK], estencil_lluvia);
+        const uint32_t dorso = ((control_profundidad >> 7) & 0x1) && poligonal
+                                   ? EstencilLluvia(r[gr::XE_GPU_REG_RB_STENCILREFMASK_BF], estencil_lluvia)
+                                   : frente;
         if (frente != g_.stencil[0] || dorso != g_.stencil[1]) {
           if (frente == dorso) {
             dkCmdBufSetStencil(cmd, DkFace_FrontAndBack, uint8_t(frente >> 16), uint8_t(frente),
