@@ -216,6 +216,8 @@
 
 # ---- Experimental (settings menu > EXPERIMENTAL) -----------------------------------------------------------------
 # Features ported from the PC versions of the game, all off by default. They change while you play, except the camera.
+# Rain: "off", "on" (steady) or "changing" (showers that come and go with the game's clock). The look only, the grip stays.
+#fh1_rain = "off"
 # Daylight colours: "console" (the game's own) or "realistic" (less orange, thinner haze).
 #fh1_world_lighting = "console"
 # Radio station changes: "game" (about a second), "fast" or "instant".

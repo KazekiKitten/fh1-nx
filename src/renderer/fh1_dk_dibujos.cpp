@@ -3556,6 +3556,9 @@ void RenderDk::RefrescarCalientes() {
       }
     }
   }
+  if (huella_ps == rain::kSkyPs) [[unlikely]] {
+    AnotarCieloLluvia(r, claves, pitch);
+  }
   const bool prueba_z_dibujo = (control_profundidad >> 1) & 0x1;
   const bool escribe_z_dibujo = prueba_z_dibujo && ((control_profundidad >> 2) & 0x1) && claves[4];
   bool es_cielo = false;

@@ -19,6 +19,8 @@ constexpr uint32_t kHemiBottom = 0x160u;     // bounce from the ground
 constexpr uint32_t kSunColour = 0x3E0u;      // sun colour * intensity
 constexpr uint32_t kSunColourHalf = 0x490u;  // kSunColour * 0.5
 constexpr uint32_t kFogColour = 0x510u;      // first vector of the 80-byte fog block
+constexpr uint32_t kFogDensity = 0x520u;     // float: the view through it halves every 1 / density metres
+constexpr uint32_t kFogStart = 0x524u;       // float: metres before it starts
 constexpr uint32_t kFogScatter = 0x530u;     // fog sun-scatter vector
 
 // Field offsets inside CDynamicPost (`this` of CDynamicPost::Update).
@@ -99,5 +101,32 @@ inline Colours Realistic(Colours c) {
   const Rgb ground = Ground(c.ground);
   return {sun, sky, ground, Fog(c.fog, sky), Fog(c.scatter, sky)};
 }
+
+// ---- Rain (fh1_rain, docs/experimental.md). It works on the colours the game would show, realistic or not, so rain has the
+// right light at noon, at dusk and at night. `overcast` from 0 to 1.
+
+inline Rgb Mix(Rgb a, Rgb b, float t) { return {a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t}; }
+
+// The light of an overcast sky: what is left of the sun comes from all of it, a little blue.
+inline Rgb OvercastAir(const Colours& c) {
+  const float l = 0.72f * Luma(c.sky) + 0.30f * Luma(c.sun);
+  return {0.93f * l, 1.0f * l, 1.08f * l};
+}
+
+inline Colours Rain(const Colours& c, float overcast) {
+  const Rgb air = OvercastAir(c);
+  const float sun = 0.09f * Luma(c.sun);  // no shadows to speak of
+  const float ground = 0.55f * Luma(c.ground) + 0.05f * Luma(c.sun);
+  return {Mix(c.sun, {sun, sun, sun}, overcast), Mix(c.sky, air, overcast),
+          Mix(c.ground, {0.97f * ground, ground, 1.02f * ground}, overcast), Mix(c.fog, air, overcast),
+          Mix(c.scatter, air, overcast)};  // no glow around the sun
+}
+
+// Rain in the air: heavy rain halves the view every 380 m, from the car on. Never thinner than the game's own fog.
+inline float RainFogDensity(float density, float amount) {
+  const float wet = 1.0f / 380.0f;
+  return density < wet ? density + (wet - density) * amount * amount : density;
+}
+inline float RainFogStart(float start, float amount) { return start > 15.0f ? start + (15.0f - start) * amount : start; }
 
 }  // namespace fh1nx::world_lighting

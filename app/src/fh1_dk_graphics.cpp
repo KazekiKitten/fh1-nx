@@ -2441,6 +2441,30 @@ int32_t Deko3dCommandProcessor::PaseDeMosaico() const {
   return int32_t(__builtin_ctz(select & 0x7FFFFFFFu) / 2);
 }
 
+bool Deko3dCommandProcessor::CieloCubierto(uint64_t huella) {
+  const float cubierto = fh1::rain::Overcast(fh1::rain::g_shared.amount.load(std::memory_order_relaxed));
+  if (cubierto <= 0.0f) {
+    return false;
+  }
+  float aire[3];
+  for (uint32_t c = 0; c < 3; ++c) {
+    aire[c] = fh1::rain::g_shared.air[c].load(std::memory_order_relaxed);
+  }
+  cielo_deshacer_.clear();
+  constexpr uint32_t kConstantesPs = 0x4400;
+  fh1::rain::OvercastSky(
+      huella, aire, cubierto,
+      [this](uint32_t registro, uint32_t c) {
+        return std::bit_cast<float>(register_file_->values[kConstantesPs + registro * 4 + c]);
+      },
+      [this](uint32_t registro, uint32_t c, float valor) {
+        const uint32_t indice = kConstantesPs + registro * 4 + c;
+        cielo_deshacer_.emplace_back(indice, register_file_->values[indice]);
+        WriteRegister(indice, std::bit_cast<uint32_t>(valor));
+      });
+  return true;
+}
+
 bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint32_t index_count,
                                        IndexBufferInfo* index_buffer_info, bool major_mode_explicit) {
   if ((cuentas_.dibujos & 255u) == 0) [[unlikely]] {
@@ -2521,6 +2545,9 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
       fh1::nativo::PonerLiterales(ps->entrada, r, literales_deshacer_, escribir);
     }
   }
+  // fh1_rain: the sky's own shaders with an overcast sky's constants, put back after the draw (fh1_rain_core.h).
+  const bool cielo_lluvia = fh1::rain::g_shared.wanted.load(std::memory_order_relaxed) && ps && ps->entrada &&
+                            fh1::rain::IsSky(ps->entrada->huella) && CieloCubierto(ps->entrada->huella);
   fh1::nativo::PeticionDibujo peticion;
   peticion.registros = r;
   peticion.vs = vs->entrada;
@@ -2542,6 +2569,11 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   peticion.primer_mosaico = alto && DrawTilingPass() == 0;  // the decoder's at this draw's packet
   destinos_->Dibujar(peticion);
   ++cuentas_.dibujos;
+  if (cielo_lluvia) [[unlikely]] {
+    for (const auto& [registro, valor] : cielo_deshacer_) {
+      WriteRegister(registro, valor);
+    }
+  }
   if (hay_literales_captura && !literales_deshacer_.empty()) [[unlikely]] {
     for (auto it = literales_deshacer_.rbegin(); it != literales_deshacer_.rend(); ++it) {
       WriteRegister(it->first, it->second);

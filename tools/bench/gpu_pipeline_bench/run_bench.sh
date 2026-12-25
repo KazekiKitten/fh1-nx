@@ -64,6 +64,7 @@ SOURCES=(
   "$RENDERER_DIR/fh1_dk_destinos.cpp"
   "$RENDERER_DIR/fh1_dk_geometria.cpp"
   "$RENDERER_DIR/fh1_dk_texturas.cpp"
+  "$RENDERER_DIR/fh1_dk_rain.cpp"
   "$RENDERER_DIR/fh1_dk_smaa.cpp"
   "$RENDERER_DIR/fh1_dk_shaders.cpp"
   "$RENDERER_DIR/fh1_dk_cache_dksh.cpp"

@@ -50,6 +50,7 @@
 #include "fh1_hash_corto.h"
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_vertices_dedupe.h"
+#include "fh1_rain_core.h"
 
 namespace rex::memory {
 class Memory;
@@ -720,6 +721,10 @@ class RenderDk final : public DestinosNativos {
   bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
                    DkImage* destino_directo = nullptr, uint32_t ancho_salida = 0, uint32_t alto_salida = 0,
                    bool con_rampa = false, float nitidez = 0.0f, float saturacion = 1.0f);
+  // The rain's streaks (fh1_rain, fh1_dk_rain.cpp).
+  bool CrearShadersLluvia();
+  void AnotarCieloLluvia(const uint32_t* registros, const uint64_t claves[5], uint32_t pitch);
+  void DibujarLluvia();
   void RecalcularRampa();
   void GuardarCacheSiHaceFalta(bool ya);
   void InformePeriodico();
@@ -1914,6 +1919,14 @@ class RenderDk final : public DestinosNativos {
   uint32_t smaa_ancho_ = 0, smaa_alto_ = 0;
   ImagenDk smaa_area_, smaa_busqueda_, smaa_bordes_, smaa_pesos_, smaa_salida_, smaa_profundidad_;
   int smaa_anotado_ = -1;
+  // The rain (fh1_dk_rain.cpp).
+  DkShader vs_lluvia_{}, fs_lluvia_{};
+  int lluvia_shaders_ = 0;                      // 1 compiled, -1 failed
+  const uint32_t* lluvia_registros_ = nullptr;  // not null: this pass drew the sky and gets rain at its first resolve
+  uint64_t lluvia_claves_[5] = {};
+  uint64_t lluvia_fotograma_ = 0, lluvia_ns_ = 0;
+  rain::Fall lluvia_caida_;
+  bool lluvia_anotada_ = false, lluvia_camara_avisada_ = false;
   uint64_t serie_salida_ = UINT64_MAX;  // the guest output image's version, for its descriptor
   uint32_t ranura_salida_ = 3;            // image descriptor 3: the output pass's source
 

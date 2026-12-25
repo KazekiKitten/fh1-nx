@@ -200,7 +200,11 @@ inline constexpr Interruptor kSombrasArboles = {"TREE SHADOWS", "fh1_sombras_sin
 inline constexpr Interruptor kMotionBlur = {"MOTION BLUR", "fh1_motion_blur"};
 
 // EXPERIMENTAL (docs/experimental.md): features ported from the PC versions, all off by default. Live, except the camera.
-inline constexpr std::array<Fila, 2> kExperimentalFilas = {{
+inline constexpr std::array<Fila, 3> kExperimentalFilas = {{
+    {"RAIN (EXPERIMENTAL)",
+     {{{"OFF", {{{"fh1_rain", "\"off\""}}}},
+       {"ON", {{{"fh1_rain", "\"on\""}}}},
+       {"CHANGING", {{{"fh1_rain", "\"changing\""}}}}}}},
     {"WORLD LIGHTING",
      {{{"CONSOLE", {{{"fh1_world_lighting", "\"console\""}}}},
        {"REALISTIC", {{{"fh1_world_lighting", "\"realistic\""}}}}}}},

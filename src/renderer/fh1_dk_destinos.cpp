@@ -3635,6 +3635,9 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
     e.b = reg.rb_copy_dest_base;
   }
   EmitirCieloPendiente();  // a resolve reads the pass's target: the deferred sky goes in first
+  if (lluvia_registros_) [[unlikely]] {
+    DibujarLluvia();  // fh1_rain: the last thing in the scene
+  }
   const uint32_t control = reg.rb_copy_control;
   seleccion_muestras_ = (control >> 4) & 0x7;  // fh1_msaa: the sample select (Copiar3D's multisampled copies)
   const uint32_t origen = control & 0x7;
