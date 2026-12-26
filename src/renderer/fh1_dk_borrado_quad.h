@@ -32,7 +32,7 @@ inline uint32_t ValorDeAlias(float z, uint8_t estencil) {
 }
 
 // Whether such a clear at EDRAM base 0 is carried over to the colour targets there. The scene's own (640 and 1280 wide, float
-// or 10-bit) is not, its resolves clear it; an 8888 one is a side of a car's paint, which can be just as wide (a Beetle's).
+// or 10-bit) is not, its resolves clear it; an 8888 one is a side of a car's paint, which can be just as wide.
 inline bool AliasDeColorEnBaseCero(uint32_t formato_color, uint32_t pitch) {
   return formato_color <= 1 || (pitch != 640 && pitch != 1280);
 }

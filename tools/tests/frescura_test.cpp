@@ -288,6 +288,14 @@ void TestPiezas() {
   EXPECT(!en(0x1ABB0000, 2048, 2048, 0x1AFB0000, 1504, 0, 512));  // the height of another row
   EXPECT(!PiezaDeTextura(0x1000, 1792, 638, 522, 2, x, y));       // not a whole tile down
   EXPECT(!PiezaDeTextura(0x1000, 1024, 1024, 2048, 2, x, y));     // taller than the texture
+
+  // A New Beetle's top (1632x746) made again 15 tile rows into the memory of the one it replaces, 2 s later.
+  using fh1::nativo::AdmitePiezas;
+  EXPECT(uint32_t(fh1::nativo::DesplazamientoMosaico2D(0, 480, 1632, 2)) == 15u * 51u * 0x1000u);  // looks like its row 480
+  EXPECT(!AdmitePiezas(746, 746, 60));
+  EXPECT(!AdmitePiezas(746, 586, 600));
+  EXPECT(AdmitePiezas(746, 586, 0) && AdmitePiezas(746, 586, 1));  // its own bands
+  EXPECT(AdmitePiezas(2048, 1888, 30));                            // a side put into the layout
 }
 
 }  // namespace

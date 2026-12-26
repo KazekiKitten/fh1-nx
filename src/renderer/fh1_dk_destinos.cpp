@@ -3765,7 +3765,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
           uint32_t x, y;
           if (it->first >= destino || r.imagen.EsZ() || r.pisada || r.formato_guest != formato_destino ||
               r.imagen.ancho != ancho_textura || r.imagen.alto < alto_destino || r.ultima_resolucion < propia_en ||
-              (r.imagen.alto == alto_destino && r.ultima_resolucion + 2 < fotograma_) ||
+              !fh1::nativo::AdmitePiezas(r.imagen.alto, alto_destino, fotograma_ - r.ultima_resolucion) ||
               (entera && (r.ultima_resolucion < entera->ultima_resolucion ||
                           (r.ultima_resolucion == entera->ultima_resolucion && r.imagen.alto <= entera->imagen.alto))) ||
               !PiezaDeTextura(destino - it->first, pitch_destino, r.imagen.alto, alto_destino, log2_texel, x, y)) {
@@ -3794,6 +3794,11 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         for (const auto& [direccion, otra] : resueltas_) {
           const ImagenDk& im = otra.imagen;
           if (direccion >= base_textura || im.EsZ() || im.ancho != ancho_textura || im.alto != alto_destino) {
+            continue;
+          }
+          // The scene keeps its place, and after a pause a later tile of it may come first.
+          if (!(im.ancho == 1280 && im.alto == 720) &&
+              !fh1::nativo::AdmitePiezas(im.alto, alto_destino, fotograma_ - otra.ultima_resolucion)) {
             continue;
           }
           // By guest format: a biased 8888 has a float image, but 4-byte guest texels.

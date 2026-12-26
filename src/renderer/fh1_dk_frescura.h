@@ -34,6 +34,13 @@ inline bool EsDestinoPropio(bool misma_forma, uint32_t formato_resuelta, uint32_
          (profundidad || fotogramas_resuelta >= kFotogramasDestinoPropio);
 }
 
+// Whether a texture last resolved `edad` frames ago can be the whole that a resolve inside its memory is a piece of. The
+// paint shop makes a car's side again a moment later, inside the dead one's memory: of the same size and a whole tile row
+// further, the new side went into the dead one for good and the car showed raw memory.
+inline bool AdmitePiezas(uint32_t alto, uint32_t alto_pieza, uint64_t edad) {
+  return edad <= (alto == alto_pieza ? 2u : 60u);
+}
+
 // Whether an 8888 resolve is a picture of a paint job, which the game's CPU reads (it compresses the car's textures, and
 // saves the layout for the workshop and the storefront): the square ones with their mips (`en_pintura`: one was just read)
 // and the 256x128 picture of a vinyl group. The driving frame has none but a few 64x64 and smaller, and those are not.

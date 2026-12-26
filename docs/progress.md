@@ -4109,23 +4109,31 @@ Without `beta` as well it is clearly worse (22.37 / 20.00 / 21.17 dB), so that s
 **To measure:** `tools/lsfg_bench` runs this file and an older commit's one after the other on the console (its GPU ms, no game).
 Then `EstimatedGpuOverheadMs` takes the measured numbers (2.5 and 3.5 ms now, estimates), which dynamic resolution allows for.
 
-## 2026-12-26: paint shop on narrow cars, FOV, HUD size, Social shortcut (branch `paintshop-fixes`, not built yet)
+## 2026-12-26: paint shop sides lost in dead ones, FOV, HUD size, Social shortcut (branch `paintshop-fixes`, not built yet)
 
-A player's VW Beetle: old driving scene on the hood and roof, a decal that settles 30-40 texels beside its own highlight on the rear.
+A player's VW Beetle: an old driving scene in bands on the hood and roof, a decal that settles 30-40 texels beside its own highlight on the
+rear. Not reproduced: the test garage has a Corrado, whose sides are right on experimental build 7 (decals and groups land to the pixel).
 
-**Cause: sides exactly 640 or 1280 wide.** A side is drawn at a pitch rounded up to 80 (1x) or 40 texels (4x, the settled picture). By the
-other cars' sizes a Beetle's rear is about 625 wide and its top 1200-1280 (an estimate; no Beetle in the test garage). Those are the scene's own pitches, and two rules were
-made for the scene there:
-- `BorrarColorPorAlias` was skipped at pitch 640 and 1280, so the side kept what the 1280-wide 8888 target held. Now only for the scene's
-  float and 10-bit formats (`AliasDeColorEnBaseCero`); a side is 8888.
-- A 4x rectangle at pitch P went to the 1x target of pitch 2P when there was one. At 640 there always is: the side's own colour rectangles went
-  into the scene's target. fh1nx_001 of 2026-11-05-race2 and 2026-11-06-menu1 show it in a race load ("pitch 640 (colour 000, depth 000 unused)", just
-  after a 640x172 side), so opponents' paint could be hit too. `sub_824904E8` settles it: Direct3D clears an 8888 target's inside through
+**A side's size:** twice its rectangle in the car's `LiveryMasks/Masks.xml` (LZX in the car's zip), the width rounded up to 32. It matches the
+Corrado's log (1920x534, 1920x554, 1952x690, 672x268, 672x368, 128x476). New Beetle: front 736x310, rear 704x332, top 1632x746, left 1728x580,
+right 1696x582, wing 288x532. The photo's bands are a 1280-wide picture read at a pitch of about 1630: the top's memory, read raw.
+
+**Fixed, the likely cause of the photo:** the editor makes each side twice, about 2 s apart, the second inside the first one's memory (the
+Corrado's top moved 920 pages of 1342). `Copiar` takes a resolve inside a texture of the same size, whole tile rows further, for a piece of it,
+and never looked at that texture's age: the new side then went into the dead one, and its own address, with no resolve, was read from memory.
+It depends on the car's sizes only, so a car has it always or never. Now a texture takes pieces for 2 frames after its last resolve (60 if it
+is taller than the piece; the 1280x720 scene always): `AdmitePiezas`. In v1.0.0 the world load also wrote the scene into the game's memory
+(6cb0e42 ended that), hence a driving scene in the photo.
+
+**Also fixed, a different fault:** sides 640 or 1280 wide (not a Beetle's) met two rules made for the scene's targets of those pitches:
+- `BorrarColorPorAlias` was skipped there, so the side kept what the target held. Now only for the scene's float and 10-bit formats
+  (`AliasDeColorEnBaseCero`); a side is 8888.
+- A 4x rectangle at pitch P went to the 1x target of pitch 2P when there was one. fh1nx_001 of 2026-11-05-race2 and 2026-11-06-menu1 show it in
+  a race load, just after a 640x172 side, so opponents' paint could be hit. `sub_824904E8`: Direct3D clears an 8888 target's inside through
   depth, and its edges with the target's own surface, so a rectangle with colour alone is a real 4x target's (`ColorSoloPuedeSerGemelo`).
 
-Checked on the console (experimental build 7, Corrado, sides 680 and wider): decals and groups land to the pixel where they were placed, and a
-new group's picture is right, so the player's noisy pictures were most likely saved by an older version (saving the group again makes a new one).
-**To check on the next build:** a Beetle (or another narrow car) in the editor, top and rear; then a race with painted opponents.
+**Open:** the rear's offset has no proven cause. The noisy group pictures were most likely saved by an older version (a new group's is right).
+**To check on the next build:** a New Beetle in the editor, top and rear, before and after placing; then a race with painted opponents.
 
 Also: FIELD OF VIEW 50-200 % (at most 140 degrees vertical); HUD SIZE 80-150 % on the HUD page, speedometer and minimap, by a patched copy of
 `947_HUD.bsg` (`hud_size.h`; restart); Social opens with L3 + R3 held (L3 alone is the paint shop's ADVANCED CAMERA);
