@@ -51,6 +51,16 @@ int main() {
   }
   COMPROBAR(malos == 0);
   COMPROBAR(ValorDeAlias(std::numeric_limits<float>::quiet_NaN(), 7) == 7u && ValorDeAlias(2.0f, 0) == 0xFFFFFF00u);
+  // A car's paint 640 or 1280 wide is cleared like any other; the scene (7e3 float, 2_10_10_10) keeps its own way.
+  for (const uint32_t pitch : {320u, 640u, 920u, 1280u, 1800u}) {
+    COMPROBAR(AliasDeColorEnBaseCero(0, pitch) && AliasDeColorEnBaseCero(1, pitch));
+    for (const uint32_t formato : {2u, 3u, 10u, 12u}) {
+      COMPROBAR(AliasDeColorEnBaseCero(formato, pitch) == (pitch != 640 && pitch != 1280));
+    }
+  }
+  for (uint32_t formato = 0; formato < 16; ++formato) {
+    COMPROBAR(ColorSoloPuedeSerGemelo(formato) == (formato == 5 || formato == 7 || formato == 15));
+  }
   float w[3][7];
   for (int i = 0; i < 21; ++i) w[i / 7][i % 7] = v[i / 7][i % 7];
   w[1][3] = 1.0f;
