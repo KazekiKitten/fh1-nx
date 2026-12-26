@@ -214,8 +214,10 @@ inline uint64_t HuellaBytesRapida(const uint8_t* datos, uint64_t bytes, uint64_t
     c = __crc32cd(c, v6);
     d = __crc32d(d, v7);
   }
-  a = __crc32cw(a, c);
-  b = __crc32w(b, d);
+  // The lanes are joined 32 bits apart. A CRC xors its value into its state: joined at the same bits, whatever both lanes
+  // had in common cancelled out, the seed (so a sample was only its last window) and a flat area's repeated blocks.
+  a = __crc32cd(a, uint64_t(c) << 32);
+  b = __crc32d(b, uint64_t(d) << 32);
   for (; k + 16 <= bytes; k += 16) {
     uint64_t v0, v1;
     std::memcpy(&v0, datos + k, 8);
