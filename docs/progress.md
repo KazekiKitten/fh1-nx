@@ -4108,3 +4108,49 @@ Without `beta` as well it is clearly worse (22.37 / 20.00 / 21.17 dB), so that s
 
 **To measure:** `tools/lsfg_bench` runs this file and an older commit's one after the other on the console (its GPU ms, no game).
 Then `EstimatedGpuOverheadMs` takes the measured numbers (2.5 and 3.5 ms now, estimates), which dynamic resolution allows for.
+
+## 2026-12-26: paint shop stickers that stay behind, FOV, HUD size, Social shortcut (branch `paintshop-fixes`)
+
+A player's classic VW Beetle (VW_BEETLE_68): stickers missing or in an old place after placing them, an old driving scene in bands on the hood.
+Reproduced on the console with experimental build 7: a star put on the rear does not show, or stays where it was while its X changes.
+
+**Cause of the stickers:** at every change the editor puts the edited side into the car's 2048x2048 layout, as a resolve of the side's width
+at the side's place. `Copiar` took it for a piece of the layout only if the layout was 2 frames old at most (60 for a side that is not in the
+first row), and the layout is drawn whole only on entering a side. Refused, the side got a texture of its own that nobody reads: the log has
+`1A867000, 2048x2048`, which is the layout's 1A83C000 + texel (1376, 0), the rear's place. The Corrado's logs have it too. Now a resolve
+narrower than its pitch by a whole tile is a piece whatever the age (`AdmitePiezas`, `estrecha`). The car in the editor samples the layout on
+the GPU: not one texture was uploaded in five minutes of moving stickers, so neither read-backs nor texture checks have a part in it.
+
+**Cause of the offset:** the sticker was right after a change and moved to the right at the first blink of its highlight, 0 at the side's left
+edge and more to the right. The blink draws the side through a half-size picture, 333 wide for this rear, in rows of 352 texels; the resolved
+texture is made as wide as its rows, and sampled whole it is stretched by 352/333. Measured on screen: rear about 5 %, left side about 2 %
+(774 in 800). Now such a fetch reads a copy of the declared width (`ResueltaRecortada`, `EsRellenoDeFila`), made once a resolve;
+the log says "read N wide" for each one. Not for textures one tile (32) wide: the reflection cube's mips of 16 texels and less met it every
+frame and the reflection pass went from 0.53 to 1.35 ms. Whether those are sampled stretched too is open. The first build with it (fixes3) cut the sticker along the side's diagonal: that copy is made while
+a draw is being prepared, and the draw's own shaders did not end the "copy state still bound" shortcut (`copia_epoca_`), so the resolve right
+after ran with the draw's shaders. Any texture made of pieces or scaled could have met it before.
+
+**A side's size:** twice its rectangle in the car's `LiveryMasks/Masks.xml` (LZX in the car's zip), the width rounded up to 32. It matches the
+Corrado's log (1920x534, 1920x554, 1952x690, 672x268, 672x368, 128x476) and the classic Beetle's (672x242, 672x384, 1472x694, 1568x512 twice).
+
+**Also fixed, the likely cause of the bands in the photo (not reproduced):** the editor makes each side twice, about 2 s apart, the second inside the first one's memory (the
+Corrado's top moved 920 pages of 1342). `Copiar` takes a resolve inside a texture of the same size, whole tile rows further, for a piece of it,
+and never looked at that texture's age: the new side then went into the dead one, and its own address, with no resolve, was read from memory.
+It depends on the car's sizes only, so a car has it always or never. Now a texture takes pieces for 2 frames after its last resolve (60 if it
+is taller than the piece; the 1280x720 scene always): `AdmitePiezas`. In v1.0.0 the world load also wrote the scene into the game's memory
+(6cb0e42 ended that), hence a driving scene in the photo.
+
+**Also fixed, a different fault:** sides 640 or 1280 wide (not a Beetle's) met two rules made for the scene's targets of those pitches:
+- `BorrarColorPorAlias` was skipped there, so the side kept what the target held. Now only for the scene's float and 10-bit formats
+  (`AliasDeColorEnBaseCero`); a side is 8888.
+- A 4x rectangle at pitch P went to the 1x target of pitch 2P when there was one. fh1nx_001 of 2026-11-05-race2 and 2026-11-06-menu1 show it in
+  a race load, just after a 640x172 side, so opponents' paint could be hit. `sub_824904E8`: Direct3D clears an 8888 target's inside through
+  depth, and its edges with the target's own surface, so a rectangle with colour alone is a real 4x target's (`ColorSoloPuedeSerGemelo`).
+
+- With dynamic resolution on, a side 1472-1568 wide was scaled with the scene (`EscalaDeClase` took any pitch from 1280 to 1599).
+
+**Open:** the noisy group pictures were most likely saved by an older version (a new group's is right).
+
+Also: FIELD OF VIEW 50-200 % (at most 140 degrees vertical); HUD SIZE 80-200 % on the HUD page, speedometer and minimap, by a patched copy of
+`947_HUD.bsg` (both base 92224 B and Title Update 4 108850 B layouts, `hud_size.h`; restart); Social opens with L3 + R3 held (L3 alone is the paint shop's ADVANCED CAMERA);
+`switch_profile_stacks` off in the source too.

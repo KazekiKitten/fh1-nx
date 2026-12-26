@@ -25,8 +25,8 @@ fh1_area_pantalla_reflejos = 0.35
 
 # Always 1280x720. true lets the resolution drop in heavy scenes (never below fh1_dk_dr_min).
 fh1_dk_dr = false
-fh1_dk_dr_min = 0.5
-fh1_upscale = "bilinear"
+fh1_dk_dr_min = 0.75
+fh1_upscale = "sharpen"
 fh1_antialiasing = "smaa"
 
 # The game's Direct3D draw calls written natively, and the command thread's callbacks run as it decodes.

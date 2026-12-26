@@ -1063,7 +1063,7 @@ std::unique_ptr<MenuScreen> CreateSocialHubScreen(HostUi& host_ui) {
   }
 
   return std::make_unique<MenuScreen>("FORZA LIVE SOCIAL", std::move(rows), [] {
-    return forza::LiveConnectionSummary() + "  |  HOLD L3 IN GAME TO OPEN";
+    return forza::LiveConnectionSummary() + "  |  HOLD L3 + R3 IN GAME TO OPEN";
   });
 }
 
@@ -1241,7 +1241,7 @@ std::unique_ptr<MenuScreen> CreateOnlineOptionsScreen(HostUi& host_ui, HostConfi
   }
   {
     MenuRow row;
-    row.label = "L3 SOCIAL SHORTCUT";
+    row.label = "L3 + R3 SOCIAL SHORTCUT";
     row.value = [] {
       return GetBoolFlag("live_friends_pad_shortcut", true) ? std::string("ON")
                                                             : std::string("OFF");
@@ -1539,7 +1539,7 @@ std::unique_ptr<MenuScreen> CreateOnlineSettingsScreen(HostUi& host_ui, HostConf
     rows.push_back(std::move(row));
   }
 
-  // 7. Secondary online options (Photo Mode, Invites, L3 Shortcut, Co-op Career, Reconnect)
+  // 7. Secondary online options (Photo Mode, Invites, L3 + R3 Shortcut, Co-op Career, Reconnect)
   {
     MenuRow row;
     row.label = "ONLINE OPTIONS";
@@ -1554,7 +1554,7 @@ std::unique_ptr<MenuScreen> CreateOnlineSettingsScreen(HostUi& host_ui, HostConf
     if (!forza::LiveMode()) {
       return "OFFLINE — OPEN SERVERS TO CONNECT FOR MULTIPLAYER";
     }
-    return "SERVER: " + Upper(forza::LiveServerSpec()) + "  |  HOLD L3 IN GAME FOR SOCIAL";
+    return "SERVER: " + Upper(forza::LiveServerSpec()) + "  |  HOLD L3 + R3 IN GAME FOR SOCIAL";
   };
   return std::make_unique<MenuScreen>("ONLINE", std::move(rows), std::move(note));
 }

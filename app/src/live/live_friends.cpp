@@ -544,7 +544,7 @@ void LiveFriendMessage(const uint8_t* p, size_t n) {
         size_t pos = 10;
         std::string name, text;
         if (!ReadText(p, n, pos, name) || !ReadText(p, n, pos, text)) return;
-        std::string line = event == 1   ? (name + " SENT YOU A FRIEND REQUEST (HOLD L3)")
+        std::string line = event == 1   ? (name + " SENT YOU A FRIEND REQUEST (HOLD L3 + R3)")
                            : event == 2 ? (name + " ACCEPTED YOUR FRIEND REQUEST")
                                         : text;
         if (!line.empty()) {

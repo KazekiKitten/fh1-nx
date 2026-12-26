@@ -439,8 +439,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
   // Every camera's vertical field of view, applied at once (NP-4.4).
   {
     std::vector<Choice> fov;
-    for (const char* value : {"0.9", "1.0", "1.1", "1.2", "1.3"}) {
-      const int percent = int(std::lround(std::stod(value) * 100));
+    for (int percent = 50; percent <= 200; percent += 10) {
+      char value[16];
+      std::snprintf(value, sizeof(value), "%.1f", percent / 100.0);
       fov.push_back({std::to_string(percent) + "%", {{"pinyon_shift_fov_scale", value}}});
     }
     rows.push_back(Setting("FIELD OF VIEW", std::move(fov)));
@@ -1049,8 +1050,16 @@ std::unique_ptr<MenuScreen> SettingsPages::Hud() {
   std::vector<MenuRow> rows;
   // The same switch as F2: the HUD's elements hide while it is off.
   rows.push_back(Toggle("HUD", "hud_hidden", true));
-  // FH1-nx: HUD SCALE and SAFE ZONE are read by the Vulkan command processor only; not on the Switch.
-#if !defined(__SWITCH__)
+#if defined(__SWITCH__)
+  // Scales the speedometer cluster (GAUGE_ANALOG) and minimap (MATERIAL_VIEWPORT)
+  // in 947_HUD.bsg from their screen corners; applies at the next start.
+  std::vector<Choice> hud_sizes;
+  for (int percent = 80; percent <= 200; percent += 10) {
+    hud_sizes.push_back({std::to_string(percent) + "%",
+                         {{"fh1_hud_size", std::to_string(percent)}}});
+  }
+  rows.push_back(Setting("HUD SIZE", std::move(hud_sizes)));
+#else
   // Size around the screen's centre, over the game world; menus without one
   // keep theirs. Vulkan renderer only; applies at once.
   std::vector<Choice> scales;

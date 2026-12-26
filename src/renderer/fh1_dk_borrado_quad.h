@@ -31,6 +31,18 @@ inline uint32_t ValorDeAlias(float z, uint8_t estencil) {
   return uint32_t(std::lround(d * 16777215.0 + 0.0625)) << 8 | estencil;
 }
 
+// Whether such a clear at EDRAM base 0 is carried over to the colour targets there. The scene's own (640 and 1280 wide, float
+// or 10-bit) is not, its resolves clear it; an 8888 one is a side of a car's paint, which can be just as wide.
+inline bool AliasDeColorEnBaseCero(uint32_t formato_color, uint32_t pitch) {
+  return formato_color <= 1 || (pitch != 640 && pitch != 1280);
+}
+
+// Whether a 4x rectangle that writes colour alone may stand for a 1x target of twice the pitch: only in the formats
+// Direct3D does not clear through depth (5, 7 and 15). In any other it is drawn with the target's own surface, a 4x target.
+inline bool ColorSoloPuedeSerGemelo(uint32_t formato_color) {
+  return formato_color == 5 || formato_color == 7 || formato_color == 15;
+}
+
 // `v`: the three vertices as the shader reads them. The host pixel of a vertex is (v * escala + desplazamiento) * pase.
 // `con_color`: the colour is written, so it has to be exact too. `z_exacta`: false takes any depth (ValorDeAlias).
 inline bool LeerRectanguloBorrado(const float v[3][7], const float escala[2], const float desplazamiento[2], float pase,

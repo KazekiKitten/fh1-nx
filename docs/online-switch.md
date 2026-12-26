@@ -21,7 +21,7 @@
 - **Guest Kernel Overrides (`sdk-fh1nx` weak-bridge + `-fno-lto` strong overrides):**
   - `net.cpp`, `live_tcp.{h,cpp}`, `live_lsp.cpp`: UDP peer relay + TCP Winsock + `"Turn10.Horizon"` HTTP/1.1 LSP title service proxy (Leaderboards, Rivals, Storefront, Own Server).
   - `xam_signin.cpp`, `xam_enumerate.cpp`, `xam_keyboard_nx.cpp`, `xecrypt_rsa.cpp`, `xekeys.cpp`: Xbox LIVE sign-in state, friends/content enumeration, native `swkbd` guest keyboard, BigNum RSA (`XeCryptBnQw*`), and `XeKeys*` crypto.
-- **Online Settings Page (`app/src/live/online_ui.{h,cpp}`):** Accessed via Pause/Settings `ONLINE` row (or `L + R + Minus`): Status, Online Mode (Offline / Public Forza Live / Own Server), Server Address, Room, Gamertag, Account & Sign-In Key, Online Photo Mode, Accept Game Invites, L3 Social Shortcut, Co-op Career Sync, Auto Co-op Career, Co-op Map Events, and Reconnect Now.
+- **Online Settings Page (`app/src/live/online_ui.{h,cpp}`):** Accessed via Pause/Settings `ONLINE` row (or `L + R + Minus`): Status, Online Mode (Offline / Public Forza Live / Own Server), Server Address, Room, Gamertag, Account & Sign-In Key, Online Photo Mode, Accept Game Invites, L3 + R3 Social Shortcut, Co-op Career Sync, Auto Co-op Career, Co-op Map Events, and Reconnect Now.
 
 ## Phase 2: Deko3d Synchronous GPU Readback, Online Photo Mode & Storefront Livery Bake
 
@@ -41,7 +41,7 @@
   - `world_challenge.cpp` + `challenge_hud.cpp`: Head-to-Head (`X` behind another player, `X` accept / `B` decline) and Co-op challenges with native HUD lines.
 - **Social, Chat & Invites:**
   - `live_xmsg.cpp`, `xam_loader_nx.cpp`, `live_friends.cpp`, `live_invites.cpp`, `live_input_nx.cpp`.
-  - Hold **L3 (600 ms)** anywhere in-game to open the native `HostUi` **SOCIAL** hub (Friends, Requests, Add Friend/Search/Room Roster, Blocked, Multi-Channel Chat, Car Club, Pending Game Invites).
+  - Hold **L3 + R3 (600 ms)** anywhere in-game to open the native `HostUi` **SOCIAL** hub (Friends, Requests, Add Friend/Search/Room Roster, Blocked, Multi-Channel Chat, Car Club, Pending Game Invites).
   - Incoming game invites prompt on the HUD: hold **Minus + A** to join or **Minus + B** to decline.
 - **Gameplay HUD Toasts (`app/src/live/live_hud_state.cpp`, `app/src/fh1_fps_overlay_core.h`, `app/src/fh1_fps_overlay.cpp`):**
   - Lock-free atomic fast path (`LiveHasHudToast()` / `LiveHudToastRevision()`) renders Forza Horizon-styled HUD toasts inside the presenter's single draw call even when the FPS overlay is turned off.

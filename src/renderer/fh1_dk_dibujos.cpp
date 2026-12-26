@@ -2708,8 +2708,8 @@ void RenderDk::RefrescarCalientes() {
     // blue and alpha to 0 wherever a light had ever been: the night's blown-out, cyan picture (docs/progress.md).
     // Base 0 is where the paint shop draws a car's vinyls, strip after strip, each cleared that way (D24S8, the colour in
     // depth and stencil): never done, the strips and the designs piled up on the car.
-    // shortcut: the scene's base 0 (1280 wide) is left alone, its colour is cleared by its resolves; widen only if a
-    // stage shows it.
+    // shortcut: the scene's base 0 (1280 wide, not 8888) is left alone, its colour is cleared by its resolves; widen only
+    // if a stage shows it.
     if (hot_.alias_mascara && modo_edram == 5 && tipo == 8 && (control_profundidad & 0x4) &&
         ((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2) {
       const uint32_t info_color = r[gr::XE_GPU_REG_RB_COLOR_INFO];
@@ -2724,7 +2724,8 @@ void RenderDk::RefrescarCalientes() {
           gemelo->second.borrado_pendiente = true;  // done when it is next bound
           ++borrados_;
         }
-      } else if (!base_color && !(r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0x10FFF) && pitch != 640 && pitch != 1280) {
+      } else if (!base_color && !(r[gr::XE_GPU_REG_RB_DEPTH_INFO] & 0x10FFF) &&
+                 AliasDeColorEnBaseCero((info_color >> 16) & 0xF, pitch)) {
         BorrarColorPorAlias(p, ps ? ps->shader->huella : 0, cuenta, pitch);
       }
     }
@@ -2754,7 +2755,10 @@ void RenderDk::RefrescarCalientes() {
     // world in shadow); its sun mask (colour 2D0 and stencil at 1280, the clear writing both), whose blue and alpha
     // were never cleared (darker shadows, black smears); and the post chain's target (colour and depth at 1280).
     // Rectangles only: the twin is not looked for any 4x draw (the cockpit's grey windows were first blamed on that).
-    if (((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2 && tipo == 8) {
+    // Nor one that writes colour alone: a car's paint has real 4x targets, and those of a side 640 wide were drawn into
+    // the scene's 1280 (ColorSoloPuedeSerGemelo).
+    if (((r[gr::XE_GPU_REG_RB_SURFACE_INFO] >> 16) & 0x3) == 2 && tipo == 8 &&
+        (claves[4] || ColorSoloPuedeSerGemelo(uint32_t(claves[0] >> 16) & 0xF))) {
       // fh1_msaa: with it on, the twin of a scene clear is the multisampled image of twice the pitch if there is one (the
       // scene's depth is 4x now, and its clear must clear all its samples: a full-target rectangle does), else the 1x one.
       const auto buscar = [&](uint32_t bits_ms) {
@@ -4173,6 +4177,7 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     dkCmdBufBindShaders(cmd, etapas, shaders, n_shaders);
+    ++copia_epoca_;  // preparing this draw's textures may have made a copy: the next one must bind its state again
     g_.vs_inputs_actual = vs_inputs_dibujo;
     g_.vs = vs;
     g_.ps = fs;

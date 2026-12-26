@@ -59,6 +59,7 @@
 #include "cheats_map.h"
 #include "dev_options.h"
 #include "dlc_token_unlocks.h"
+#include "hud_size.h"
 #include "hud_toggle.h"
 #include "dlc_treasure_map.h"
 #include "ui/music.h"
@@ -124,8 +125,8 @@ REXCVAR_DEFINE_BOOL(
     pinyon_shift_stabilize_vehicle_presentation, false, "Pinyon Shift",
     "Suppress isolated implausible player-vehicle presentation transforms");
 REXCVAR_DEFINE_DOUBLE(pinyon_shift_fov_scale, 1.0, "Display",
-                      "Multiply the cameras' vertical field of view (0.8 to 1.3)")
-    .range(0.8, 1.3)
+                      "Multiply the cameras' vertical field of view (0.5 to 2.0)")
+    .range(0.5, 2.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // The built-in immersive camera's effect groups (#443), applied at once.
 REXCVAR_DEFINE_DOUBLE(pinyon_shift_camera_gforce, 1.0, "Display",
@@ -795,12 +796,54 @@ void PinyonShiftUiCompanionMemoryStream(PPCRegister& r4, PPCRegister& r5) {
   }
 }
 
+REXCVAR_DEFINE_INT32(fh1_hud_size, fh1nx::hud_size::kHudSizeDefault, "FH1",
+                    "Scale the speedometer and minimap in 947_HUD.bsg (80-200%, step 10%; "
+                    "requires restart)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+// Reads of 947_HUD.bsg come from one patched copy, made at the first (the size is fixed until a restart): the game's own
+// UI draws the speedometer and minimap bigger from their screen corners.
+static bool TryHudSizeFileRead(PPCRegister& r4, const PPCRegister& r30) {
+  static const int percent = fh1nx::hud_size::ClampHudSize(REXCVAR_GET(fh1_hud_size));
+  if (percent == fh1nx::hud_size::kHudSizeDefault) return false;
+  const uint32_t resource = LoadGuestU32(LoadGuestU32(r30.u32));
+  const uint32_t source = LoadGuestU32(resource + 112u);
+  const uint32_t size = LoadGuestU32(resource + 116u);
+  const uint32_t position = LoadGuestU32(r30.u32 + 4u);
+  if (!fh1nx::hud_size::IsHudBsgSize(size) || position >= size ||
+      !PinyonShiftGuestRangeReadable(source, size)) {
+    return false;
+  }
+  auto* memory = rex::system::kernel_state()->memory();
+  auto* base = memory->virtual_membase();
+  const uint8_t* original = fh1::Host(base, source);
+  if (!fh1nx::hud_size::IsHudBsg(original, size)) return false;
+  static std::mutex mutex;
+  static uint32_t buffer = 0u;
+  static uint32_t buffer_size = 0u;
+  std::lock_guard lock(mutex);
+  if (buffer == 0u || buffer_size != size) {
+    const uint32_t copy = memory->SystemHeapAlloc(size, 16u);
+    if (copy == 0u) return false;
+    std::memcpy(fh1::Host(base, copy), original, size);
+    fh1nx::hud_size::PatchHudBsg(fh1::Host(base, copy), size, percent);
+    buffer = copy;
+    buffer_size = size;
+    REXLOG_INFO("[hud-size] patched 947_HUD.bsg ({} bytes) to {}%", size, percent);
+    pinyon_shift::diagnostics::RecordEvent(
+        "hud.size.patched", {{"percent", std::to_string(percent)}, {"bytes", std::to_string(size)}});
+  }
+  r4.u64 = buffer + position;
+  return true;
+}
+
 // The UI4 fread callback follows cursor -> holder -> resource. It copies
 // resource+112+cursor.position without checking the source's original length.
 // Substitute the decoded copy source only; retain file ownership and cursor
 // updates, and return short reads if a parser asks beyond the replacement.
 void PinyonShiftUiCompanionFileRead(PPCRegister& r4, PPCRegister& r5,
                                    PPCRegister& r30, PPCRegister& r31) {
+  if (TryHudSizeFileRead(r4, r30)) return;
   if (UiExperimentModeValue() != UiExperimentMode::kSceneCompanions ||
       !pinyon_shift::fh1_render_test::Enabled()) return;
   const auto& payloads = UiCompanionPayloads();
@@ -7955,7 +7998,15 @@ void PinyonShiftSetViewportAspectScale(float scale) {
 
 void PinyonShiftCameraFieldOfView(PPCRegister& f1) {
   const double scale = REXCVAR_GET(pinyon_shift_fov_scale);
-  if (scale != 1.0) f1.f64 = double(float(f1.f64 * scale));
+  const double base = f1.f64;
+  if (scale == 1.0 || !(base > 0.0) || !std::isfinite(base)) return;
+  // sub_8284EF90 (v4: sub_828FF260) returns vertical FOV in radians. Cap scaled
+  // angles at 140 deg (~156.9 deg horizontal at 16:9) so wide cameras scaled up
+  // to 200% cannot reach 180 deg and invert the projection, without lowering
+  // angles the game itself already set above the cap.
+  constexpr double kMaxVerticalFovRad = 140.0 * (3.14159265358979323846 / 180.0);
+  const double scaled = std::min(base * scale, std::max(base, kMaxVerticalFovRad));
+  f1.f64 = double(float(scaled));
 }
 
 // sub_82857B00 (v4 sub_82907F88) updates one camera physics layer at r31

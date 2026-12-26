@@ -34,6 +34,23 @@ inline bool EsDestinoPropio(bool misma_forma, uint32_t formato_resuelta, uint32_
          (profundidad || fotogramas_resuelta >= kFotogramasDestinoPropio);
 }
 
+// Whether a texture last resolved `edad` frames ago can be the whole that a resolve inside its memory is a piece of. One
+// that fills only part of the width (`estrecha`) is: the paint shop puts a car's side into its layout at every change,
+// minutes after the layout was drawn whole, and refused, the side got a texture nobody reads and the sticker stayed where
+// it was. At full width it may be a new texture: the shop makes a side again inside the dead one's memory, and of the
+// same size and a whole tile row further, it went into the dead one for good and the car showed raw memory.
+inline bool AdmitePiezas(uint32_t alto, uint32_t alto_pieza, uint64_t edad, bool estrecha) {
+  return estrecha || edad <= (alto == alto_pieza ? 2u : 60u);
+}
+
+// Whether a resolved texture made as wide as its rows is wider than the fetch says only by their padding to 32 texels.
+// Sampled whole it is stretched: the paint shop's half-size picture of a car's side (333 in rows of 352) moved each sticker
+// to the right at the first blink of its highlight.
+// shortcut: not for one tile (32) or less, the reflection cube's small mips: every frame, it cost the GPU 0.8 ms while driving.
+inline bool EsRellenoDeFila(uint32_t ancho_fetch, uint32_t ancho) {
+  return ancho > 32 && ancho_fetch < ancho && ((ancho_fetch + 31) & ~31u) == ancho;
+}
+
 // Whether an 8888 resolve is a picture of a paint job, which the game's CPU reads (it compresses the car's textures, and
 // saves the layout for the workshop and the storefront): the square ones with their mips (`en_pintura`: one was just read)
 // and the 256x128 picture of a vinyl group. The driving frame has none but a few 64x64 and smaller, and those are not.

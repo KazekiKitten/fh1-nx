@@ -1335,7 +1335,11 @@ class RenderDk final : public DestinosNativos {
   std::unordered_map<uint64_t, Escalada> escaladas_;
   // The image a derived texture (ResueltaEscalada, ResueltaBytesProfundidad) is drawn into: made again when the source's size,
   // scale or the format changes, at the source's scale. `nueva`: made now. False: it could not be made.
-  bool PrepararImagenDerivada(Escalada& e, DkImageFormat formato, const ImagenDk& fuente, const char* que, bool& nueva);
+  // `ancho`: its width; 0, the source's.
+  bool PrepararImagenDerivada(Escalada& e, DkImageFormat formato, const ImagenDk& fuente, const char* que, bool& nueva,
+                              uint32_t ancho = 0);
+  std::unordered_map<uint32_t, Escalada> recortadas_;  // by base (ResueltaRecortada)
+  const ImagenDk* ResueltaRecortada(uint32_t base, const ImagenDk& fuente, uint32_t ancho);
   // FH1-nx: a depth resolve sampled as 8_8_8_8 (ResueltaBytesProfundidad).
   std::unordered_map<uint32_t, Escalada> bytes_profundidad_;
   DkShader fs_bytes_{};

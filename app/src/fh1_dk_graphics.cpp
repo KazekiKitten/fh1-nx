@@ -85,8 +85,8 @@ REXCVAR_DEFINE_STRING(fh1_renderer, "deko3d", "FH1",
                       "deko3d: the native renderer (Step 3); null: the SDK's null backend (nothing drawn, Step 2)");
 // The SDK's Switch profiler reads these by name (src/ui/switch_perf.cpp): stack sampling every 1 ms into
 // logs/rex/rex_profile.log, for finding where a thread spins (sa2-nx defines them in its app the same way).
-REXCVAR_DEFINE_BOOL(switch_profile_stacks, true, "FH1",
-                    "Sample the threads' stacks into the profile report every switch_profile_stacks_ms (10 by default; slows the game a little; set false for release runs)");
+REXCVAR_DEFINE_BOOL(switch_profile_stacks, false, "FH1",
+                    "Sample the threads' stacks into the profile report every switch_profile_stacks_ms (10 by default; slows the game a little)");
 REXCVAR_DEFINE_INT32(fh1_capture_every, 0, "FH1",
                      "Every N swaps, save the front buffer to captures/ next to the NRO (0 = never; see "
                      "fh1_capture_max)");
