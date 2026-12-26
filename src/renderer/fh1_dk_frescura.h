@@ -43,6 +43,13 @@ inline bool AdmitePiezas(uint32_t alto, uint32_t alto_pieza, uint64_t edad, bool
   return estrecha || edad <= (alto == alto_pieza ? 2u : 60u);
 }
 
+// Whether a resolved texture made as wide as its rows is wider than the fetch says only by their padding to 32 texels.
+// Sampled whole it is stretched: the paint shop's half-size picture of a car's side (336 in rows of 352) moved each sticker
+// to the right at the first blink of its highlight.
+inline bool EsRellenoDeFila(uint32_t ancho_fetch, uint32_t ancho) {
+  return ancho_fetch < ancho && ((ancho_fetch + 31) & ~31u) == ancho;
+}
+
 // Whether an 8888 resolve is a picture of a paint job, which the game's CPU reads (it compresses the car's textures, and
 // saves the layout for the workshop and the storefront): the square ones with their mips (`en_pintura`: one was just read)
 // and the 256x128 picture of a vinyl group. The driving frame has none but a few 64x64 and smaller, and those are not.

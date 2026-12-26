@@ -4112,7 +4112,7 @@ Then `EstimatedGpuOverheadMs` takes the measured numbers (2.5 and 3.5 ms now, es
 ## 2026-12-26: paint shop stickers that stay behind, FOV, HUD size, Social shortcut (branch `paintshop-fixes`)
 
 A player's classic VW Beetle (VW_BEETLE_68): stickers missing or in an old place after placing them, an old driving scene in bands on the hood.
-Reproduced on the console with experimental build 7: a star put on the rear does not show, or stays where it was while X goes from 38 to 84.
+Reproduced on the console with experimental build 7: a star put on the rear does not show, or stays where it was while its X changes.
 
 **Cause of the stickers:** at every change the editor puts the edited side into the car's 2048x2048 layout, as a resolve of the side's width
 at the side's place. `Copiar` took it for a piece of the layout only if the layout was 2 frames old at most (60 for a side that is not in the
@@ -4120,6 +4120,12 @@ first row), and the layout is drawn whole only on entering a side. Refused, the 
 `1A867000, 2048x2048`, which is the layout's 1A83C000 + texel (1376, 0), the rear's place. The Corrado's logs have it too. Now a resolve
 narrower than its pitch by a whole tile is a piece whatever the age (`AdmitePiezas`, `estrecha`). The car in the editor samples the layout on
 the GPU: not one texture was uploaded in five minutes of moving stickers, so neither read-backs nor texture checks have a part in it.
+
+**Cause of the offset:** the sticker was right after a change and moved to the right at the first blink of its highlight, 0 at the side's left
+edge and more to the right. The blink draws the side through a half-size picture, 336 wide for this rear, in rows of 352 texels; the resolved
+texture is made as wide as its rows, and sampled whole it is stretched by 352/336. Measured: rear 4.8 %, left side 2 % (784 in 800), roof 0
+(736 is a multiple of 32). Now such a fetch reads a copy of the declared width (`ResueltaRecortada`, `EsRellenoDeFila`), made once a resolve;
+the log says "read N wide" for each one.
 
 **A side's size:** twice its rectangle in the car's `LiveryMasks/Masks.xml` (LZX in the car's zip), the width rounded up to 32. It matches the
 Corrado's log (1920x534, 1920x554, 1952x690, 672x268, 672x368, 128x476) and the classic Beetle's (672x242, 672x384, 1472x694, 1568x512 twice).

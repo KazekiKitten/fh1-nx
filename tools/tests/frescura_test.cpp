@@ -300,6 +300,10 @@ void TestPiezas() {
   EXPECT(AdmitePiezas(2048, 2048, 20000, true));
   EXPECT(PiezaDeTextura(0x1AB88000 - 0x1A83C000, 2048, 2048, 1632, 2, x, y) && x == 384 && y == 416);
   EXPECT(AdmitePiezas(2048, 1632, 20000, true));
+
+  using fh1::nativo::EsRellenoDeFila;
+  EXPECT(EsRellenoDeFila(336, 352) && EsRellenoDeFila(784, 800));  // half of a Beetle's rear, of its left side
+  EXPECT(!EsRellenoDeFila(736, 736) && !EsRellenoDeFila(64, 96) && !EsRellenoDeFila(800, 352));
 }
 
 }  // namespace

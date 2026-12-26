@@ -3084,6 +3084,9 @@ RenderDk::Resuelta* RenderDk::ObtenerResuelta(uint32_t base, uint32_t ancho, uin
       }
       r.formato_guest = formato;
       r.imagen.intercambio_rb = intercambio_rb;
+      if (recortadas_.count(base)) {
+        ++generacion_resueltas_;  // a fetch of it later in this frame copies the new contents
+      }
       anotar(r);
       return &r;
     }
@@ -3330,9 +3333,11 @@ const ImagenDk* RenderDk::ResueltaCompuesta(uint32_t base, uint32_t ancho, uint3
 // FH1-nx: a resolved float texture scaled by 2^(its bias + exp_adjust), for a fetch whose exp_adjust does not undo
 // the resolve's bias (PrepararTextura): the values the Xenos would return, sampled as they are. Its sesgo is
 // -exp_adjust, so that fetch's check passes. Copied on the 3D engine once per resolve of the source (its version).
-bool RenderDk::PrepararImagenDerivada(Escalada& e, DkImageFormat formato, const ImagenDk& fuente, const char* que, bool& nueva) {
+bool RenderDk::PrepararImagenDerivada(Escalada& e, DkImageFormat formato, const ImagenDk& fuente, const char* que, bool& nueva,
+                                      uint32_t ancho) {
   nueva = false;
-  if (e.imagen.viva && (e.imagen.formato != formato || e.imagen.ancho != fuente.ancho || e.imagen.alto != fuente.alto ||
+  ancho = ancho ? ancho : fuente.ancho;
+  if (e.imagen.viva && (e.imagen.formato != formato || e.imagen.ancho != ancho || e.imagen.alto != fuente.alto ||
                         e.imagen.escala != fuente.escala)) {
     DestruirImagen(e.imagen);
     e = Escalada{};
@@ -3344,12 +3349,36 @@ bool RenderDk::PrepararImagenDerivada(Escalada& e, DkImageFormat formato, const 
   // left the motion blur smeared, 2026-11-19).
   const uint32_t flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine |
                          (REXCVAR_GET(fh1_dk_compresion_color) ? DkImageFlags_HwCompression : 0u);
-  if (!CrearImagen(e.imagen, DkImageType_2D, formato, fuente.ancho, fuente.alto, 1, 1,
+  if (!CrearImagen(e.imagen, DkImageType_2D, formato, ancho, fuente.alto, 1, 1,
                    flags, que, 1, fuente.escala)) {
     return false;
   }
   nueva = true;
   return true;
+}
+
+// FH1-nx: a resolved texture at the width its fetch declares, without the padding of its rows (EsRellenoDeFila).
+const ImagenDk* RenderDk::ResueltaRecortada(uint32_t base, const ImagenDk& fuente, uint32_t ancho) {
+  Escalada& e = recortadas_[base];
+  bool nueva = false;
+  if (!PrepararImagenDerivada(e, fuente.formato, fuente, "resolved texture without its padding", nueva, ancho)) {
+    recortadas_.erase(base);
+    return nullptr;
+  }
+  if (nueva) {
+    REXLOG_INFO("[deko3d] resolved texture {:08X} {}x{} read {} wide", base, fuente.ancho, fuente.alto, ancho);
+  }
+  if (e.serie != fuente.serie || e.version != fuente.version) {
+    if (!Copiar3D(fuente, 0, 0, ancho, fuente.alto, e.imagen, 0, 0, 1.0f)) {
+      return nullptr;
+    }
+    e.serie = fuente.serie;
+    e.version = fuente.version;
+  }
+  e.imagen.sesgo = fuente.sesgo;
+  e.imagen.intercambio_rb = fuente.intercambio_rb;
+  e.imagen.ultimo_uso_fotograma = fotograma_;
+  return &e.imagen;
 }
 
 const ImagenDk* RenderDk::ResueltaEscalada(uint32_t base, const ImagenDk& fuente, int32_t ajuste) {
@@ -6199,6 +6228,16 @@ void RenderDk::RecortarDestinosSiHaceFalta() {
   recortar(destinos_);
   recortar(profundidades_);
   RecortarResueltas();
+  std::erase_if(recortadas_, [&](auto& par) {
+    ImagenDk& img = par.second.imagen;
+    if (img.ultimo_uso_fotograma + kFotogramasInactivo >= fotograma_) {
+      return false;
+    }
+    bytes += img.memoria.bytes;
+    DestruirImagen(img);
+    ++soltados;
+    return true;
+  });
   if (soltados) {
     siguiente_recorte_destinos_ = fotograma_ + 180u;  // ~6 s cooldown at 30 fps, only after a trim that freed something
     std::fill(std::begin(claves_pase_previo_), std::end(claves_pase_previo_), uint64_t{0});

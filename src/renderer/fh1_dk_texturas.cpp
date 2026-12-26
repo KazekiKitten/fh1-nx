@@ -779,6 +779,10 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
                       base & 0x1FFFFFFF, ancho_fetch, alto_fetch, f[1] & 0x3F, pitch_texels,
                       (f[0] >> 31) & 0x1 ? "tiled" : "linear", resuelta->ancho, resuelta->alto);
         }
+      } else if (!resuelta->EsZ() && fh1::nativo::EsRellenoDeFila(ancho_fetch, resuelta->ancho)) {
+        if (const ImagenDk* recortada = ResueltaRecortada(base_phys, *resuelta, ancho_fetch)) {
+          resuelta = recortada;
+        }
       }
       // FH1-nx: the fetch constant's exp_adjust (dword 3, bits 13-18, signed) is not applied; a biased resolve holds
       // its values before the bias, so the pairing the game uses (resolve -2, fetch +2) comes out right. Another
