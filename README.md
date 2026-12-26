@@ -112,6 +112,8 @@ The settings menu (**L + R + Minus**, or SETTINGS in the pause menu) changes the
 PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS, and LIGHTING has saturation, contrast, brightness,
 gamma and colour temperature. **L + R + right stick click** also turns the right stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
 
+The game uses the console's system language (Switch 1). To play in another one, set LANGUAGE on the menu's PROFILE page (scroll down past CONTROLS) and restart the game.
+
 ## Reporting a problem
 
 The release only logs warnings and errors, to save time and SD writes. Set `log_level = "info"` in `fh1nx.toml`,

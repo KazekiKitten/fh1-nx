@@ -3,6 +3,7 @@
 // The generated game on the merged SDK, Pinyon Shift's host code (app/pinyon) and, from Step 3, the deko3d renderer.
 
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -32,6 +33,7 @@
 #include "fh1_perfil.h"
 #include "fh1_code_blocks.h"
 #include "fh1_small_alloc.h"
+#include "fh1_system_language.h"
 #include "fh1_thread_entries.h"
 #include "fh1_tu4_addresses.h"
 #include "ui/music.h"
@@ -43,6 +45,12 @@
 REXCVAR_DECLARE(std::string, switch_guest_priority_entries);
 REXCVAR_DECLARE(std::string, switch_system_core_entries);
 REXCVAR_DECLARE(uint32_t, switch_system_core_guest_entry);
+#endif
+
+#if defined(__SWITCH__) && !defined(__SWITCH2__)  // FollowSystemLanguage
+#include <switch.h>
+REXCVAR_DECLARE(uint32_t, user_language);
+REXCVAR_DECLARE(uint32_t, user_country);
 #endif
 
 #if defined(__SWITCH__) && !defined(__SWITCH2__)  // the Switch 2 port has no fault to recover from
@@ -167,6 +175,7 @@ class Fh1NxApp : public rex::ReXApp {
   void OnPostInitLogging() override {
     fh1nx::dlc::LogProgram();
     TranslateThreadSettings();
+    FollowSystemLanguage();
     fh1::ajustes::PedirPerfilGpu();
     if (claves_migradas_) {
       REXLOG_INFO("config: {} setting(s) renamed from nfsmw_ to fh1_ in {}", claves_migradas_,
@@ -188,6 +197,29 @@ class Fh1NxApp : public rex::ReXApp {
     }
     auto& mixer = REXCVAR_GET(switch_system_core_guest_entry);
     mixer = fh1nx::TranslateThreadEntry(mixer, kTu4);
+#endif
+  }
+  // Until the player chooses a language (PROFILE page, fh1nx.toml), the game takes the console's; it was always
+  // English. Not saved, so a later change of the console's language counts too.
+  static void FollowSystemLanguage() {
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+    const bool chosen = rex::cvar::GetFlagSource("user_language") != rex::cvar::Source::kDefault ||
+                        rex::cvar::GetFlagSource("user_country") != rex::cvar::Source::kDefault;
+    u64 letters = 0;  // LanguageCode: up to 8 letters in a u64, the rest zeros
+    Result rc = setInitialize();
+    if (R_SUCCEEDED(rc)) {
+      rc = setGetSystemLanguage(&letters);
+      setExit();
+    }
+    if (R_FAILED(rc)) REXLOG_WARN("language: the console did not say its own (0x{:X})", rc);
+    char code[sizeof(letters) + 1] = {};
+    std::memcpy(code, &letters, sizeof(letters));
+    const auto [language, country] =
+        fh1nx::StartLanguage({REXCVAR_GET(user_language), REXCVAR_GET(user_country)}, chosen, code);
+    REXCVAR_GET(user_language) = language;
+    REXCVAR_GET(user_country) = country;
+    REXLOG_INFO("language: console \"{}\", {} -> user_language {}, user_country {}", code,
+                chosen ? "the player's choice" : "no choice", language, country);
 #endif
   }
   // The renderer's settings were named nfsmw_* (from nfsmw-nx) until 2026-10-26 and are fh1_* now. A player's
