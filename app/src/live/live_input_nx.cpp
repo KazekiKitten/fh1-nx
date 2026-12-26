@@ -1,7 +1,7 @@
 // FH1-nx: Player 1 XamInputGetState hook for Forza Live gameplay shortcuts:
 // - Horizon World Head-to-Head challenges (X behind another player, X accept / B decline)
 // - Incoming game invite prompt (hold Minus + A to join, Minus + B to ignore)
-// - Hold L3 (Left Stick click, 600 ms) to open the native HostUi Social screen (Friends / Chat / Invites)
+// - Hold L3 + R3 (both sticks pressed, 600 ms; L3 alone is the paint shop's advanced camera) to open the native HostUi Social screen (Friends / Chat / Invites)
 
 #include "guest_memory_nx.h"
 #include "identity.h"
@@ -17,12 +17,12 @@
 #include <cstdint>
 
 REXCVAR_DEFINE_BOOL(live_friends_pad_shortcut, true, "Network/Forza Live",
-                    "Holding the left stick press (L3) for 600 ms opens the Forza Live Social "
-                    "screen; off leaves L3 completely to the game");
+                    "Holding both stick presses (L3 + R3) for 600 ms opens the Forza Live Social "
+                    "screen; off leaves them completely to the game");
 
 namespace {
 
-constexpr uint16_t kButtonLS = 0x0040;
+constexpr uint16_t kButtonsSocial = 0x0040 | 0x0080;  // L3 + R3
 constexpr int64_t kSocialHoldMs = 600;
 
 int64_t NowMs() {
@@ -37,8 +37,8 @@ void Store16(uint8_t* p, uint16_t v) {
   p[1] = uint8_t(v);
 }
 
-int64_t g_ls_since = 0;
-bool g_ls_triggered = false;
+int64_t g_social_since = 0;
+bool g_social_triggered = false;
 
 }  // namespace
 
@@ -56,8 +56,8 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
   const int left_y = int(int16_t(Load16(gp + 6)));
 
   if (!forza::LiveSignin()) {
-    g_ls_since = 0;
-    g_ls_triggered = false;
+    g_social_since = 0;
+    g_social_triggered = false;
     // Custom Race is offline-only, so it still watches/injects user 0 when signed out.
     if (!rex::kernel::xam::xeXamIsUIActive()) {
       const uint16_t out = forza::CustomRacePad(buttons);
@@ -82,28 +82,28 @@ extern "C" REX_FUNC(__imp__XamInputGetState) {
     }
   }
 
-  // L3 hold shortcut to open native HostUi Social screen (only when no invite prompt is active).
+  // L3 + R3 hold shortcut to open native HostUi Social screen (only when no invite prompt is active).
   if (!block_all && !forza::LiveInviteBusy() && REXCVAR_GET(live_friends_pad_shortcut)) {
-    if (buttons & kButtonLS) {
+    if ((buttons & kButtonsSocial) == kButtonsSocial) {
       const int64_t now = NowMs();
-      if (!g_ls_since) {
-        g_ls_since = now;
-      } else if (!g_ls_triggered && now - g_ls_since >= kSocialHoldMs) {
-        g_ls_triggered = true;
-        hide |= kButtonLS;
+      if (!g_social_since) {
+        g_social_since = now;
+      } else if (!g_social_triggered && now - g_social_since >= kSocialHoldMs) {
+        g_social_triggered = true;
+        hide |= kButtonsSocial;
         const auto preview = forza::LiveGetChatPreview();
         const auto page = preview.unread > 0 ? forza::LiveFriendsPage::Chat
                                              : forza::LiveFriendsPage::Friends;
-        REXLOG_INFO("FORZA_LIVE: L3 hold -> opening native HostUi Social screen");
+        REXLOG_INFO("FORZA_LIVE: L3 + R3 hold -> opening native HostUi Social screen");
         forza::LiveOpenFriendsPage(page);
       }
     } else {
-      g_ls_since = 0;
-      g_ls_triggered = false;
+      g_social_since = 0;
+      g_social_triggered = false;
     }
   } else {
-    g_ls_since = 0;
-    g_ls_triggered = false;
+    g_social_since = 0;
+    g_social_triggered = false;
   }
 
   if (block_all) {
