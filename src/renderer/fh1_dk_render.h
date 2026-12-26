@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "fh1_dk_borrado_quad.h"
+#include "fh1_dk_compilador.h"
 #include "fh1_dk_copia.h"
 #include "fh1_dk_dr.h"
 #include "fh1_dk_entrada.h"
@@ -50,6 +51,8 @@
 #include "fh1_hash_corto.h"
 #include "fh1_nativo_destinos.h"
 #include "fh1_nativo_vertices_dedupe.h"
+#include "fh1_rain_core.h"
+#include "fh1_storm_core.h"
 
 namespace rex::memory {
 class Memory;
@@ -720,6 +723,58 @@ class RenderDk final : public DestinosNativos {
   bool AplicarSmaa(const ImagenDk& origen, uint32_t ancho, uint32_t alto, const ImagenDk*& resultado,
                    DkImage* destino_directo = nullptr, uint32_t ancho_salida = 0, uint32_t alto_salida = 0,
                    bool con_rampa = false, float nitidez = 0.0f, float saturacion = 1.0f);
+  // The weather (fh1_weather): fh1_dk_rain.cpp runs its pass; the ground's snow, the flakes and the lightning have their own files.
+  struct ShadersClima {
+    struct Taller {  // shared with the compile thread
+      std::mutex candado;
+      std::vector<deko::Compilador::Resultado> hechos;
+      size_t cuantos = 0;
+    };
+    std::shared_ptr<Taller> taller;
+    int estado = 0;  // 1 ready, -1 failed
+  };
+  struct ParteClima {
+    DkShader* shader;
+    bool vertices;
+    std::initializer_list<const char*> glsl;  // put together in this order
+  };
+  // What a layer needs to draw itself, in the scene's pass. Bound for all: the constants (rain::Wet) at uniform buffer 0 of both
+  // stages; fragment textures 0 the last frame's picture, 1 the scene's depth, 2 its stencil; vertex texture 0 the depth.
+  struct PaseClima {
+    enum class Z : uint8_t { kNada, kEscena, kDetras };  // no test; in front of the scene; behind it (over what is nearer)
+    enum class Mezcla : uint8_t { kAlfa, kSuma, kDoble, kLuz };  // c*a + dst*(1-a); c + dst*a; c + dst * second output; c + dst
+    struct Estencil {
+      uint32_t bits = 0, valor = 0;  // none; else the bits to look at and what they have to be
+      bool igual = true;             // or not to be
+    };
+    DkCmdBuf cmd{};
+    DkViewport vp{}, vp_entera{};
+    bool con_z = false;  // the depth can be sampled (not with fh1_msaa)
+    const ImagenDk* escena = nullptr;
+    uint32_t coches = 0;
+    rain::Air aire;
+    void Pintar(const DkShader& vs, const DkShader& fs, uint32_t vertices, Z prueba, Estencil estencil, Mezcla mezcla,
+                bool triangulos = false) const;
+  };
+  bool CompilarClima(ShadersClima& g, std::span<const ParteClima> partes, const char* nombre);
+  bool CrearShadersLluvia();
+  bool CrearShadersSuelo();
+  void PintarSuelo(const PaseClima& pase);
+  bool CrearShadersCopos();
+  void PintarCopos(const PaseClima& pase);
+  bool CrearShadersRayo();
+  void PintarRayo(const PaseClima& pase);
+  void AnotarCieloLluvia(const uint32_t* registros, const uint64_t claves[5], uint32_t pitch);
+  const ImagenDk* EscenaAnteriorLluvia();
+  uint32_t AnotarDibujoLluvia(const uint32_t* registros, uint32_t control_profundidad, uint64_t huella_ps);
+  // A stencil reference and mask register as the rain needs it: reference in bits 0-7, the bits tested in 8-15, written in 16-23.
+  static uint32_t EstencilLluvia(uint32_t refmascara, uint32_t marcas) {
+    if (marcas & 8u) refmascara |= rain::kRoadStencil;
+    if (marcas & 16u) refmascara &= ~(rain::kRoadStencil << 8);
+    if (marcas & 32u) refmascara &= ~(rain::kRoadStencil << 16);
+    return refmascara;
+  }
+  void DibujarLluvia();
   void RecalcularRampa();
   void GuardarCacheSiHaceFalta(bool ya);
   void InformePeriodico();
@@ -1303,6 +1358,8 @@ class RenderDk final : public DestinosNativos {
   // and rectangle lists, which the Maxwell rasterizer does not draw as the Xenos does.
   DkShader gs_puntos_{}, gs_rectangulos_{};
   bool gs_puntos_valido_ = false, gs_rectangulos_valido_ = false;
+  DkShader gs_estrellas_{};  // points of one size whose pixel shader reads TEXCOORD0 alone: the 9096 stars
+  bool gs_estrellas_valido_ = false;
   void CrearShadersGeometria();
 
   // Vertex input (the same VS with the same patched fetches gives the same input)
@@ -1383,8 +1440,8 @@ class RenderDk final : public DestinosNativos {
     std::array<uint64_t, 16> vtx_epoca{};
     static uint64_t EmpaquetarEstadoFijo(uint32_t rr, uint32_t cm, uint32_t ds, bool re, bool pm) {
       if (rr == UINT32_MAX || cm == UINT32_MAX || ds == UINT32_MAX) return UINT64_MAX;
-      return uint64_t(rr & 0x1Fu) | (uint64_t(cm & 0xFFFFFu) << 5) | (uint64_t(ds & 0x7u) << 25) |
-             (uint64_t(re ? 1u : 0u) << 28) | (uint64_t(pm ? 1u : 0u) << 29);
+      return uint64_t(rr & 0x1Fu) | (uint64_t(cm & 0xFFFFFu) << 5) | (uint64_t(ds & 0x1Fu) << 25) |
+             (uint64_t(re ? 1u : 0u) << 30) | (uint64_t(pm ? 1u : 0u) << 31);
     }
     void RefrescarEstadoFijo() {
       raw_estado_fijo = EmpaquetarEstadoFijo(raw_raster, raw_color_mask, raw_ds_flags, reinicio, viewport_primer_mosaico);
@@ -1555,6 +1612,12 @@ class RenderDk final : public DestinosNativos {
   // The counters as of the last swap, for the hitch line (Presentar).
   uint64_t hitch_dibujos_ = 0, hitch_creadas_ = 0, hitch_subidas_ = 0, hitch_bytes_ = 0, hitch_cache_ = 0, hitch_fondo_ = 0,
            hitch_espera_ns_ = 0, hitch_copias_ = 0;
+  uint64_t hitch_tex_hash_ = 0, hitch_geo_hash_ = 0;
+  uint64_t hitch_bloques_ = 0, hitch_bloques_ns_ = 0;
+  uint64_t hitch_wait_idle_ = 0, hitch_wait_idle_ns_ = 0;
+  uint64_t ultimo_swap_fin_ns_ = 0, primer_trabajo_cuadro_ns_ = 0;
+  uint32_t hitch_sync_n_ = 0, hitch_sync_base_ = 0, hitch_sync_w_ = 0, hitch_sync_h_ = 0, hitch_sync_fmt_ = 0;
+  uint64_t hitch_sync_ns_ = 0, hitch_sync_max_ns_ = 0;
   uint64_t enlaces_vs_ = 0, enlaces_ps_ = 0, informe_enlaces_vs_ = 0, informe_enlaces_ps_ = 0;
   // Every write into an image goes through this one (a draw, a clear, a copy, a swap): the stamp is what invalidates ImagenDk::ultima_copia.
   void Escribio(ImagenDk& imagen, bool con_z = true) {
@@ -1914,6 +1977,30 @@ class RenderDk final : public DestinosNativos {
   uint32_t smaa_ancho_ = 0, smaa_alto_ = 0;
   ImagenDk smaa_area_, smaa_busqueda_, smaa_bordes_, smaa_pesos_, smaa_salida_, smaa_profundidad_;
   int smaa_anotado_ = -1;
+  // The weather (fh1_dk_rain.cpp).
+  struct LluviaDk {
+    DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_agua{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
+        fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{}, vs_parabrisas{}, fs_celdas{}, fs_hoyos{};
+    DkShader vs_suelo{}, fs_suelo{}, vs_copo{}, fs_copo{}, vs_rayo{}, fs_rayo{}, vs_resplandor{}, fs_resplandor{};
+    ShadersClima shaders, suelo, copos, relampago;
+    uint32_t rayo = 0;       // the last lightning's number
+    double rayo_pie[3] = {};  // where it stands
+    ImagenDk agua;    // the wet road, half as wide and high
+    ImagenDk celdas;  // what the drops' cells need this frame
+    ImagenDk hoyos;   // where puddles stand, drawn once
+    rain::Traffic trafico;
+    rain::Glass cristal;
+    uint32_t escena_base = 0;    // where the game resolves the scene's colour
+    bool espera_escena = false;  // the scene pass has ended and that resolve has not come yet
+    double segundos = 0.0;
+    alignas(16) uint8_t bloque[sizeof(rain::Wet)]{};  // filled here, then copied: the upload memory is not cached
+  };
+  LluviaDk lluvia_;
+  const uint32_t* lluvia_registros_ = nullptr;  // not null: this pass drew the sky and gets rain at its first resolve
+  uint64_t lluvia_claves_[5] = {};
+  uint64_t lluvia_fotograma_ = 0, lluvia_ns_ = 0;
+  rain::Fall lluvia_caida_;
+  bool lluvia_anotada_ = false, lluvia_camara_avisada_ = false;
   uint64_t serie_salida_ = UINT64_MAX;  // the guest output image's version, for its descriptor
   uint32_t ranura_salida_ = 3;            // image descriptor 3: the output pass's source
 

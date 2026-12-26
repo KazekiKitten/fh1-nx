@@ -314,7 +314,7 @@ class PresentadorDeko3d final : public Presenter {
     }
     const uint32_t ancho = cadena_.ancho(), alto = cadena_.alto();
     DkImage* destino_img =
-        lsfg::Planned(execute_ui_drawers) ? lsfg::BeginFrame(proveedor_.dispositivo(), cadena_) : nullptr;
+        lsfg::Planned(execute_ui_drawers) ? lsfg::BeginFrame(proveedor_.dispositivo(), proveedor_.compilador(), cadena_) : nullptr;
     const bool usar_lsfg = destino_img != nullptr;
     int imagen = -1;
     if (!usar_lsfg) {

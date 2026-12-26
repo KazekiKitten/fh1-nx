@@ -28,6 +28,7 @@
 #if !defined(__aarch64__)
 #include <ctime>
 #endif
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -111,12 +112,21 @@ class Dispositivo {
   void ComprobarCola(const char* antes_de) const;
   // A GPU fault left the queue in an error state (for reports; no lock needed).
   bool EnError() const { return cola_ && dkQueueIsInErrorState(cola_); }
+  // Cold-path totals for hitch diagnostics (updated only inside CrearBloque and EsperarInactiva).
+  uint64_t BloquesCreados() const { return bloques_creados_.load(std::memory_order_relaxed); }
+  uint64_t NsCreandoBloques() const { return ns_creando_bloques_.load(std::memory_order_relaxed); }
+  uint64_t EsperasInactiva() const { return esperas_inactiva_.load(std::memory_order_relaxed); }
+  uint64_t NsEsperaInactiva() const { return ns_espera_inactiva_.load(std::memory_order_relaxed); }
 
  private:
   DkDevice dispositivo_ = nullptr;
   DkQueue cola_ = nullptr;
   std::mutex candado_;
   std::mutex creaciones_;
+  std::atomic<uint64_t> bloques_creados_{0};
+  std::atomic<uint64_t> ns_creando_bloques_{0};
+  std::atomic<uint64_t> esperas_inactiva_{0};
+  std::atomic<uint64_t> ns_espera_inactiva_{0};
 };
 
 struct ConfigNucleo {
@@ -333,6 +343,7 @@ class Nucleo {
   // The first chunks, which textures only enter when nothing else is left: thousands of small textures cut every chunk
   // into pieces, and after 38 minutes a 1280x720 target found no run with 130 MB free.
   size_t trozos_destinos_ = 0;
+  size_t trozos_conservados_ = 1;  // preallocated baseline chunks kept by SoltarTrozosVacios
   // Not 0: the process heap had no memory for a chunk; the work at which AnadirTrozo asks again (each try walks the heap).
   uint64_t reintento_trozo_ = 0;
   uint32_t reintento_bytes_ = 0;  // the size that failed: a smaller chunk is tried at once

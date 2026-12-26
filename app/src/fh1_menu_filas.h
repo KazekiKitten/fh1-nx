@@ -1,5 +1,5 @@
 // FH1-nx: the rows the settings menu adds on the Switch (docs/superpowers/specs/2026-11-05-switch-settings-menu-design.md):
-// PERFORMANCE and LIGHTING for players, DEVELOPER for the test switches of each build. Data only: settings_menu.cpp
+// PERFORMANCE, LIGHTING and some of GAMEPLAY and AUDIO for players, DEVELOPER for the test switches of each build. Data only: settings_menu.cpp
 // makes the rows, tools/tests/host_config_fh1nx_test.cpp checks the tables. A new test switch is one line in kDesarrollo.
 #pragma once
 
@@ -87,7 +87,7 @@ inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
      {{{"QUARTER", {{{"fh1_lsfg_flow", "4"}}}},
        {"HALF", {{{"fh1_lsfg_flow", "2"}}}},
        {"FULL", {{{"fh1_lsfg_flow", "1"}}}}}}},
-    // The generated frame's lines, scaled to the screen; never more than the screen's own.
+    // The motion search height (generated frames always draw at the screen's full size).
     {"LSFG FRAME SIZE",
      {{{"540P", {{{"fh1_lsfg_max_height", "540"}}}},
        {"720P", {{{"fh1_lsfg_max_height", "720"}}}},
@@ -198,6 +198,46 @@ inline constexpr std::array<Fila, 5> kIluminacion = {{
 inline constexpr Interruptor kSombrasArboles = {"TREE SHADOWS", "fh1_sombras_sin_vegetacion"};
 // Live toggle for the post-process motion blur pass (saves ~1.65 ms GPU at native 720p when off).
 inline constexpr Interruptor kMotionBlur = {"MOTION BLUR", "fh1_motion_blur"};
+
+// Weather and the features ported from the PC versions (docs/experimental.md). Live, except the camera. On GAMEPLAY:
+inline constexpr std::array<Fila, 3> kClima = {{
+    {"WEATHER",
+     {{{"OFF", {{{"fh1_weather", "\"off\""}}}},
+       {"DYNAMIC", {{{"fh1_weather", "\"changing\""}}}},
+       {"OVERCAST", {{{"fh1_weather", "\"overcast\""}}}},
+       {"RAIN", {{{"fh1_weather", "\"rain\""}}}},
+       {"THUNDERSTORM", {{{"fh1_weather", "\"storm\""}}}},
+       {"SNOW", {{{"fh1_weather", "\"snow\""}}}},
+       {"BLIZZARD", {{{"fh1_weather", "\"blizzard\""}}}},
+       {"WINTER", {{{"fh1_weather", "\"winter\""}}}}}}},
+    {"COLD FRONT",
+     {{{"AUTO", {{{"fh1_weather_cold_front", "\"auto\""}}}},
+       {"OFF", {{{"fh1_weather_cold_front", "\"off\""}}}},
+       {"ON", {{{"fh1_weather_cold_front", "\"on\""}}}}}}},
+    {"RACE WEATHER",
+     {{{"CLEAR", {{{"fh1_weather_race", "\"clear\""}}}},
+       {"OVERCAST", {{{"fh1_weather_race", "\"overcast\""}}}},
+       {"RAIN", {{{"fh1_weather_race", "\"rain\""}}}},
+       {"THUNDERSTORM", {{{"fh1_weather_race", "\"storm\""}}}},
+       {"SNOW", {{{"fh1_weather_race", "\"snow\""}}}},
+       {"BLIZZARD", {{{"fh1_weather_race", "\"blizzard\""}}}},
+       {"MATCH FREE ROAM", {{{"fh1_weather_race", "\"match\""}}}},
+       {"DYNAMIC", {{{"fh1_weather_race", "\"dynamic\""}}}}}}},
+}};
+inline constexpr Interruptor kCargasCortas = {"SHORTER LOADING", "fh1_short_loading"};
+inline constexpr Interruptor kCamaraInmersiva = {"IMMERSIVE CAMERA", "fh1_immersive_camera"};
+inline constexpr Interruptor kCarreraPropia = {"CUSTOM RACE", "fh1_custom_race"};  // Title Update 4 only
+// On LIGHTING: the world's own light, not the finished picture's.
+inline constexpr Fila kLuzMundo = {
+    "WORLD LIGHTING",
+    {{{"CONSOLE", {{{"fh1_world_lighting", "\"console\""}}}},
+      {"REALISTIC", {{{"fh1_world_lighting", "\"realistic\""}}}}}}};
+// On AUDIO.
+inline constexpr Fila kRadio = {
+    "RADIO SWITCHING",
+    {{{"ORIGINAL", {{{"fh1_radio_switch", "\"game\""}}}},
+      {"FAST", {{{"fh1_radio_switch", "\"fast\""}}}},
+      {"INSTANT", {{{"fh1_radio_switch", "\"instant\""}}}}}}};
 
 // DEVELOPER: one on/off row per test switch (the page's text points to fh1nx.toml's comments for what each does).
 inline constexpr std::array<Interruptor, 2> kDesarrollo = {{

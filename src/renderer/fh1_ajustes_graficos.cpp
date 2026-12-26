@@ -209,7 +209,7 @@ REXCVAR_DEFINE_INT32(fh1_lsfg_flow, 4, "Graficos",
                      "LSFG motion detail: the motion search runs at 1/this of the generated frame's size (4 default, 2, 1)")
     .range(1, 4);
 REXCVAR_DEFINE_INT32(fh1_lsfg_max_height, 720, "Graficos",
-                     "Maximum output height (px) for LSFG frame generation (default 720 for Switch RAM budget)")
+                     "LSFG: the most lines the motion search works from (default 720); the generated picture has the screen's size")
     .range(360, 1080);
 
 // Sky glow, applied live. The game's bright pass (PS n137) subtracts the threshold per channel: with an

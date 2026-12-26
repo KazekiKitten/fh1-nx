@@ -66,7 +66,7 @@ class Ranges {
     uint64_t start = UINT64_MAX;
     uint64_t end = 0;
     for (size_t i = 0; i < size_t(Owner::kCount); ++i) {
-      if (i == size_t(Owner::kPhotoFocus)) continue;
+      if (i == size_t(Owner::kPhotoFocus) || i == size_t(Owner::kLiveryBake)) continue;
       const uint64_t r = ranges_[i];
       if (!uint32_t(r)) continue;
       start = std::min(start, r >> 32);
@@ -76,6 +76,8 @@ class Ranges {
     return Pack(uint32_t(start), uint32_t(std::min<uint64_t>(end - start, UINT32_MAX)));
   }
 
+  uint64_t LiveryRange() const { return ranges_[size_t(Owner::kLiveryBake)]; }
+
   uint64_t DepthRange() const { return ranges_[size_t(Owner::kPhotoFocus)]; }
 
  private:
@@ -84,10 +86,15 @@ class Ranges {
 
 // Atomics updated by Request() and polled lock-free on the Deko3d GPU command thread.
 extern std::atomic<uint64_t> g_active_color_range;
+extern std::atomic<uint64_t> g_active_livery_range;
 extern std::atomic<uint64_t> g_active_depth_range;
 
 inline bool HasColorRequest() {
   return g_active_color_range.load(std::memory_order_relaxed) != 0;
+}
+
+inline bool HasLiveryRequest() {
+  return g_active_livery_range.load(std::memory_order_relaxed) != 0;
 }
 
 inline bool HasDepthRequest() {
@@ -96,6 +103,12 @@ inline bool HasDepthRequest() {
 
 inline bool MatchesColor(uint32_t phys_base, uint32_t approx_bytes) {
   const uint64_t r = g_active_color_range.load(std::memory_order_relaxed);
+  if (!r) return false;
+  return RangeOverlaps(r, phys_base, approx_bytes);
+}
+
+inline bool MatchesLivery(uint32_t phys_base, uint32_t approx_bytes) {
+  const uint64_t r = g_active_livery_range.load(std::memory_order_relaxed);
   if (!r) return false;
   return RangeOverlaps(r, phys_base, approx_bytes);
 }

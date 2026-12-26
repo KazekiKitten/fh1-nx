@@ -186,6 +186,7 @@ void Dispositivo::Destruir() {
 }
 
 DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* nombre, void* memoria) {
+  const uint64_t t0 = AhoraNs();
   bytes = Alinear(bytes, DK_MEMBLOCK_ALIGNMENT);
   std::lock_guard<std::mutex> cerrojo(creaciones_);
   Registro("[dk] creating a memory block: %s, %u KiB (flags 0x%X)", nombre, bytes >> 10, flags);
@@ -198,6 +199,8 @@ DkMemBlock Dispositivo::CrearBloque(uint32_t bytes, uint32_t flags, const char* 
   // A log that ends on "creating" without this line is a failed creation (deko3d ends the process then).
   Registro("[dk] created: %s%s", nombre, bloque ? "" : " (FAILED)");
   VaciarRegistro();
+  bloques_creados_.fetch_add(1, std::memory_order_relaxed);
+  ns_creando_bloques_.fetch_add(AhoraNs() - t0, std::memory_order_relaxed);
   return bloque;
 }
 
@@ -245,9 +248,12 @@ void Dispositivo::Enviar(DkCmdList primera, DkCmdList segunda, const char* que) 
 }
 
 void Dispositivo::EsperarInactiva() {
+  const uint64_t t0 = AhoraNs();
   std::lock_guard<std::mutex> cerrojo(candado_);
   ComprobarCola("waiting for the GPU");
   dkQueueWaitIdle(cola_);
+  esperas_inactiva_.fetch_add(1, std::memory_order_relaxed);
+  ns_espera_inactiva_.fetch_add(AhoraNs() - t0, std::memory_order_relaxed);
 }
 
 int Dispositivo::Adquirir(DkSwapchain cadena) {
@@ -330,9 +336,15 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
   ranuras_.assign(n, Ranura{});
   AnadirTrozo(config_.mb_trozo_imagenes << 20);  // (the first chunk is never released)
   // Pre-allocate the main renderer's baseline image working set at startup so mid-race 32 MiB
-  // dkMemBlockCreate + log-flush stalls (105-158 ms in console profiles) do not happen during gameplay.
+  // dkMemBlockCreate + log-flush stalls (12-21 ms each in fps_race_075.log, causing up to 112 ms hitches)
+  // do not happen during gameplay.
+  trozos_conservados_ = 1;
   if (config_.mb_trozo_imagenes >= 32) {
-    constexpr uint32_t kTrozosIniciales = 14;  // 448 MiB (~384 MiB texture cache + ~64 MiB render targets)
+    // 20 chunks = 640 MiB: 8 for targets (256 MiB) + 12 for textures (384 MiB). fps_race_075.log needed the 20th with
+    // 605 MB in use; above 608 MB textures are dropped, so a 21st is rare.
+    const uint32_t max_por_limite =
+        uint32_t(std::max<int32_t>(REXCVAR_GET(fh1_dk_imagenes_max_mb), 256)) / config_.mb_trozo_imagenes;
+    const uint32_t kTrozosIniciales = std::min<uint32_t>(20u, std::max<uint32_t>(1u, max_por_limite));
     constexpr uint64_t kMargenHeap = uint64_t(512) << 20;
     for (uint32_t i = 1; i < kTrozosIniciales; ++i) {
       if (SitioEnElHeap() < (uint64_t(config_.mb_trozo_imagenes) << 20) + kMargenHeap) {
@@ -344,6 +356,7 @@ void Nucleo::Crear(Dispositivo& disp, const ConfigNucleo& config) {
     }
     // 256 MiB: the targets and resolved textures took 165 to 251 MB in a 48 minute drive.
     trozos_destinos_ = trozos_.size() > 8 ? 8 : trozos_.size() / 2;
+    trozos_conservados_ = trozos_.size();
   }
   Registro("[dk] core ready: %u slots; per slot %u MiB of upload, %u KiB of commands and %u KiB of pre-list; "
            "%u MiB of code; %zu image chunks preallocated",
@@ -375,6 +388,8 @@ void Nucleo::Destruir() {
     std::free(t.memoria);
   }
   trozos_.clear();
+  trozos_destinos_ = 0;
+  trozos_conservados_ = 1;
   reintento_trozo_ = 0;
   for (DkMemBlock b : bloques_lectura_) {
     disp_->DestruirBloque(b);
@@ -742,7 +757,7 @@ bool Nucleo::AnadirTrozo(uint32_t bytes) {
 void Nucleo::SoltarTrozosVacios() {
   static const uint32_t kTrabajosVacio = uint32_t(REXCVAR_GET(fh1_dk_trozo_vacio_trabajos));
   // Retain baseline pre-allocated chunks so they are not released and re-allocated mid-race.
-  const size_t min_conservados = config_.mb_trozo_imagenes >= 32 ? 14 : 1;
+  const size_t min_conservados = std::max<size_t>(1, trozos_conservados_);
   for (size_t i = min_conservados; i < trozos_.size(); ++i) {
     Trozo& t = trozos_[i];
     if (!t.bloque) {

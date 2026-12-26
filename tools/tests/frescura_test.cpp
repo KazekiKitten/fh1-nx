@@ -243,11 +243,23 @@ void TestDestinoPropio() {
 }
 
 void TestPinturas() {
+  using fh1::nativo::EsFormaDeLivery;
   using fh1::nativo::EsFormaDePintura;
   EXPECT(EsFormaDePintura(1024, 1024, false) && EsFormaDePintura(2048, 2048, false) && EsFormaDePintura(256, 128, false));
   EXPECT(EsFormaDePintura(64, 64, true) && EsFormaDePintura(32, 32, true));
   EXPECT(!EsFormaDePintura(64, 64, false));  // the exposure's, every frame
   EXPECT(!EsFormaDePintura(1280, 720, true) && !EsFormaDePintura(320, 192, true));
+
+  // Livery bake window shape filter (Owner::kLiveryBake): power-of-two livery textures & mips only.
+  EXPECT(EsFormaDeLivery(1024, 1024, false) && EsFormaDeLivery(2048, 2048, false));
+  EXPECT(EsFormaDeLivery(512, 512, false) && EsFormaDeLivery(256, 256, false) && EsFormaDeLivery(128, 128, false));
+  EXPECT(EsFormaDeLivery(256, 128, false) && EsFormaDeLivery(512, 256, false) && EsFormaDeLivery(1024, 512, false));
+  EXPECT(EsFormaDeLivery(64, 64, true) && EsFormaDeLivery(32, 32, true) && EsFormaDeLivery(32, 16, true));
+  EXPECT(!EsFormaDeLivery(64, 64, false) && !EsFormaDeLivery(32, 32, false));  // exposure/bloom when not in a livery pass
+  EXPECT(!EsFormaDeLivery(1280, 720, true) && !EsFormaDeLivery(640, 360, true));  // front buffer & post-process
+  EXPECT(!EsFormaDeLivery(320, 192, true) && !EsFormaDeLivery(160, 96, true) && !EsFormaDeLivery(96, 64, true));
+  EXPECT(!EsFormaDeLivery(704, 306, true) && !EsFormaDeLivery(680, 414, true));    // GPU-only side panels
+  EXPECT(!EsFormaDeLivery(1888, 690, true) && !EsFormaDeLivery(1888, 160, true)); // GPU-only side panel bands
 
   fh1::nativo::RachaPintura r;
   EXPECT(r.SeLee(0) && r.SeLee(0));  // strips of one frame

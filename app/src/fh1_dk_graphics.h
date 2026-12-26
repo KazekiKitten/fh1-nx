@@ -388,6 +388,9 @@ class Deko3dCommandProcessor final : public rex::graphics::CommandProcessor {
   };
   std::vector<LiteralVec4Deshacer> literales_vec4_deshacer_;
   std::vector<std::pair<uint32_t, uint32_t>> literales_deshacer_;
+  // fh1_weather: writes an overcast sky's constants for a sky draw; cielo_deshacer_ has the game's. false: dry, nothing written.
+  bool CieloCubierto(uint64_t huella_ps, uint64_t huella_vs);
+  std::vector<std::pair<uint32_t, uint32_t>> cielo_deshacer_;
   // The GPU hang watchdog: no swap for 4 s (after the first) writes fh1nx_hang.txt next to the NRO at once (the log's
   // last lines are lost when a GPU hang forces a hard restart) and asks the renderer for its hang report.
   void Vigilar();

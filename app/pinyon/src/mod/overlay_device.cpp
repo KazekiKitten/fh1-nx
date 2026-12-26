@@ -13,9 +13,15 @@ namespace pinyon_shift::mod {
 
 OverlayDevice::OverlayDevice(std::string_view mount_path, const std::filesystem::path& base_root,
                              std::vector<std::filesystem::path> overlay_roots)
-    : Device(mount_path) {
+    : OverlayDevice(mount_path,
+                    std::make_unique<rex::filesystem::HostPathDevice>(mount_path, base_root, true),
+                    std::move(overlay_roots)) {}
+
+OverlayDevice::OverlayDevice(std::string_view mount_path,
+                             std::unique_ptr<rex::filesystem::Device> base,
+                             std::vector<std::filesystem::path> overlay_roots)
+    : Device(mount_path), base_(std::move(base)) {
   // Game files are read-only, the base and every overlay alike.
-  base_ = std::make_unique<rex::filesystem::HostPathDevice>(mount_path, base_root, true);
   for (const auto& root : overlay_roots) {
     overlays_.push_back(
         std::make_unique<rex::filesystem::HostPathDevice>(mount_path, root, true));
@@ -40,8 +46,10 @@ bool OverlayDevice::Initialize() {
   // and the XE mod adds hundreds of files beside the disc's. Earlier mods
   // first, as they win when opening.
   size_t listed = 0;
-  for (const auto& overlay : overlays_) {
-    listed += base_->MergeTree(overlay->host_path());
+  if (auto* host_base = dynamic_cast<rex::filesystem::HostPathDevice*>(base_.get())) {
+    for (const auto& overlay : overlays_) {
+      listed += host_base->MergeTree(overlay->host_path());
+    }
   }
   if (listed) {
     diagnostics::RecordEvent("mod.overlay.listed", {{"entries", std::to_string(listed)}});

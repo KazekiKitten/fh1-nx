@@ -10,6 +10,7 @@
 
 namespace fh1::deko {
 
+class Compilador;
 class Dispositivo;
 class Presentacion;
 
@@ -38,7 +39,7 @@ void Drain();
 // One real frame, on the painting thread: BeginFrame gives the image to draw it into (the swapchain's size, RGBA8), or
 // null when LSFG cannot run (Planned is false until the next try: present as usual). BeginDraw goes before the draws into it
 // (the GPU waits for what still reads that image), EndDraw after them; SubmitFrame once `cmd` has been submitted.
-DkImage* BeginFrame(Dispositivo& disp, const Presentacion& cadena);
+DkImage* BeginFrame(Dispositivo& disp, Compilador& compilador, const Presentacion& cadena);
 void BeginDraw(DkCmdBuf cmd);
 void EndDraw(DkCmdBuf cmd);
 void SubmitFrame(Dispositivo& disp, Presentacion& cadena);

@@ -1194,6 +1194,35 @@ void main() {
   if (!gs_puntos_valido_) {
     REXLOG_ERROR("[deko3d] the point sprite geometry shader does not compile: {}", p.log);
   }
+  // The same square for the stars, without the 25 outputs they do not use and without the points out of sight.
+  const std::string estrellas = R"(#version 460
+layout(points) in;
+layout(triangle_strip, max_vertices = 4) out;
+layout(binding = 2, std140) uniform Compartidas { uvec4 v[93]; } g;
+layout(location = 0) in vec4 e0[];
+layout(location = 0) out vec4 s0;
+void main() {
+  vec4 p = gl_in[0].gl_Position;
+  if (!(p.w > 0.0 && p.z >= 0.0 && p.z <= p.w)) return;
+  vec4 estado = uintBitsToFloat(g.v[82]);
+  vec2 lado = estado.xy;
+  if (estado.w > 0.0) lado = min(lado, vec2(estado.w));
+  lado = max(lado, vec2(estado.z));
+  vec2 medio = lado / uintBitsToFloat(g.v[83].xy) * p.w;
+  if (any(greaterThan(abs(p.xy), vec2(p.w) + abs(medio)))) return;
+  vec4 v = e0[0];
+  s0 = v; gl_Position = vec4(p.x - medio.x, p.y + medio.y, p.zw); EmitVertex();
+  s0 = v; gl_Position = vec4(p.x + medio.x, p.y + medio.y, p.zw); EmitVertex();
+  s0 = v; gl_Position = vec4(p.x - medio.x, p.y - medio.y, p.zw); EmitVertex();
+  s0 = v; gl_Position = vec4(p.x + medio.x, p.y - medio.y, p.zw); EmitVertex();
+  EndPrimitive();
+}
+)";
+  const deko::Compilador::Resultado e = compilador_.CompilarGeometria(estrellas);
+  gs_estrellas_valido_ = e.ok && nucleo_.CargarShader(gs_estrellas_, e.dksh, "star geometry shader");
+  if (!gs_estrellas_valido_) {
+    REXLOG_WARN("[deko3d] the star geometry shader does not compile, the general one is used: {}", e.log);
+  }
 }
 
 // ---- Frames and work slots
@@ -1201,6 +1230,9 @@ void main() {
 void RenderDk::AsegurarTrabajo() {
   if (nucleo_.TrabajoAbierto()) {
     return;
+  }
+  if (!primer_trabajo_cuadro_ns_) {
+    primer_trabajo_cuadro_ns_ = deko::AhoraNs();
   }
   nucleo_.EmpezarTrabajo(++trabajo_);
   // The descriptors freed the last time this slot was recorded: its fence has just been waited for. The same for
@@ -3635,6 +3667,9 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
     e.b = reg.rb_copy_dest_base;
   }
   EmitirCieloPendiente();  // a resolve reads the pass's target: the deferred sky goes in first
+  if (lluvia_registros_) [[unlikely]] {
+    DibujarLluvia();  // fh1_weather: the last thing in the scene
+  }
   const uint32_t control = reg.rb_copy_control;
   seleccion_muestras_ = (control >> 4) & 0x7;  // fh1_msaa: the sample select (Copiar3D's multisampled copies)
   const uint32_t origen = control & 0x7;
@@ -3795,11 +3830,26 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       // differently at each scale and the exposure swung at every change (the black flash and brighter edges, 2026-11-19).
       float escala_destino = fh1::dr::EscalaDelDestino(destino_render->escala, x1 - x0, fs_copia_estirada_valido_);
 #ifndef FH1_REPLAY
+      const bool es_frontal_base =
+          base_resuelta != 0 && (base_resuelta == ultimos_frontales_[0] || base_resuelta == ultimos_frontales_[1]);
       if (fmt_destino == DkImageFormat_RGBA8_Unorm || fmt_destino == DkImageFormat_RGB10A2_Unorm) {
         const uint32_t bytes_resuelta = pitch_destino * alto_destino * 4u;
+        const uint32_t destino_orig = reg.rb_copy_dest_base & 0x1FFFFFFFu;
         espera_lectura = forza::readback_wait::MatchesColor(base_resuelta, bytes_resuelta) ||
-                         (base_resuelta != (reg.rb_copy_dest_base & 0x1FFFFFFFu) &&
-                          forza::readback_wait::MatchesColor(reg.rb_copy_dest_base & 0x1FFFFFFFu, bytes_resuelta));
+                         (base_resuelta != destino_orig &&
+                          forza::readback_wait::MatchesColor(destino_orig, bytes_resuelta));
+        // Owner::kLiveryBake opens a 2 s window on world/race load (photo_hooks.cpp): restrict it to power-of-two
+        // RGBA8 livery textures and their mips so front buffers (1280x720 RGB10A2), post-process targets (640x360),
+        // and GPU-only intermediate side panels (704x306, 680x414, 1888x690) never stall the GPU synchronously.
+        if (!espera_lectura && fmt_destino == DkImageFormat_RGBA8_Unorm && !es_frontal_base &&
+            (forza::readback_wait::MatchesLivery(base_resuelta, bytes_resuelta) ||
+             (base_resuelta != destino_orig && forza::readback_wait::MatchesLivery(destino_orig, bytes_resuelta))) &&
+            fh1::nativo::EsFormaDeLivery(pitch_destino, alto_destino, fotograma_ < pintura_hasta_)) {
+          espera_lectura = true;
+          if (pitch_destino >= 128 || alto_destino >= 128) {
+            pintura_hasta_ = fotograma_ + 2;
+          }
+        }
         // Whatever the timed window of live/photo_hooks.cpp says: it opens only for a driving car's final textures.
         if (fmt_destino == DkImageFormat_RGBA8_Unorm &&
             fh1::nativo::EsFormaDePintura(pitch_destino, alto_destino, fotograma_ < pintura_hasta_) &&
@@ -3854,6 +3904,10 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
       const uint32_t alto = std::min(pedido_alto, cabe_alto);
       // A scene larger than its resolved texture (an internal resolution above the front buffer's) is shrunk with
       // a linear blit, as the Vulkan path does; otherwise it is copied texel for texel.
+      if (lluvia_.espera_escena && y0 == 0 && resuelta->imagen.ancho == 1280) [[unlikely]] {
+        lluvia_.espera_escena = false;
+        lluvia_.escena_base = base_resuelta;  // fh1_weather: next frame's reflections
+      }
       const bool ms = destino_render->muestras > 1;  // fh1_msaa: read by Copiar3D's multisampled shader only
       if (fy1 > int32_t(destino_render->alto)) {
         static bool avisado_ms = false, avisado_1x = false;
@@ -5668,7 +5722,11 @@ void RenderDk::EmitirLecturasDiferidas(uint64_t solo_serie) {
 }
 
 uint8_t* RenderDk::AsegurarBloqueLecturaSincrona(uint32_t bytes, DkGpuAddr& gpu_addr) {
-  const uint32_t aligned = (bytes + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(DK_MEMBLOCK_ALIGNMENT - 1u);
+  // Start at >= 4 MiB (covers both 1280x720 = 3600 KiB and 1024x1024 = 4096 KiB) so the first read-back does not
+  // allocate 3600 KiB and immediately wait-idle + destroy + reallocate 4096 KiB on the next copy.
+  constexpr uint32_t kMinBloqueLecturaSincrona = 4u << 20;
+  const uint32_t pedido = std::max(bytes, kMinBloqueLecturaSincrona);
+  const uint32_t aligned = (pedido + DK_MEMBLOCK_ALIGNMENT - 1u) & ~(DK_MEMBLOCK_ALIGNMENT - 1u);
   if (lectura_sincrona_bloque_ && lectura_sincrona_bytes_ >= aligned) {
     gpu_addr = lectura_sincrona_gpu_;
     return lectura_sincrona_cpu_;
@@ -5706,6 +5764,7 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
   if (!memoria_ || !ancho || !alto) {
     return;
   }
+  const uint64_t t0_sync = deko::AhoraNs();
   const bool medio = imagen.formato == DkImageFormat_RGBA16_Float;
   if (!medio && imagen.formato != DkImageFormat_RGBA8_Unorm && imagen.formato != DkImageFormat_RGB10A2_Unorm) {
     return;
@@ -5781,6 +5840,16 @@ void RenderDk::LeerResueltaSincrona(const RegistrosCopia& reg, const ImagenDk& i
   }
   AsegurarTrabajo();
   OlvidarEstado();
+  const uint64_t dt_sync = deko::AhoraNs() - t0_sync;
+  ++hitch_sync_n_;
+  hitch_sync_ns_ += dt_sync;
+  if (dt_sync >= hitch_sync_max_ns_) {
+    hitch_sync_max_ns_ = dt_sync;
+    hitch_sync_base_ = base_resuelta;
+    hitch_sync_w_ = copy_w;
+    hitch_sync_h_ = copy_h;
+    hitch_sync_fmt_ = uint32_t(imagen.formato);
+  }
 }
 
 void RenderDk::LeerProfundidadSincrona(const RegistrosCopia& reg, const ImagenDk& imagen, uint32_t base_resuelta,
@@ -5789,6 +5858,7 @@ void RenderDk::LeerProfundidadSincrona(const RegistrosCopia& reg, const ImagenDk
   if (!memoria_ || !ancho || !alto || imagen.formato != DkImageFormat_Z24S8) {
     return;
   }
+  const uint64_t t0_sync = deko::AhoraNs();
   const DkImageRect rect = RectoH(imagen, dx, dy, ancho, alto);
   if (!rect.width || !rect.height) {
     return;
@@ -5822,6 +5892,16 @@ void RenderDk::LeerProfundidadSincrona(const RegistrosCopia& reg, const ImagenDk
   }
   AsegurarTrabajo();
   OlvidarEstado();
+  const uint64_t dt_sync = deko::AhoraNs() - t0_sync;
+  ++hitch_sync_n_;
+  hitch_sync_ns_ += dt_sync;
+  if (dt_sync >= hitch_sync_max_ns_) {
+    hitch_sync_max_ns_ = dt_sync;
+    hitch_sync_base_ = base_resuelta;
+    hitch_sync_w_ = ancho;
+    hitch_sync_h_ = alto;
+    hitch_sync_fmt_ = uint32_t(imagen.formato);
+  }
 }
 
 // Loaded with its fetch constant (GpuSwap per word and R8G8B8A8), each texel must give the same channels as the
@@ -7228,8 +7308,15 @@ void RenderDk::CerrarFotogramaHud(uint64_t fotograma_cerrado) {
 
 bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swap, uint32_t ancho, uint32_t alto) {
   RexSwitchPerfCount(0);  // the profiler's "juego N fps"
+  const uint64_t hud_intentos_cuadro = hud_intentos_fotograma_;
   CerrarFotogramaHud(fotograma_);
   const uint64_t ahora = deko::AhoraNs();
+  const deko::Dispositivo& disp_hitch = proveedor_.dispositivo();
+  const uint64_t geo_hash_ahora = geometria_.activo() ? geometria_.estadisticas().bytes_huella : 0;
+  const uint64_t bloques_ahora = disp_hitch.BloquesCreados();
+  const uint64_t bloques_ns_ahora = disp_hitch.NsCreandoBloques();
+  const uint64_t wait_idle_ahora = disp_hitch.EsperasInactiva();
+  const uint64_t wait_idle_ns_ahora = disp_hitch.NsEsperaInactiva();
   if (ultimo_swap_ns_) {
     const double ms = double(ahora - ultimo_swap_ns_) / 1e6;
     const uint32_t cubeta = ms < 15.0    ? 0
@@ -7244,34 +7331,64 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
                             : ms < 150.0 ? 9
                                          : 10;
     ++cubetas_swap_[cubeta];
-    if (ms >= 100.0) {
-      // A frame of 100 ms or more: what the renderer did since the last swap (the game's own waits, saves and loads show as
-      // none of these), at most 40 lines a run. veinte41: 42 of 188 race windows had a frame over 150 ms and the log could
-      // not say what it was.
-      static uint32_t lineas = 0;
-      if (lineas++ < 40) {
+    if (ms >= 50.0) {
+      // A frame of 50 ms or more: what the renderer did since the last swap (the game's own waits, saves and loads show as
+      // gap ms before first work), at most 120 lines a run from 100 ms, 200 below.
+      static uint32_t lineas = 0, lineas_largas = 0;
+      if (ms >= 100.0 ? lineas_largas++ < 120 : lineas++ < 200) {
         const deko::EstadisticasNucleo n = nucleo_.TomarEstadisticas();
+        const double prev_present_ms =
+            ultimo_swap_fin_ns_ > ultimo_swap_ns_ ? double(ultimo_swap_fin_ns_ - ultimo_swap_ns_) / 1e6 : 0.0;
+        const uint64_t inicio_espera = ultimo_swap_fin_ns_ > ultimo_swap_ns_ ? ultimo_swap_fin_ns_ : ultimo_swap_ns_;
+        const double gap_ms =
+            primer_trabajo_cuadro_ns_ > inicio_espera ? double(primer_trabajo_cuadro_ns_ - inicio_espera) / 1e6 : 0.0;
+        const double work_ms =
+            (primer_trabajo_cuadro_ns_ && ahora > primer_trabajo_cuadro_ns_)
+                ? double(ahora - primer_trabajo_cuadro_ns_) / 1e6
+                : 0.0;
+        std::string sync_detalle;
+        if (hitch_sync_n_) {
+          sync_detalle = fmt::format(" (max {:08X} {}x{} fmt {} {:.1f} ms)", hitch_sync_base_, hitch_sync_w_,
+                                     hitch_sync_h_, hitch_sync_fmt_, double(hitch_sync_max_ns_) / 1e6);
+        }
         REXLOG_INFO("[deko3d] hitch: a frame of {:.0f} ms (swap {}); since the last one: {} draws, {} textures created and {} "
                     "uploaded ({:.1f} MB), {} shaders loaded from the cache and {} compiled in the background, the ring waited "
-                    "for the GPU {:.1f} ms, {} copies; image heap {} MB in {} chunks, shader code {} KB",
+                    "for the GPU {:.1f} ms, {} copies; image heap {} MB in {} chunks, shader code {} KB; "
+                    "prev_present {:.1f} ms, gap {:.1f} ms, first work to swap {:.1f} ms (waits included), wait_idle {:.1f} ms ({}x), sync_rb {} ({:.1f} ms){}, "
+                    "memblk {} ({:.1f} ms), hud {} draws, hash {:.1f} MB tex + {:.1f} MB geo",
                     ms, dibujados_, dibujados_ - hitch_dibujos_, texturas_creadas_ - hitch_creadas_,
                     texturas_subidas_ - hitch_subidas_, double(bytes_subidos_ - hitch_bytes_) / 1048576.0,
                     aciertos_cache_ - hitch_cache_, compilados_en_fondo_ - hitch_fondo_,
                     double(nucleo_.NsEsperandoValla() - hitch_espera_ns_) / 1e6, copias_ - hitch_copias_, n.bytes_imagenes >> 20,
-                    n.trozos_imagenes, n.bytes_codigo >> 10);
+                    n.trozos_imagenes, n.bytes_codigo >> 10, prev_present_ms, gap_ms, work_ms,
+                    double(wait_idle_ns_ahora - hitch_wait_idle_ns_) / 1e6, wait_idle_ahora - hitch_wait_idle_,
+                    hitch_sync_n_, double(hitch_sync_ns_) / 1e6, sync_detalle, bloques_ahora - hitch_bloques_,
+                    double(bloques_ns_ahora - hitch_bloques_ns_) / 1e6, hud_intentos_cuadro,
+                    double(bytes_huella_ - hitch_tex_hash_) / 1048576.0,
+                    double(geo_hash_ahora - hitch_geo_hash_) / 1048576.0);
       }
     }
-    hitch_dibujos_ = dibujados_;
-    hitch_creadas_ = texturas_creadas_;
-    hitch_subidas_ = texturas_subidas_;
-    hitch_bytes_ = bytes_subidos_;
-    hitch_cache_ = aciertos_cache_;
-    hitch_fondo_ = compilados_en_fondo_;
-    hitch_espera_ns_ = nucleo_.NsEsperandoValla();
-    hitch_copias_ = copias_;
     peor_swap_ms_ = std::max(peor_swap_ms_, ms);
     fh1::guardia30::Latir(ms);
   }
+  hitch_dibujos_ = dibujados_;
+  hitch_creadas_ = texturas_creadas_;
+  hitch_subidas_ = texturas_subidas_;
+  hitch_bytes_ = bytes_subidos_;
+  hitch_cache_ = aciertos_cache_;
+  hitch_fondo_ = compilados_en_fondo_;
+  hitch_espera_ns_ = nucleo_.NsEsperandoValla();
+  hitch_copias_ = copias_;
+  hitch_tex_hash_ = bytes_huella_;
+  hitch_geo_hash_ = geo_hash_ahora;
+  hitch_bloques_ = bloques_ahora;
+  hitch_bloques_ns_ = bloques_ns_ahora;
+  hitch_wait_idle_ = wait_idle_ahora;
+  hitch_wait_idle_ns_ = wait_idle_ns_ahora;
+  hitch_sync_n_ = 0;
+  hitch_sync_ns_ = 0;
+  hitch_sync_max_ns_ = 0;
+  primer_trabajo_cuadro_ns_ = 0;
   ultimo_swap_ns_ = ahora;
   RecogerCompilaciones();
   AsegurarTrabajo();
@@ -7456,6 +7573,7 @@ bool RenderDk::Presentar(rex::ui::Presenter* presentador, const TexturaSwap& swa
     SoltarGemelos1x();
   }
   InformePeriodico();
+  ultimo_swap_fin_ns_ = deko::AhoraNs();
   return pintado;
 }
 
@@ -7761,10 +7879,10 @@ void RenderDk::InformePeriodico() {
   };
   FH1_INFORME_ANILLO(
       "[deko3d] per frame: GPU shadows {:.2f} ms, scene {:.2f}, reflection {:.2f}, 320 {:.2f}, smaller {:.2f}, copies "
-      "{:.2f}, clears {:.2f}, rest {:.2f}, scene without depth {:.2f}, GPU idle between works {:.2f}, SMAA {:.2f}; the "
+      "{:.2f}, clears {:.2f}, rest {:.2f}, scene without depth {:.2f}, GPU idle between works {:.2f}, SMAA {:.2f}, rain {:.2f}; the "
       "ring waited for the GPU {:.2f} ms; clears skipped {:.1f}; draws with early Z {:.0f}",
       ms(kGpuSombras), ms(kGpuEscena), ms(kGpuReflejo), ms(kGpu320), ms(kGpuMenores), ms(kGpuCopias), ms(kGpuBorrados),
-      ms(kGpuOtros), ms(kGpuEscenaSinProfundidad), ms(kGpuHuecoEntreTrabajos), ms(kGpuSmaa),
+      ms(kGpuOtros), ms(kGpuEscenaSinProfundidad), ms(kGpuHuecoEntreTrabajos), ms(kGpuSmaa), ms(kGpuLluvia),
       double(nucleo_.NsEsperandoValla() - informe_espera_ns_) / 1e6 / fotogramas,
       double(borrados_saltados_ - informe_saltados_) / fotogramas,
       double(dibujos_z_temprana_ - informe_z_temprana_) / fotogramas);
@@ -8176,7 +8294,7 @@ void RenderDk::InformeDelPerfil() {
   dkMemBlockFlushCpuCache(perfil_bloque_, 0, uint32_t(perfil_marcas_.size()) * 32);
   static constexpr const char* kCategorias[kGpuCategorias] = {"other",   "shadows", "scene",  "reflection",
                                                               "320",     "smaller", "copies",  "clears",
-                                                              "scene without Z", "gap",     "SMAA"};
+                                                              "scene without Z", "gap",     "SMAA",    "rain"};
   struct Suma {
     double ns = 0;
     uint32_t dibujos = 0;

@@ -75,6 +75,7 @@ if(FH1_TITLE_UPDATE_V4)
                             82DD6C08 82E27AA8 82F099B8 82F0B690 82F0E990 82F0EA40 82FE4038 82FE4190 82FE5938
                             82FEF130 82FF0EE8 8300A788 83051B00 8306C970 8306F2E8 83078858 8308E678 830C1400
                             830C14D8 830CE6C0 830DDDA0 830EB368 831F44C8 831F4688
+                            8255D848 8260D7D0 82C99B98 82E114D8 82C99A98
                     RESULT_VARIABLE _fh1_route_result)
     if(_fh1_route_result)
         message(FATAL_ERROR "route_host_overrides.py failed for Title Update 4")
@@ -107,6 +108,7 @@ else()
                             82DF77A0 8243FD70 8243F9A0 824400B0 82440FC8 82440CF8 82D0BAE0
                             82E2D5A8 82FCEAB0 82F44C40 82E5F908 82FAB740
                             823E6F88 8243EE58 829DB690 82E4CEE0 82E49C08 828D8AB0
+                            824F1AE0 82596958 82BDA820 82D4F258 82BDA720
                     RESULT_VARIABLE _fh1_route_result)
     if(_fh1_route_result)
         message(FATAL_ERROR "route_host_overrides.py failed")
@@ -297,6 +299,7 @@ set(FH1_PINYON_SOURCES
     guest_native/guest_native.cpp
     guest_native/crt_math.cpp
     guest_native/lzx_decoder.cpp
+    guest_native/loading_screen.cpp
     guest_native/title_waits.cpp
     guest_native/voice_chat.cpp
     guest_native/retire_code.cpp
@@ -393,6 +396,7 @@ set(FH1_LIVE_OVERRIDE_SOURCES
     src/live/ambient_leaderboard.cpp
     src/live/challenge_hud.cpp
     src/live/coop_map_event_nx.cpp
+    src/live/custom_race_nx.cpp
     src/live/live_input_nx.cpp
     src/live/live_lsp.cpp
     src/live/live_xmsg.cpp
@@ -436,7 +440,11 @@ endif()
 add_executable(${FH1_TARGET}
     src/main.cpp
     src/fh1_dlc.cpp
+    src/fh1_camara_inmersiva.cpp
+    src/fh1_radio.cpp
     src/fh1_re_fixes.cpp
+    src/fh1_world_lighting.cpp
+    src/fh1_rain_tunnels.cpp
     src/fh1_re_stability.cpp
     src/fh1_cull_nativo.cpp
     src/fh1_crt_nativo.cpp

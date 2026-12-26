@@ -24,6 +24,7 @@
 
 #include "fh1_dk_graphics.h"
 #include "fh1_ajustes_graficos.h"
+#include "fh1_camara_inmersiva.h"
 #include "fh1_dlc.h"
 #include "fh1_re_fixes.h"
 #include "fh1_pgo.h"
@@ -135,6 +136,9 @@ class Fh1NxApp : public rex::ReXApp {
     // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay.
     fh1nx::dlc::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(), user_data_root(),
                                   game_data_root());
+    // Immersive camera overlay (fh1_immersive_camera, on by default).
+    fh1nx::camara::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(),
+                                     game_data_root());
     // Native Forza Horizon-styled FPS overlay (fh1_fps_overlay.h): single draw in the presenter, touch-draggable.
     fh1::fps_overlay::Configurar(game_data_root(), config_path_, [this] { return window(); });
     // Pinyon Shift's settings menu: the pause menu's SETTINGS row and L + R + Minus (fh1_menu.h).

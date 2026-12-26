@@ -28,6 +28,8 @@ class OverlayDevice final : public rex::filesystem::Device {
  public:
   OverlayDevice(std::string_view mount_path, const std::filesystem::path& base_root,
                 std::vector<std::filesystem::path> overlay_roots);
+  OverlayDevice(std::string_view mount_path, std::unique_ptr<rex::filesystem::Device> base,
+                std::vector<std::filesystem::path> overlay_roots);
 
   bool Initialize() override;
   void Dump(rex::string::StringBuffer* string_buffer) override;
@@ -48,7 +50,7 @@ class OverlayDevice final : public rex::filesystem::Device {
   uint32_t bytes_per_sector() const override { return base_->bytes_per_sector(); }
 
  private:
-  std::unique_ptr<rex::filesystem::HostPathDevice> base_;
+  std::unique_ptr<rex::filesystem::Device> base_;
   std::vector<std::unique_ptr<rex::filesystem::HostPathDevice>> overlays_;
 };
 

@@ -25,6 +25,9 @@ bool PinyonShiftRetireRallySeries();
 // The world's time of day in seconds since midnight, or -1 outside the
 // world (menus, loading) or when it can't be read.
 double PinyonShiftGameSecondsOfDay();
+// The world's session game mode ([[world + 124] + 56]): 17 free roam, 18 online free roam,
+// 3 race/event, 20 TU4 rally stage, or 0 outside the world / during loading.
+uint32_t PinyonShiftGameMode();
 
 // Kernel file-open observer: tracks whether the movie being played is a boot
 // splash intro, which the opt-in opening-movie skip may complete early.

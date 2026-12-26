@@ -4074,3 +4074,37 @@ of this source. The lost minimap after the paint shop did not come back; its cau
 
 For the next build: make `switch_profile_stacks` false in the source (only the release's settings turn it off now), and a
 setting for the 10-second profile report.
+
+### 2026-12-25: frame generation with about a third of the work (branch `lsfg-fast`, not on a console yet)
+
+Before: 5.13 ms of GPU a real frame at 720p in handheld (renut-ultimate's console measurement of the same chain), in frames that
+already take 28-31 ms. gtav-nx 0.3.0 has the same chain, the same 41 waits and the same copies: nothing faster to take there. Its
+own addition, the interface in a layer over the generated frames, looks better and costs more.
+
+| A real frame | Before | Now |
+|---|---|---|
+| Compute dispatches | 100 | 33 |
+| GPU waits between them | 41 | 20 |
+| Generated picture | compute pass, then a full-screen copy | one draw into the swapchain image (384 bytes of code, was 1,408) |
+| Command recording (CPU) | the whole chain, every frame | none: six lists recorded once |
+
+- Left out (`Omitidos`): the second motion field and its weights (`delta`), the motion search's coarsest levels, the generate pass.
+- The generated picture is our own fragment shader (both real frames moved half way, averaged), at the screen's size.
+- The real frames' images are hardware-compressed and three; the generator's two pictures are gone (3.6 MB less).
+- `[lsfg gpu]` in the log every 10 s: ms of motion, generated picture and real picture.
+
+**Picture**, on a PC with the player's own shaders: three 2-second pieces of Switch recordings (100 mph in snow, off road, cockpit)
+with every second frame left out, the generated one against the frame left out. PSNR dB / SSIM, mean of 29 frames:
+
+| | Snow | Off road | Cockpit |
+|---|---|---|---|
+| Performance, before | 23.53 / 0.7609 | 20.37 / 0.6655 | 22.00 / 0.8178 |
+| Performance, now | 23.71 / 0.7662 | 20.47 / 0.6703 | 22.09 / 0.8184 |
+| Quality, before | 23.72 / 0.7683 | 20.49 / 0.6708 | 22.26 / 0.8237 |
+| Quality, now | 23.84 / 0.7705 | 20.61 / 0.6733 | 22.31 / 0.8238 |
+| Performance, HALF motion detail, now | 23.92 / 0.7828 | 20.65 / 0.6915 | 22.44 / 0.8334 |
+
+Without `beta` as well it is clearly worse (22.37 / 20.00 / 21.17 dB), so that stays.
+
+**To measure:** `tools/lsfg_bench` runs this file and an older commit's one after the other on the console (its GPU ms, no game).
+Then `EstimatedGpuOverheadMs` takes the measured numbers (2.5 and 3.5 ms now, estimates), which dynamic resolution allows for.

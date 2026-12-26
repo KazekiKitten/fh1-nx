@@ -6686,6 +6686,27 @@ double PinyonShiftGameSecondsOfDay() {
   return std::isfinite(seconds) && seconds >= 0.0f && seconds <= 86400.0f ? seconds : -1.0;
 }
 
+uint32_t PinyonShiftGameMode() {
+  constexpr uint32_t kWorldHolder = FH1_ADDR(0x832DF024u);
+  const uint32_t holder = LoadGuestU32(kWorldHolder);
+  if (holder == 0 || !PinyonShiftGuestRangeReadable(holder + 4u, 4)) {
+    return 0u;
+  }
+  const uint32_t handle = LoadGuestU32(holder + 4u);
+  if (handle == 0 || !PinyonShiftGuestRangeReadable(handle + 4u, 4)) {
+    return 0u;
+  }
+  const uint32_t world = LoadGuestU32(handle + 4u);
+  if (world == 0 || !PinyonShiftGuestRangeReadable(world + 124u, 4)) {
+    return 0u;
+  }
+  const uint32_t session = LoadGuestU32(world + 124u);
+  if (session == 0 || !PinyonShiftGuestRangeReadable(session + 56u, 4)) {
+    return 0u;
+  }
+  return LoadGuestU32(session + 56u);
+}
+
 static void PinyonShiftHoldTimeOfDay(double delta_seconds) {
   static double written = -1.0;
   static double last_logged = -1.0;

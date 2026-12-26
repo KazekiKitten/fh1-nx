@@ -43,6 +43,8 @@
 #include "fh1_nativo_shaders.h"
 #include "fh1_fps_overlay.h"
 #include "fh1_perfil.h"
+#include "fh1_shader_library.h"
+#include "fh1_weather_sky.h"
 
 extern "C" bool RexSwitchPinCurrentThreadToCore(int core);  // the SDK's core/threading_switch.h
 extern "C" void RexSwitchSystemCoreDescribe(char* out, size_t out_len);
@@ -2441,6 +2443,52 @@ int32_t Deko3dCommandProcessor::PaseDeMosaico() const {
   return int32_t(__builtin_ctz(select & 0x7FFFFFFFu) / 2);
 }
 
+bool Deko3dCommandProcessor::CieloCubierto(uint64_t huella_ps, uint64_t huella_vs) {
+  const fh1::rain::Shared& tiempo = fh1::rain::g_shared;
+  fh1::rain::Sky cielo;
+  cielo.cloud = tiempo.cloud.load(std::memory_order_relaxed);
+  if (cielo.cloud <= 0.0f) {
+    return false;
+  }
+  for (uint32_t c = 0; c < 3; ++c) {
+    cielo.air[c] = tiempo.air[c].load(std::memory_order_relaxed);
+  }
+  cielo.storm = tiempo.storm.load(std::memory_order_relaxed);
+  cielo.snow = tiempo.snow.load(std::memory_order_relaxed);
+  cielo.flash = tiempo.flash.load(std::memory_order_relaxed);
+  cielo_deshacer_.clear();
+  constexpr uint32_t kConstantesVs = 0x4000;
+  constexpr uint32_t kConstantesPs = 0x4400;
+  auto leer = [this](uint32_t base, uint32_t registro, uint32_t c) {
+    return std::bit_cast<float>(register_file_->values[base + registro * 4 + c]);
+  };
+  auto escribir = [this](uint32_t base, uint32_t registro, uint32_t c, float valor) {
+    const uint32_t indice = base + registro * 4 + c;
+    cielo_deshacer_.emplace_back(indice, register_file_->values[indice]);
+    WriteRegister(indice, std::bit_cast<uint32_t>(valor));
+  };
+  fh1::rain::OvercastSky(
+      huella_ps, cielo,
+      [&](uint32_t registro, uint32_t c) { return leer(kConstantesPs, registro, c); },
+      [&](uint32_t registro, uint32_t c, float valor) { escribir(kConstantesPs, registro, c, valor); });
+  fh1::rain::OvercastSkyVs(
+      huella_vs, cielo,
+      [&](uint32_t registro, uint32_t c) { return leer(kConstantesVs, registro, c); },
+      [&](uint32_t registro, uint32_t c, float valor) { escribir(kConstantesVs, registro, c, valor); });
+  if (static bool anotado = false; !anotado) {
+    anotado = true;
+    REXLOG_INFO("[weather] first overcast sky draw: PS {:016X} VS {:016X}, {} constants", huella_ps, huella_vs,
+                cielo_deshacer_.size());
+  }
+  if (static bool anotado_cubo = false;
+      !anotado_cubo && (huella_vs == fh1::rain::kCumulusCubeVs || huella_vs == fh1::rain::kSkyCubeVs)) {
+    anotado_cubo = true;
+    REXLOG_INFO("[weather] first overcast cubemap sky draw: PS {:016X} VS {:016X}, {} constants", huella_ps, huella_vs,
+                cielo_deshacer_.size());
+  }
+  return !cielo_deshacer_.empty();
+}
+
 bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint32_t index_count,
                                        IndexBufferInfo* index_buffer_info, bool major_mode_explicit) {
   if ((cuentas_.dibujos & 255u) == 0) [[unlikely]] {
@@ -2509,6 +2557,12 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
     ++cuentas_.sin_ps;
     return true;
   }
+  // Under a closed sky the stars' alpha is 0 (OvercastSky sets c1.w): the draw changes no pixel.
+  if (!solo_profundidad && ps && ps->entrada && ps->entrada->shader &&
+      ps->entrada->shader->huella == fh1::rain::kStarsPs && fh1::rain::g_shared.wanted.load(std::memory_order_relaxed) &&
+      fh1::rain::g_shared.cloud.load(std::memory_order_relaxed) >= 1.0f) [[unlikely]] {
+    return true;
+  }
   // RenderDk handles shader literals directly inside its GPU UBO shadows without mutating register_file_->values
   // (eliminates per-draw mutate+restore double-dirtying). Keep the register-file path only for capture/debug tools.
   const bool hay_literales_captura =
@@ -2521,6 +2575,14 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
       fh1::nativo::PonerLiterales(ps->entrada, r, literales_deshacer_, escribir);
     }
   }
+  // fh1_weather: the sky's own shaders with an overcast sky's constants, put back after the draw (fh1_rain_core.h).
+  const uint64_t huella_cielo = fh1::rain::g_shared.wanted.load(std::memory_order_relaxed) && ps && ps->entrada &&
+                                        ps->entrada->shader
+                                    ? ps->entrada->shader->huella
+                                    : 0;
+  const bool cielo_lluvia =
+      fh1::rain::IsSky(huella_cielo) &&
+      CieloCubierto(huella_cielo, vs->entrada->shader ? vs->entrada->shader->huella : 0);
   fh1::nativo::PeticionDibujo peticion;
   peticion.registros = r;
   peticion.vs = vs->entrada;
@@ -2542,6 +2604,11 @@ bool Deko3dCommandProcessor::IssueDraw(gr::xenos::PrimitiveType prim_type, uint3
   peticion.primer_mosaico = alto && DrawTilingPass() == 0;  // the decoder's at this draw's packet
   destinos_->Dibujar(peticion);
   ++cuentas_.dibujos;
+  if (cielo_lluvia) [[unlikely]] {
+    for (const auto& [registro, valor] : cielo_deshacer_) {
+      WriteRegister(registro, valor);
+    }
+  }
   if (hay_literales_captura && !literales_deshacer_.empty()) [[unlikely]] {
     for (auto it = literales_deshacer_.rbegin(); it != literales_deshacer_.rend(); ++it) {
       WriteRegister(it->first, it->second);

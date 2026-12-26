@@ -3,6 +3,9 @@
 // (FH1_IS_TITLE_UPDATE_V4 == 0) and Title Update 4 (FH1_IS_TITLE_UPDATE_V4 == 1).
 
 #include "fh1_tu4_addresses.h"
+#if FH1_IS_TITLE_UPDATE_V4
+#include "fh1_custom_race_core.h"
+#endif
 #include "hud_worker_wake.h"
 #include "live/guest_memory_nx.h"
 #include "pinyon_shift_runtime_hooks.h"
@@ -418,6 +421,9 @@ extern "C" REX_FUNC(FH1_FRAME_TIME_CHECK) {
   if (lr == kFrameTimeCallReturn) {
     WaitForHeldPass();
     PinyonShiftWaitForRenderSync();
+#if FH1_IS_TITLE_UPDATE_V4
+    forza::custom_race::Tick(ctx, base);
+#endif
   }
 }
 

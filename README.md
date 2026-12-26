@@ -112,6 +112,11 @@ The settings menu (**L + R + Minus**, or SETTINGS in the pause menu) changes the
 PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS, and LIGHTING has saturation, contrast, brightness,
 gamma and colour temperature. **L + R + right stick click** also turns the right stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
 
+GAMEPLAY has the dynamic weather (WEATHER, COLD FRONT, and RACE WEATHER, which keeps races clear unless you change it),
+CUSTOM RACE (Title Update 4: Minus on the card of an event you've won), SHORTER LOADING and IMMERSIVE CAMERA, all on by
+default. Fast radio switching is on AUDIO, and WORLD LIGHTING on LIGHTING keeps the console's look unless you change it.
+Rain and snow cost GPU time: if you want every frame, set WEATHER to OFF. A `fh1nx.toml` that already has these settings keeps its own values.
+
 The game uses the console's system language (Switch 1). To play in another one, set LANGUAGE on the menu's PROFILE page (scroll down past CONTROLS) and restart the game.
 
 ## Reporting a problem
@@ -209,7 +214,8 @@ differs from the Switch 1 build and what has been checked.
   https://forza.dyotson.dev) for recompiling Forza Horizon natively on PC and bringing it online again after the
   official services closed in 2023. FH1-nx's Switch Forza Live suite — Horizon World free roam, Co-op Festival,
   friends, chat and car clubs, leaderboards/Rivals, storefront, photo mode, and importing a PC ReImagined account —
-  is ported from it (see [docs/online-switch.md](docs/online-switch.md)).
+  is ported from it (see [docs/online-switch.md](docs/online-switch.md)). So are Custom Race, realistic
+  lighting and fast radio ([docs/experimental.md](docs/experimental.md)).
 - [ChanseyIsTheBest](https://github.com/ChanseyIsTheBest) for
   [renut_nx_ultimate_base](https://github.com/ChanseyIsTheBest/renut_nx_ultimate_base), which collects every
   universal fix and optimisation from the Xbox 360 Switch ports in one place. Many are ported here, including SMAA,
@@ -220,7 +226,8 @@ differs from the Switch 1 build and what has been checked.
 - [santiagax99](https://github.com/santiagax99) for the workshop's car paint, the image memory on long drives, the Chinese,
   Japanese and Korean text, the map's flash, the memory loss of the frame generation, and finding the HUD flash's cause
 - [HDErick](https://github.com/HDErick) for the native Switch 2 build, and the route to the festival after a resumed opening
-- arcanite24 for Pinyon Shift and the ShiftGlue SDK (https://github.com/arcanite24/pinyon-shift)
+- arcanite24 for Pinyon Shift and the ShiftGlue SDK (https://github.com/arcanite24/pinyon-shift); the
+  immersive camera and shorter loading screens are Pinyon Shift's too
 - Tom Clay for the ReXGlue SDK (https://github.com/rexglue/rexglue-sdk), built on Xenia (https://xenia.jp)
 - depende3000 for the nfsmw-nx deko3d renderer this one is based on
 - StevensND for nfsmw-nx, the first ReXGlue Switch port (https://github.com/StevensND/nfsmw-nx)
