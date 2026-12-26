@@ -14,7 +14,7 @@
 // pure waiting: 1.0 s of the 1.56 s title-to-free-roam load and 2.9 s of the
 // 4.6 s car-select-to-race load on multivac.
 //
-// FH1-nx: default off (fh1_short_loading = false). When false, Dispatch runs
+// FH1-nx: default on (fh1_short_loading = true). When false, Dispatch runs
 // the title's own show method directly and nothing is written. When true, this
 // wrapper runs the title's show method and then clears the deadline (-1.0), as
 // the render frame would once it passed. The loading screen still appears and
@@ -31,7 +31,7 @@
 #include "guest_native/guest_native.h"
 
 // FH1-nx: inverted and renamed from upstream pinyon_shift_loading_screen_minimum.
-REXCVAR_DEFINE_BOOL(fh1_short_loading, false, "FH1",
+REXCVAR_DEFINE_BOOL(fh1_short_loading, true, "FH1",
                     "Skip the loading screen's forced minimum time on screen (1 s from the "
                     "title, 3 s into events) once loading finishes")
     .lifecycle(rex::cvar::Lifecycle::kHotReload);

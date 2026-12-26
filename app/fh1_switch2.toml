@@ -222,12 +222,12 @@
 #fh1_dlc_root = ""
 #fh1_update_root = ""
 
-# ---- Experimental (settings menu > EXPERIMENTAL) -----------------------------------------------------------------
-# Features ported from the PC versions of the game, all off by default. They change while you play, except the camera.
-# Weather: "off", "overcast", "rain", "storm", "snow", "blizzard", "changing" (or "dynamic": Colorado dynamic weather
+# ---- Weather and features from the PC versions (settings menu > GAMEPLAY, LIGHTING and AUDIO) --------------------
+# All on by default but the realistic daylight. They change while you play, except the camera.
+# Weather: "off", "overcast", "rain", "storm", "snow", "blizzard", "changing" (default; or "dynamic": Colorado weather
 # with ~50% clear, elevation-gated rain/snow, smooth 60-90 s transitions and 4-6 min minimum durations), or "winter"
 # (dynamic winter weather). The look only, the grip stays.
-#fh1_weather = "off"
+#fh1_weather = "changing"
 # Dynamic weather Global Cold Front: "auto" (default, elevation gating + rare map-wide cold fronts),
 # "off" (elevation gating only), or "on" (snowline lowered across the entire map).
 #fh1_weather_cold_front = "auto"
@@ -236,13 +236,13 @@
 #fh1_weather_race = "clear"
 # Daylight colours: "console" (the game's own) or "realistic" (less orange, thinner haze).
 #fh1_world_lighting = "console"
-# Radio station changes: "game" (about a second), "fast" or "instant".
-#fh1_radio_switch = "game"
+# Radio station changes: "game" (about a second), "fast" (default) or "instant".
+#fh1_radio_switch = "fast"
 # Skips the loading screen's minimum time (1 s into free roam, 3 s into events) when loading is already done.
-#fh1_short_loading = false
+#fh1_short_loading = true
 # Camera that reacts to G-force, corners and speed; needs a restart. The first start makes a changed copy of the game's
 # camera file next to the NRO (0.3 MB, 11 MB with Title Update 4).
-#fh1_immersive_camera = false
+#fh1_immersive_camera = true
 # Title Update 4, offline: Minus on the card of an event you have won lets you race it again with your own car class,
 # laps, opponents and time of day.
-#fh1_custom_race = false
+#fh1_custom_race = true

@@ -15,7 +15,7 @@
 
 #include <cstdint>
 
-REXCVAR_DEFINE_BOOL(fh1_custom_race, false, "FH1",
+REXCVAR_DEFINE_BOOL(fh1_custom_race, true, "FH1",
                     "Custom Race (TU4, offline): Minus/SELECT on a won festival event card or "
                     "street race hub row opens a page to replay it with your own class, laps, "
                     "opponents and time of day");
@@ -475,7 +475,7 @@ const char* Help(int kind) {
     case kOpponents: return "Number of CPU drivers on the grid, from 1 to 7. You start at the back.";
     case kTime: return "Time of day at the start. Event default keeps the event's own time.";
     case kWeather:
-      return "Weather for this custom race. Settings default uses your Experimental > Race Weather setting.";
+      return "Weather for this custom race. Settings default uses your Gameplay > Race Weather setting.";
   }
   return "";
 }

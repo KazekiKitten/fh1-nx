@@ -32,8 +32,8 @@
 REXCVAR_DEFINE_STRING(fh1_world_lighting, "console", "FH1",
                       "World lighting: console (default, original colours) or realistic "
                       "(neutral daylight, less orange haze, lighter colour grading). Live");
-REXCVAR_DEFINE_STRING(fh1_weather, "off", "FH1",
-                      "Weather (experimental): off, overcast, rain, storm, snow, blizzard, changing/dynamic "
+REXCVAR_DEFINE_STRING(fh1_weather, "changing", "FH1",
+                      "Weather: off, overcast, rain, storm, snow, blizzard, changing/dynamic (default) "
                       "(Colorado dynamic weather with elevation gating, cold fronts, and race overrides) or winter "
                       "(snow with changing intensity). The look only: grip does not change. Live");
 REXCVAR_DEFINE_STRING(fh1_weather_cold_front, "auto", "FH1",

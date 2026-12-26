@@ -1,5 +1,5 @@
 // FH1-nx: On-console immersive camera archive builder and overlay mounter.
-// Off by default (fh1_immersive_camera = false); when off nothing is mounted, read or written.
+// On by default (fh1_immersive_camera); when off nothing is mounted, read or written.
 #pragma once
 
 #include <filesystem>

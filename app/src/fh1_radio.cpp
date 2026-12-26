@@ -32,8 +32,8 @@
 #define FH1_IMP_RADIO_FADE_UPDATE __imp__sub_82BDA820
 #endif
 
-REXCVAR_DEFINE_STRING(fh1_radio_switch, "game", "FH1",
-                      "Radio station changes: game (default), fast (150 ms repeat guard, 250 ms ramps), "
+REXCVAR_DEFINE_STRING(fh1_radio_switch, "fast", "FH1",
+                      "Radio station changes: game, fast (default: 150 ms repeat guard, 250 ms ramps), "
                       "or instant (75 ms repeat guard, 40 ms ramps). Live");
 
 extern "C" REX_FUNC(FH1_IMP_RADIO_ALLOWED);

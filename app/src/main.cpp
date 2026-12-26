@@ -136,7 +136,7 @@ class Fh1NxApp : public rex::ReXApp {
     // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay.
     fh1nx::dlc::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(), user_data_root(),
                                   game_data_root());
-    // Immersive camera overlay (off by default: fh1_immersive_camera = false).
+    // Immersive camera overlay (fh1_immersive_camera, on by default).
     fh1nx::camara::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(),
                                      game_data_root());
     // Native Forza Horizon-styled FPS overlay (fh1_fps_overlay.h): single draw in the presenter, touch-draggable.

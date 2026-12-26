@@ -35,7 +35,7 @@
 #include "pinyon_shift_runtime_hooks.h"
 #include "ui/hostui/fh1_archive.h"
 
-REXCVAR_DEFINE_BOOL(fh1_immersive_camera, false, "FH1",
+REXCVAR_DEFINE_BOOL(fh1_immersive_camera, true, "FH1",
                     "Append Pinyon Shift's immersive camera layers (G-force, lean, shake, head sway) "
                     "by rebuilding CameraPhysics.xml into an overlay archive once (requires restart)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);

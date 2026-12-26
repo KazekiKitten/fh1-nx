@@ -40,7 +40,7 @@ bool SteamInputHidesDualSense();
 #if defined(__SWITCH__)
 #include "fh1_guest_address.h"
 #include "fh1_dlc.h"         // FH1-nx: DLC & Title Update 4 page
-#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE, LIGHTING, EXPERIMENTAL and DEVELOPER rows (app/src)
+#include "fh1_menu_filas.h"  // FH1-nx: the PERFORMANCE, LIGHTING, GAMEPLAY, AUDIO and DEVELOPER rows (app/src)
 #include "live/online_ui.h"  // FH1-nx: the ONLINE settings & Forza Live social pages
 #endif
 #include "config/default_keys.h"
@@ -191,7 +191,7 @@ class SettingsPages : public std::enable_shared_from_this<SettingsPages> {
   std::unique_ptr<MenuScreen> Lighting();
   std::unique_ptr<MenuScreen> Online();
   std::unique_ptr<MenuScreen> Dlc();
-  std::unique_ptr<MenuScreen> Experimental();
+  void AddGameplayRows(std::vector<MenuRow>& rows);
   std::unique_ptr<MenuScreen> Developer();
 #endif
   std::unique_ptr<MenuScreen> HdrCalibration();
@@ -596,11 +596,12 @@ std::unique_ptr<MenuScreen> SettingsPages::Performance() {
 
 std::unique_ptr<MenuScreen> SettingsPages::Lighting() {
   std::vector<MenuRow> rows;
+  rows.push_back(FilaDeTabla(fh1nx::menu::kLuzMundo));
   for (const auto& fila : fh1nx::menu::kIluminacion) rows.push_back(FilaDeTabla(fila));
   MenuRow reset;
   reset.label = "RESET TO DEFAULT";
   reset.activate = [this] {
-    for (const auto& fila : fh1nx::menu::kIluminacion) {
+    const auto restaurar = [this](const fh1nx::menu::Fila& fila) {
       for (const auto& [cvar, literal] : fila.opciones[0].valores) {
         const auto* flag = cvar ? rex::cvar::GetFlagInfo(cvar) : nullptr;
         if (!flag) continue;
@@ -608,12 +609,14 @@ std::unique_ptr<MenuScreen> SettingsPages::Lighting() {
         config_.Set(cvar, config::Quote(value));
         rex::cvar::SetFlagByName(cvar, value);
       }
-    }
+    };
+    restaurar(fh1nx::menu::kLuzMundo);
+    for (const auto& fila : fh1nx::menu::kIluminacion) restaurar(fila);
     Save();
   };
   rows.push_back(std::move(reset));
   return std::make_unique<MenuScreen>("LIGHTING", std::move(rows),
-                                      [] { return std::string("CHANGES THE WHOLE PICTURE, HUD INCLUDED"); });
+                                      [] { return std::string("ALL BUT WORLD LIGHTING CHANGE THE HUD TOO"); });
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Online() {
@@ -624,28 +627,26 @@ std::unique_ptr<MenuScreen> SettingsPages::Dlc() {
   return fh1nx::dlc::CreateDlcSettingsScreen(host_ui_, config_);
 }
 
-std::unique_ptr<MenuScreen> SettingsPages::Experimental() {
+void SettingsPages::AddGameplayRows(std::vector<MenuRow>& rows) {
   using namespace fh1nx::menu;
-  std::vector<MenuRow> rows;
-  for (const auto& fila : kExperimentalFilas) rows.push_back(FilaDeTabla(fila));
-  rows[1].enabled = [] {
+  const size_t clima = rows.size();
+  for (const auto& fila : kClima) rows.push_back(FilaDeTabla(fila));
+  rows[clima + 1].enabled = [] {
     const std::string w = rex::cvar::GetFlagByName("fh1_weather");
     return w == "changing" || w == "dynamic";
   };
-  rows[2].enabled = [] {
+  rows[clima + 2].enabled = [] {
     const std::string w = rex::cvar::GetFlagByName("fh1_weather");
     return w == "changing" || w == "dynamic" || w == "winter";
   };
-  rows.push_back(Toggle(kCargasCortas.etiqueta, kCargasCortas.cvar));
   if (pinyon_shift::fh1::kTitleUpdateV4) rows.push_back(Toggle(kCarreraPropia.etiqueta, kCarreraPropia.cvar));
+  rows.push_back(Toggle(kCargasCortas.etiqueta, kCargasCortas.cvar));
   rows.push_back(Toggle(kCamaraInmersiva.etiqueta, kCamaraInmersiva.cvar));
   const size_t camara = rows.size();
   AddCameraRows(rows, "CAMERA STRENGTH");
   for (size_t i = camara; i < rows.size(); ++i) {
     rows[i].enabled = [] { return rex::cvar::GetFlagByName(kCamaraInmersiva.cvar) == "true"; };
   }
-  auto note = RestartNote(rows);
-  return std::make_unique<MenuScreen>("EXPERIMENTAL", std::move(rows), std::move(note));
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Developer() {
@@ -1073,6 +1074,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Hud() {
 // sets the flags. Those are all off by default and applied at once.
 std::unique_ptr<MenuScreen> SettingsPages::Gameplay() {
   std::vector<MenuRow> rows;
+#if defined(__SWITCH__)
+  AddGameplayRows(rows);
+#endif
   // The Treasure Map add-on (src/dlc_treasure_map.cpp), on by default since
   // it can no longer be bought; applied in free roam. The reveal is saved
   // with the profile, so turning it off does not hide the signs again.
@@ -1103,9 +1107,11 @@ std::unique_ptr<MenuScreen> SettingsPages::Gameplay() {
                          {{"STOCK", {{"pinyon_shift_ai_opponents", "\"stock\""}}},
                           {"NO RUBBER-BANDING", {{"pinyon_shift_ai_opponents", "\"fair\""}}},
                           {"HARD", {{"pinyon_shift_ai_opponents", "\"hard\""}}}}));
-  return std::make_unique<MenuScreen>("GAMEPLAY", std::move(rows), [] {
-    return std::string("AI OPPONENTS APPLIES FROM THE NEXT EVENT");
-  });
+  auto note = [restart = RestartNote(rows)] {
+    const std::string pending = restart ? restart() : std::string();
+    return pending.empty() ? std::string("AI OPPONENTS APPLIES FROM THE NEXT EVENT") : pending;
+  };
+  return std::make_unique<MenuScreen>("GAMEPLAY", std::move(rows), std::move(note));
 }
 
 std::unique_ptr<MenuScreen> SettingsPages::Audio() {
@@ -1124,6 +1130,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Audio() {
   rows.push_back(Setting("AUDIO QUALITY", {{"48 KHZ", {{"fh1_audio_mezcla_hz", "48000"}}},
                                            {"32 KHZ", {{"fh1_audio_mezcla_hz", "32000"}}},
                                            {"24 KHZ", {{"fh1_audio_mezcla_hz", "24000"}}}}));
+  rows.push_back(FilaDeTabla(fh1nx::menu::kRadio));
 #endif
   // The mixer (#486): the game's own level of each category, scaled; the
   // game reads the levels when it starts.
@@ -2272,7 +2279,6 @@ std::unique_ptr<MenuScreen> SettingsPages::Root() {
   // Last, so the rows above keep their places for scripted routes.
   rows.push_back(Page("GAMEPLAY", &SettingsPages::Gameplay));
 #if defined(__SWITCH__)
-  rows.push_back(Page("EXPERIMENTAL", &SettingsPages::Experimental));
   rows.push_back(Page("DEVELOPER", &SettingsPages::Developer));  // last, in every build (public releases too)
 #endif
   return std::make_unique<MenuScreen>("SETTINGS", std::move(rows));

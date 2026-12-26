@@ -1,19 +1,20 @@
-# Experimental features
+# Weather and the features from the PC ports
 
-The plan for the branch `experimental` (2026-12-25, from main a78fecb). Five features from the PC ports and weather. Everything here
-is a setting on one new menu page, EXPERIMENTAL, off by default. With all of them off the picture and the speed stay main's.
+Made on the branch `experimental` (2026-12-25), in main since 2026-12-26: five features from the PC ports and weather. All are on
+by default but the realistic lighting. The settings menu has the radio on AUDIO, the realistic lighting on LIGHTING and the rest on
+GAMEPLAY. With all of them off the picture and the speed are what they were before.
 Costs are estimates until a line says "measured".
 
 ## Overview
 
 | Feature | Setting | Versions | Source | Cost (estimate) |
 |---|---|---|---|---|
-| Short loading screens | `fh1_short_loading` = false | both | Pinyon Shift `src/guest_native/loading_screen.cpp` (BSD-3-Clause) | none |
-| Fast radio | `fh1_radio_switch` = "game", "fast", "instant" | both | ReImagined `hooks/radio_station.cpp` (GPL-3.0-or-later) | none |
+| Short loading screens | `fh1_short_loading` = true | both | Pinyon Shift `src/guest_native/loading_screen.cpp` (BSD-3-Clause) | none |
+| Fast radio | `fh1_radio_switch` = "fast" (default), "game", "instant" | both | ReImagined `hooks/radio_station.cpp` (GPL-3.0-or-later) | none |
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
-| Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
-| Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Weather | `fh1_weather` = "off", "changing"/"dynamic", "overcast", "rain", "storm", "snow", "blizzard", "winter"; `fh1_weather_cold_front` = "auto", "off", "on"; `fh1_weather_race` = "clear", "overcast", "rain", "storm", "snow", "blizzard", "match", "dynamic" | both | ours | build 4, measured: 1-2.5 ms of GPU standing, about 3 in a race (overcast/clear: none); build 5 about 2-2.5 in a race (estimate) |
+| Immersive camera | `fh1_immersive_camera` = true (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
+| Custom Race | `fh1_custom_race` = true | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
+| Weather | `fh1_weather` = "changing"/"dynamic" (default), "off", "overcast", "rain", "storm", "snow", "blizzard", "winter"; `fh1_weather_cold_front` = "auto", "off", "on"; `fh1_weather_race` = "clear", "overcast", "rain", "storm", "snow", "blizzard", "match", "dynamic" | both | ours | build 4, measured: 1-2.5 ms of GPU standing, about 3 in a race (overcast/clear: none); build 5 about 2-2.5 in a race (estimate) |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
