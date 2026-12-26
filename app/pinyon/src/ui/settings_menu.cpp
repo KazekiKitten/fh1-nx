@@ -1050,8 +1050,16 @@ std::unique_ptr<MenuScreen> SettingsPages::Hud() {
   std::vector<MenuRow> rows;
   // The same switch as F2: the HUD's elements hide while it is off.
   rows.push_back(Toggle("HUD", "hud_hidden", true));
-  // FH1-nx: HUD SCALE and SAFE ZONE are read by the Vulkan command processor only; not on the Switch.
-#if !defined(__SWITCH__)
+#if defined(__SWITCH__)
+  // Scales the speedometer cluster (GAUGE_ANALOG) and minimap (MATERIAL_VIEWPORT)
+  // in 947_HUD.bsg from their screen corners; applies at the next start.
+  std::vector<Choice> hud_sizes;
+  for (int percent = 80; percent <= 150; percent += 10) {
+    hud_sizes.push_back({std::to_string(percent) + "%",
+                         {{"fh1_hud_size", std::to_string(percent)}}});
+  }
+  rows.push_back(Setting("HUD SIZE", std::move(hud_sizes)));
+#else
   // Size around the screen's centre, over the game world; menus without one
   // keep theirs. Vulkan renderer only; applies at once.
   std::vector<Choice> scales;

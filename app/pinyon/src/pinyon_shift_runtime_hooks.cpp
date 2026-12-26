@@ -59,6 +59,7 @@
 #include "cheats_map.h"
 #include "dev_options.h"
 #include "dlc_token_unlocks.h"
+#include "hud_size.h"
 #include "hud_toggle.h"
 #include "dlc_treasure_map.h"
 #include "ui/music.h"
@@ -795,12 +796,73 @@ void PinyonShiftUiCompanionMemoryStream(PPCRegister& r4, PPCRegister& r5) {
   }
 }
 
+REXCVAR_DEFINE_INT32(fh1_hud_size, fh1nx::hud_size::kHudSizeDefault, "FH1",
+                    "Scale the speedometer and minimap in 947_HUD.bsg (80-150%, step 10%; "
+                    "requires restart)")
+    .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
+
+// Scales GAUGE_ANALOG and MATERIAL_VIEWPORT inside 947_HUD.bsg on load so the
+// game's own UI4 renderer draws them bigger from their screen corners without
+// touching menus, map, photo mode, paint shop or loading screens.
+static bool TryHudSizeFileRead(PPCRegister& r4, PPCRegister& r5,
+                               PPCRegister& r30, PPCRegister& r31) {
+  (void)r5;
+  (void)r31;
+  const int percent = fh1nx::hud_size::ClampHudSize(REXCVAR_GET(fh1_hud_size));
+  if (percent == fh1nx::hud_size::kHudSizeDefault) return false;
+  const uint32_t holder = LoadGuestU32(r30.u32);
+  const uint32_t resource = LoadGuestU32(holder);
+  const uint32_t source = LoadGuestU32(resource + 112u);
+  const uint32_t source_size = LoadGuestU32(resource + 116u);
+  if (source_size != fh1nx::hud_size::kHudBsgSize) return false;
+  const uint32_t position = LoadGuestU32(r30.u32 + 4u);
+  struct CursorSelection {
+    uint32_t source = 0u, source_size = 0u, position = 0u, buffer = 0u;
+    int percent = fh1nx::hud_size::kHudSizeDefault;
+  };
+  static std::mutex mutex;
+  static std::map<uint32_t, CursorSelection> cursors;
+  std::lock_guard lock(mutex);
+  if (cursors.size() >= 64u) cursors.clear();
+  auto [entry, inserted] = cursors.try_emplace(r30.u32);
+  auto& selected = entry->second;
+  if (inserted || position == 0u || position < selected.position ||
+      source != selected.source || source_size != selected.source_size ||
+      percent != selected.percent) {
+    uint32_t buffer = 0u;
+    if (PinyonShiftGuestRangeReadable(source, source_size)) {
+      auto* memory = rex::system::kernel_state()->memory();
+      auto* base = memory->virtual_membase();
+      std::vector<uint8_t> bytes(source_size);
+      std::memcpy(bytes.data(), fh1::Host(base, source), source_size);
+      if (fh1nx::hud_size::PatchHudBsg(bytes.data(), bytes.size(), percent)) {
+        buffer = memory->SystemHeapAlloc(source_size, 16u);
+        if (buffer != 0u) {
+          std::memcpy(fh1::Host(base, buffer), bytes.data(), source_size);
+          static std::atomic<uint32_t> logged{};
+          if (logged.fetch_add(1, std::memory_order_relaxed) < 4u) {
+            pinyon_shift::diagnostics::RecordEvent(
+                "hud.size.patched",
+                {{"percent", std::to_string(percent)}, {"buffer", Hex32(buffer)}});
+          }
+        }
+      }
+    }
+    selected = {source, source_size, position, buffer, percent};
+  }
+  selected.position = position;
+  if (selected.buffer == 0u || position >= source_size) return false;
+  r4.u64 = selected.buffer + position;
+  return true;
+}
+
 // The UI4 fread callback follows cursor -> holder -> resource. It copies
 // resource+112+cursor.position without checking the source's original length.
 // Substitute the decoded copy source only; retain file ownership and cursor
 // updates, and return short reads if a parser asks beyond the replacement.
 void PinyonShiftUiCompanionFileRead(PPCRegister& r4, PPCRegister& r5,
                                    PPCRegister& r30, PPCRegister& r31) {
+  if (TryHudSizeFileRead(r4, r5, r30, r31)) return;
   if (UiExperimentModeValue() != UiExperimentMode::kSceneCompanions ||
       !pinyon_shift::fh1_render_test::Enabled()) return;
   const auto& payloads = UiCompanionPayloads();
