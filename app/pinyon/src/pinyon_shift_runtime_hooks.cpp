@@ -124,8 +124,8 @@ REXCVAR_DEFINE_BOOL(
     pinyon_shift_stabilize_vehicle_presentation, false, "Pinyon Shift",
     "Suppress isolated implausible player-vehicle presentation transforms");
 REXCVAR_DEFINE_DOUBLE(pinyon_shift_fov_scale, 1.0, "Display",
-                      "Multiply the cameras' vertical field of view (0.8 to 1.3)")
-    .range(0.8, 1.3)
+                      "Multiply the cameras' vertical field of view (0.5 to 2.0)")
+    .range(0.5, 2.0)
     .lifecycle(rex::cvar::Lifecycle::kHotReload);
 // The built-in immersive camera's effect groups (#443), applied at once.
 REXCVAR_DEFINE_DOUBLE(pinyon_shift_camera_gforce, 1.0, "Display",
@@ -7955,7 +7955,15 @@ void PinyonShiftSetViewportAspectScale(float scale) {
 
 void PinyonShiftCameraFieldOfView(PPCRegister& f1) {
   const double scale = REXCVAR_GET(pinyon_shift_fov_scale);
-  if (scale != 1.0) f1.f64 = double(float(f1.f64 * scale));
+  const double base = f1.f64;
+  if (scale == 1.0 || !(base > 0.0) || !std::isfinite(base)) return;
+  // sub_8284EF90 (v4: sub_828FF260) returns vertical FOV in radians. Cap scaled
+  // angles at 140 deg (~156.9 deg horizontal at 16:9) so wide cameras scaled up
+  // to 200% cannot reach 180 deg and invert the projection, without lowering
+  // angles the game itself already set above the cap.
+  constexpr double kMaxVerticalFovRad = 140.0 * (3.14159265358979323846 / 180.0);
+  const double scaled = std::min(base * scale, std::max(base, kMaxVerticalFovRad));
+  f1.f64 = double(float(scaled));
 }
 
 // sub_82857B00 (v4 sub_82907F88) updates one camera physics layer at r31

@@ -439,8 +439,9 @@ std::unique_ptr<MenuScreen> SettingsPages::Display() {
   // Every camera's vertical field of view, applied at once (NP-4.4).
   {
     std::vector<Choice> fov;
-    for (const char* value : {"0.9", "1.0", "1.1", "1.2", "1.3"}) {
-      const int percent = int(std::lround(std::stod(value) * 100));
+    for (int percent = 50; percent <= 200; percent += 10) {
+      char value[16];
+      std::snprintf(value, sizeof(value), "%.1f", percent / 100.0);
       fov.push_back({std::to_string(percent) + "%", {{"pinyon_shift_fov_scale", value}}});
     }
     rows.push_back(Setting("FIELD OF VIEW", std::move(fov)));
