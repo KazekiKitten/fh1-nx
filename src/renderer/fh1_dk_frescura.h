@@ -44,10 +44,11 @@ inline bool AdmitePiezas(uint32_t alto, uint32_t alto_pieza, uint64_t edad, bool
 }
 
 // Whether a resolved texture made as wide as its rows is wider than the fetch says only by their padding to 32 texels.
-// Sampled whole it is stretched: the paint shop's half-size picture of a car's side (336 in rows of 352) moved each sticker
+// Sampled whole it is stretched: the paint shop's half-size picture of a car's side (333 in rows of 352) moved each sticker
 // to the right at the first blink of its highlight.
+// shortcut: not for one tile (32) or less, the reflection cube's small mips: every frame, it cost the GPU 0.8 ms while driving.
 inline bool EsRellenoDeFila(uint32_t ancho_fetch, uint32_t ancho) {
-  return ancho_fetch < ancho && ((ancho_fetch + 31) & ~31u) == ancho;
+  return ancho > 32 && ancho_fetch < ancho && ((ancho_fetch + 31) & ~31u) == ancho;
 }
 
 // Whether an 8888 resolve is a picture of a paint job, which the game's CPU reads (it compresses the car's textures, and

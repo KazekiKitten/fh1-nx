@@ -302,7 +302,8 @@ void TestPiezas() {
   EXPECT(AdmitePiezas(2048, 1632, 20000, true));
 
   using fh1::nativo::EsRellenoDeFila;
-  EXPECT(EsRellenoDeFila(336, 352) && EsRellenoDeFila(784, 800));  // half of a Beetle's rear, of its left side
+  EXPECT(EsRellenoDeFila(333, 352) && EsRellenoDeFila(774, 800));  // half of a Beetle's rear, of its left side
+  EXPECT(!EsRellenoDeFila(16, 32) && !EsRellenoDeFila(2, 32));     // the reflection cube's mips
   EXPECT(!EsRellenoDeFila(736, 736) && !EsRellenoDeFila(64, 96) && !EsRellenoDeFila(800, 352));
 }
 

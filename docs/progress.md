@@ -4122,10 +4122,11 @@ narrower than its pitch by a whole tile is a piece whatever the age (`AdmitePiez
 the GPU: not one texture was uploaded in five minutes of moving stickers, so neither read-backs nor texture checks have a part in it.
 
 **Cause of the offset:** the sticker was right after a change and moved to the right at the first blink of its highlight, 0 at the side's left
-edge and more to the right. The blink draws the side through a half-size picture, 336 wide for this rear, in rows of 352 texels; the resolved
-texture is made as wide as its rows, and sampled whole it is stretched by 352/336. Measured: rear 4.8 %, left side 2 % (784 in 800), roof 0
-(736 is a multiple of 32). Now such a fetch reads a copy of the declared width (`ResueltaRecortada`, `EsRellenoDeFila`), made once a resolve;
-the log says "read N wide" for each one. The first build with it (fixes3) cut the sticker along the side's diagonal: that copy is made while
+edge and more to the right. The blink draws the side through a half-size picture, 333 wide for this rear, in rows of 352 texels; the resolved
+texture is made as wide as its rows, and sampled whole it is stretched by 352/333. Measured on screen: rear about 5 %, left side about 2 %
+(774 in 800). Now such a fetch reads a copy of the declared width (`ResueltaRecortada`, `EsRellenoDeFila`), made once a resolve;
+the log says "read N wide" for each one. Not for textures one tile (32) wide: the reflection cube's mips of 16 texels and less met it every
+frame and the reflection pass went from 0.53 to 1.35 ms. Whether those are sampled stretched too is open. The first build with it (fixes3) cut the sticker along the side's diagonal: that copy is made while
 a draw is being prepared, and the draw's own shaders did not end the "copy state still bound" shortcut (`copia_epoca_`), so the resolve right
 after ran with the draw's shaders. Any texture made of pieces or scaled could have met it before.
 
