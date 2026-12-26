@@ -4177,6 +4177,7 @@ void RenderDk::RefrescarCalientes() {
       }
     }
     dkCmdBufBindShaders(cmd, etapas, shaders, n_shaders);
+    ++copia_epoca_;  // preparing this draw's textures may have made a copy: the next one must bind its state again
     g_.vs_inputs_actual = vs_inputs_dibujo;
     g_.vs = vs;
     g_.ps = fs;

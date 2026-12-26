@@ -4125,7 +4125,9 @@ the GPU: not one texture was uploaded in five minutes of moving stickers, so nei
 edge and more to the right. The blink draws the side through a half-size picture, 336 wide for this rear, in rows of 352 texels; the resolved
 texture is made as wide as its rows, and sampled whole it is stretched by 352/336. Measured: rear 4.8 %, left side 2 % (784 in 800), roof 0
 (736 is a multiple of 32). Now such a fetch reads a copy of the declared width (`ResueltaRecortada`, `EsRellenoDeFila`), made once a resolve;
-the log says "read N wide" for each one.
+the log says "read N wide" for each one. The first build with it (fixes3) cut the sticker along the side's diagonal: that copy is made while
+a draw is being prepared, and the draw's own shaders did not end the "copy state still bound" shortcut (`copia_epoca_`), so the resolve right
+after ran with the draw's shaders. Any texture made of pieces or scaled could have met it before.
 
 **A side's size:** twice its rectangle in the car's `LiveryMasks/Masks.xml` (LZX in the car's zip), the width rounded up to 32. It matches the
 Corrado's log (1920x534, 1920x554, 1952x690, 672x268, 672x368, 128x476) and the classic Beetle's (672x242, 672x384, 1472x694, 1568x512 twice).
