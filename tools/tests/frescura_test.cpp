@@ -11,6 +11,7 @@
 #include <cstring>
 #include <vector>
 
+#include "renderer/fh1_dk_estado_sucio.h"
 #include "renderer/fh1_dk_frescura.h"
 #include "renderer/fh1_nativo_xenos.h"
 
@@ -307,9 +308,54 @@ void TestPiezas() {
   EXPECT(!EsRellenoDeFila(736, 736) && !EsRellenoDeFila(64, 96) && !EsRellenoDeFila(800, 352));
 }
 
+// A cockpit's texture: drawn for a minute, not drawn while the next car loads, then drawn again. The new car's comes into
+// its memory `llegada` frames after that. How many frames the old one is still shown.
+uint64_t FotogramasViejos(uint64_t llegada, uint64_t carga, uint32_t intervalo_max) {
+  uint64_t ultimo_uso = 0, siguiente = 0;
+  uint32_t intervalo = 1;
+  uint8_t estables = 0;
+  const uint64_t vuelta = 1800 + carga;
+  for (uint64_t f = 0;; ++f) {
+    if (f >= 1800 && f < vuelta) {
+      continue;
+    }
+    if (fh1::nativo::VuelveAUsarse(ultimo_uso, f)) {
+      siguiente = f;
+      intervalo = 1;
+      estables = 0;
+    }
+    ultimo_uso = f;
+    if (f < siguiente) {
+      continue;
+    }
+    if (f >= vuelta + llegada) {
+      return f - (vuelta + llegada);
+    }
+    estables = uint8_t(estables + (estables < 255));
+    uint32_t jitter = 0;
+    intervalo = fh1::nativo::SiguienteIntervaloTextura(intervalo, false, true, estables, intervalo_max, 0x780, jitter);
+    siguiente = f + intervalo + jitter;
+  }
+}
+
+void TestTexturaQueVuelve() {
+  using fh1::nativo::kFotogramasEnlaceMax;
+  using fh1::nativo::VuelveAUsarse;
+  EXPECT(!VuelveAUsarse(1000, 1000) && !VuelveAUsarse(1000, 1001));
+  EXPECT(!VuelveAUsarse(1000, 1000 + kFotogramasEnlaceMax + 1));  // a cached binding asks again by then
+  EXPECT(VuelveAUsarse(1000, 1000 + kFotogramasEnlaceMax + 2));
+  for (const uint64_t carga : {100u, 300u, 900u}) {
+    EXPECT(FotogramasViejos(0, carga, 512) == 0);
+    for (uint64_t llegada = 1; llegada <= 60; ++llegada) {
+      EXPECT(FotogramasViejos(llegada, carga, 512) <= llegada + 7);  // 7: the most an interval of 32 is spread by
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
+  TestTexturaQueVuelve();
   TestPiezas();
   TestDestinoPropio();
   TestPinturas();
