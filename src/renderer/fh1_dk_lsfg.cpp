@@ -103,6 +103,7 @@ std::atomic<bool> g_active{false};
 std::atomic<int> g_hold_fps{0};
 std::atomic<bool> g_quality_active{false};
 std::atomic<float> g_shown_fps{0.0f};
+std::atomic<double> g_measured_gpu_ms{0.0};
 Reintento g_reintento;  // only under the presenter's paint lock, as all of State but the jobs
 
 uint64_t NowNs() { return armTicksToNs(armGetSystemTick()); }
@@ -590,7 +591,7 @@ class FrameGen {
       dkCmdBufReportCounter(cmd_, DkCounter_Timestamp, marca);
       if (entrada_) {
         pintor.Pintar(cmd_, entrada_->image, w_, h_, Pintor::kEntrada, {dkMakeTextureHandle(k, Pintor::kLineal)});
-        dkCmdBufBarrier(cmd_, DkBarrier_Full, DkInvalidateFlags_Image);
+        dkCmdBufBarrier(cmd_, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
       }
       dkCmdBufBindImageDescriptorSet(cmd_, image_set_->gpu(), image_descriptors_);
       dkCmdBufBindSamplerDescriptorSet(cmd_, sampler_set_->gpu(), backend::sampler_descriptor_count);
@@ -671,6 +672,7 @@ struct State {
   DkFence ready[kFuentes]{};                               // the chain's: its motion is done
   DkFence done[kFuentes]{};                                // the present queue's: its job is
   bool done_used[kFuentes]{};
+  bool done_generado[kFuentes]{};
   uint32_t next_k = 0;
 
   Presentacion* cadena = nullptr;
@@ -953,8 +955,12 @@ double EstimatedGpuOverheadMs() {
   if (!g_active.load(std::memory_order_relaxed)) {
     return 0.0;
   }
-  // shortcut: estimates from the work left (5.5 and 8.5 with the whole chain); take them from "[lsfg gpu]" once measured.
-  return g_quality_active.load(std::memory_order_relaxed) ? 3.5 : 2.5;
+  const double measured = g_measured_gpu_ms.load(std::memory_order_relaxed);
+  if (measured > 0.0) {
+    return std::clamp(measured, 0.5, 15.0);
+  }
+  // Conservative fallback until the first measured [lsfg gpu] timestamps arrive.
+  return g_quality_active.load(std::memory_order_relaxed) ? 8.5 : 5.5;
 }
 
 void Drain() {
@@ -962,6 +968,8 @@ void Drain() {
   g_active.store(false, std::memory_order_relaxed);
   g_hold_fps.store(0, std::memory_order_relaxed);
   g_shown_fps.store(0.0f, std::memory_order_relaxed);
+  g_measured_gpu_ms.store(0.0, std::memory_order_relaxed);
+  for (bool& g : st.done_generado) g = false;
   {
     std::unique_lock lock(st.mutex);
     if (!st.active) {
@@ -1091,7 +1099,7 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
   st.last_ns = now;
 
   // The last job of this source, before its timestamps are written again.
-  if (st.done_used[k]) {
+  if (st.done_used[k] && st.done_generado[k]) {
     const auto* const marca = static_cast<const volatile uint64_t*>(st.marcas->cpu()) + k * kMarcas * 2;
     bool vale = true;
     double ms[3];
@@ -1103,11 +1111,15 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
     if (vale) {
       for (uint32_t i = 0; i < 3; ++i) st.gpu_ms[i] += ms[i];
       ++st.gpu_n;
+      const double overhead = ms[0] + ms[1];
+      const double prev = g_measured_gpu_ms.load(std::memory_order_relaxed);
+      g_measured_gpu_ms.store(prev > 0.0 ? prev * 0.85 + overhead * 0.15 : overhead, std::memory_order_relaxed);
     }
   }
 
   dkQueueWaitFence(st.lsfg_queue, &st.dibujada[k]);  // and with it for the last reader of the motion written here
   const bool ready = st.gen && st.gen->Submit(st.lsfg_queue);
+  st.done_generado[k] = ready;
   dkQueueSignalFence(st.lsfg_queue, &st.ready[k], true);
   dkQueueFlush(st.lsfg_queue);
 

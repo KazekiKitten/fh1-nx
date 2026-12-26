@@ -87,7 +87,7 @@ inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
      {{{"QUARTER", {{{"fh1_lsfg_flow", "4"}}}},
        {"HALF", {{{"fh1_lsfg_flow", "2"}}}},
        {"FULL", {{{"fh1_lsfg_flow", "1"}}}}}}},
-    // The generated frame's lines, scaled to the screen; never more than the screen's own.
+    // The motion search height (generated frames always draw at the screen's full size).
     {"LSFG FRAME SIZE",
      {{{"540P", {{{"fh1_lsfg_max_height", "540"}}}},
        {"720P", {{{"fh1_lsfg_max_height", "720"}}}},
