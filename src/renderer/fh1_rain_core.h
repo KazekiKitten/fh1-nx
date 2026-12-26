@@ -22,6 +22,7 @@ namespace fh1::rain {
 enum class Mode : uint8_t { kOff, kOvercast, kRain, kStorm, kSnow, kBlizzard, kChanging, kWinter };
 
 inline Mode ParseMode(std::string_view v) {
+  if (v == "dynamic") return Mode::kChanging;
   constexpr std::string_view kNames[] = {"off", "overcast", "rain", "storm", "snow", "blizzard", "changing", "winter"};
   const auto it = std::find(std::begin(kNames), std::end(kNames), v);
   return it == std::end(kNames) ? Mode::kOff : Mode(it - std::begin(kNames));
@@ -232,6 +233,9 @@ struct Shared {
   std::atomic<float> strike_age{1e9f};  // seconds
   std::atomic<int> view{-1};                // the game's camera: 0 front, 1 behind the car, 2 cockpit; -1 not known
   std::atomic<float> shelter{0.0f};         // the roof over the camera, 0 to 1
+  std::atomic<float> altitude{0.0f};        // camera/world Y elevation in metres (fh1_rain_tunnels.cpp)
+  std::atomic<bool> altitude_valid{false};  // true once altitude has been read in the world
+  std::atomic<int> custom_race_weather{0};  // 0 = settings default, 1..7 = Clear/Overcast/Rain/Storm/Snow/Blizzard/Dynamic
   std::mutex cover_lock;
   Cover cover;
 };
@@ -241,8 +245,9 @@ enum Layers : uint32_t { kRainLayers = 1, kSnowLayers = 2, kStormLayers = 4 };
 inline uint32_t LayersOf(Mode mode) {
   switch (mode) {
     case Mode::kRain: return kRainLayers;
-    case Mode::kStorm: case Mode::kChanging: return kRainLayers | kStormLayers;
+    case Mode::kStorm: return kRainLayers | kStormLayers;
     case Mode::kSnow: case Mode::kBlizzard: case Mode::kWinter: return kRainLayers | kSnowLayers;  // the rain's spray and drops
+    case Mode::kChanging: return kRainLayers | kSnowLayers | kStormLayers;
     default: return 0;  // an overcast sky is only constants
   }
 }

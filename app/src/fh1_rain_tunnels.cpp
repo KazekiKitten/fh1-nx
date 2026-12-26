@@ -78,6 +78,8 @@ void ReadGame(uint8_t* base, uint32_t reverb, uint32_t listener) {
   const float camera[3] = {LoadF(base, listener + 64), LoadF(base, listener + 68), LoadF(base, listener + 72)};
   if (!std::isfinite(camera[0] + camera[1] + camera[2])) return;
   rain::Shared& shared = rain::g_shared;
+  shared.altitude.store(camera[1], std::memory_order_relaxed);
+  shared.altitude_valid.store(true, std::memory_order_relaxed);
   shared.view.store(int(Load32(base, listener + 80)), std::memory_order_relaxed);
 
   const std::lock_guard guard(shared.cover_lock);

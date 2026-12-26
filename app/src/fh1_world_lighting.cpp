@@ -8,6 +8,7 @@
 
 #include "fh1_world_lighting.h"
 
+#include "fh1_dynamic_weather.h"
 #include "fh1_rain_core.h"
 #include "fh1_rain_sound.h"
 #include "fh1_storm_core.h"
@@ -32,8 +33,15 @@ REXCVAR_DEFINE_STRING(fh1_world_lighting, "console", "FH1",
                       "World lighting: console (default, original colours) or realistic "
                       "(neutral daylight, less orange haze, lighter colour grading). Live");
 REXCVAR_DEFINE_STRING(fh1_weather, "off", "FH1",
-                      "Weather (experimental): off, overcast, rain, storm, snow, blizzard, changing (grey hours, showers and "
-                      "storms with the game's clock) or winter (the same with snow). The look only: grip does not change. Live");
+                      "Weather (experimental): off, overcast, rain, storm, snow, blizzard, changing/dynamic "
+                      "(Colorado dynamic weather with elevation gating, cold fronts, and race overrides) or winter "
+                      "(snow with changing intensity). The look only: grip does not change. Live");
+REXCVAR_DEFINE_STRING(fh1_weather_cold_front, "auto", "FH1",
+                      "Dynamic weather Global Cold Front: auto (default, elevation gating with rare map-wide cold fronts), "
+                      "off (elevation gating only) or on (lower snowline across the whole map). Live");
+REXCVAR_DEFINE_STRING(fh1_weather_race, "clear", "FH1",
+                      "Weather during races/events when dynamic weather is active: clear (default), overcast, rain, storm, "
+                      "snow, blizzard, match (hold free-roam weather) or dynamic (keep changing in races). Live");
 
 #if FH1_IS_TITLE_UPDATE_V4
 #define FH1_WL_SET_ANIMATED sub_82E114D8
@@ -118,7 +126,19 @@ std::atomic<int> g_mode{int(wl::Mode::kConsole)};
 std::atomic<bool> g_logged{false};
 
 std::atomic<int> g_weather_mode{int(rain::Mode::kOff)};
+std::atomic<int> g_cold_front{int(rain::ColdFrontMode::kAuto)};
+std::atomic<int> g_race_weather{int(rain::RaceWeatherMode::kClear)};
 std::atomic<bool> g_weather_logged{false};
+
+uint32_t CustomRaceLayers(int custom_override) {
+  switch (custom_override) {
+    case 3: return rain::kRainLayers;                                           // Rain
+    case 4: return rain::kRainLayers | rain::kStormLayers;                      // Storm
+    case 5: case 6: return rain::kRainLayers | rain::kSnowLayers;               // Snow / Blizzard
+    case 7: return rain::kRainLayers | rain::kSnowLayers | rain::kStormLayers;  // Dynamic
+    default: return 0;                                                          // Clear / Overcast
+  }
+}
 
 void SetWeather(std::string_view value) {
   const rain::Mode mode = rain::ParseMode(value);
@@ -162,17 +182,58 @@ void PlayWeather(const rain::Look& now, const rain::Storm& storm) {
 // The weather now. The game sets its light once a frame, which is this clock's step. false: none.
 bool StepWeather(rain::Look& look) {
   static std::mutex lock;
-  static rain::Weather weather;
+  static rain::DynamicWeather weather;
   static rain::Storm storm;
   static auto last = std::chrono::steady_clock::now();
   const auto mode = rain::Mode(g_weather_mode.load(std::memory_order_relaxed));
   rain::Shared& shared = rain::g_shared;
-  if (mode == rain::Mode::kOff && shared.cloud.load(std::memory_order_relaxed) == 0.0f) return false;
+  const int custom_override = shared.custom_race_weather.load(std::memory_order_relaxed);
+  if (mode == rain::Mode::kOff && custom_override < 2 &&
+      shared.cloud.load(std::memory_order_relaxed) == 0.0f &&
+      shared.white.load(std::memory_order_relaxed) == 0.0f) {
+    if (shared.wanted.load(std::memory_order_relaxed)) {
+      shared.layers.store(0, std::memory_order_relaxed);
+      shared.wanted.store(false, std::memory_order_relaxed);
+    }
+    return false;
+  }
   const std::lock_guard guard(lock);
+  if (custom_override >= 2) {
+    const uint32_t needed = rain::LayersOf(mode) | CustomRaceLayers(custom_override);
+    if (shared.layers.load(std::memory_order_relaxed) != needed) {
+      shared.layers.store(needed, std::memory_order_relaxed);
+    }
+    if (!shared.wanted.load(std::memory_order_relaxed)) {
+      shared.wanted.store(true, std::memory_order_relaxed);
+    }
+  }
   const auto now = std::chrono::steady_clock::now();
   const float dt = std::chrono::duration<float>(now - last).count();
-  weather.Step(mode, PinyonShiftGameSecondsOfDay(), dt);
   last = now;
+  const double clock = PinyonShiftGameSecondsOfDay();
+  const uint32_t session_mode = PinyonShiftGameMode();
+  const rain::GameContext context = rain::ClassifyGameMode(session_mode, clock);
+  rain::DynamicInput in{};
+  in.weather_mode = mode;
+  in.cold_front = rain::ColdFrontMode(g_cold_front.load(std::memory_order_relaxed));
+  in.race_weather = rain::RaceWeatherMode(g_race_weather.load(std::memory_order_relaxed));
+  in.custom_race_override = custom_override;
+  in.context = context;
+  in.clock_seconds = clock;
+  in.altitude_y = shared.altitude.load(std::memory_order_relaxed);
+  in.altitude_valid = shared.altitude_valid.load(std::memory_order_relaxed);
+  in.dt = dt;
+  const rain::State prev_effective = weather.effective_state;
+  const bool prev_cold_front = weather.auto_cold_front;
+  const bool prev_in_world = weather.in_world;
+  weather.Step(in);
+  if (weather.in_world &&
+      (!prev_in_world || weather.effective_state != prev_effective ||
+       weather.auto_cold_front != prev_cold_front)) {
+    REXLOG_INFO("[weather] state -> {} (altitude {:.0f} m, cold_zone {}, cold_front {}, race {})",
+                rain::StateName(weather.effective_state), in.altitude_y, weather.in_cold_zone,
+                weather.auto_cold_front, context == rain::GameContext::kRace);
+  }
   look = weather.now;
   storm.Step(look.storm, std::clamp(dt, 0.0f, 0.25f));
   const auto set = [](auto& to, auto v) { to.store(v, std::memory_order_relaxed); };
@@ -186,6 +247,10 @@ bool StepWeather(rain::Look& look) {
   set(shared.flash, storm.flash);
   set(shared.strike_age, storm.age);
   set(shared.strike, storm.strike);
+  if (mode == rain::Mode::kOff && custom_override < 2 && look.cloud == 0.0f && look.white == 0.0f) {
+    shared.layers.store(0, std::memory_order_relaxed);
+    shared.wanted.store(false, std::memory_order_relaxed);
+  }
   if (look.cloud > 0.0f || look.white > 0.0f) {
     PlayWeather(look, storm);
     return true;
@@ -205,6 +270,16 @@ void InitOnce() {
   rex::cvar::RegisterChangeCallback("fh1_weather", [](std::string_view, std::string_view value) {
     SetWeather(value);
     REXLOG_INFO("[weather] mode: {}", value);
+  });
+  g_cold_front.store(int(rain::ParseColdFrontMode(REXCVAR_GET(fh1_weather_cold_front))), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_weather_cold_front", [](std::string_view, std::string_view value) {
+    g_cold_front.store(int(rain::ParseColdFrontMode(value)), std::memory_order_relaxed);
+    REXLOG_INFO("[weather] cold_front: {}", value);
+  });
+  g_race_weather.store(int(rain::ParseRaceWeatherMode(REXCVAR_GET(fh1_weather_race))), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_weather_race", [](std::string_view, std::string_view value) {
+    g_race_weather.store(int(rain::ParseRaceWeatherMode(value)), std::memory_order_relaxed);
+    REXLOG_INFO("[weather] race: {}", value);
   });
 }
 
