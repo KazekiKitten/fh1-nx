@@ -3758,6 +3758,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
         const uint64_t propia_en = propia == resueltas_.end() ? 0 : propia->second.ultima_resolucion;
         const bool sigue = propia != resueltas_.end() && propia->second.imagen.ancho == ancho_textura &&
                            propia->second.imagen.alto == alto_destino && propia_en + 1 >= fotograma_;
+        const bool estrecha = ((uint32_t(x1 - x0) + 31) & ~31u) < pitch_destino;
         const Resuelta* entera = nullptr;
         uint32_t direccion_entera = 0, pieza_x = 0, pieza_y = 0;
         for (auto it = resueltas_.begin(); !sigue && it != resueltas_.end(); ++it) {
@@ -3765,7 +3766,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
           uint32_t x, y;
           if (it->first >= destino || r.imagen.EsZ() || r.pisada || r.formato_guest != formato_destino ||
               r.imagen.ancho != ancho_textura || r.imagen.alto < alto_destino || r.ultima_resolucion < propia_en ||
-              !fh1::nativo::AdmitePiezas(r.imagen.alto, alto_destino, fotograma_ - r.ultima_resolucion) ||
+              !fh1::nativo::AdmitePiezas(r.imagen.alto, alto_destino, fotograma_ - r.ultima_resolucion, estrecha) ||
               (entera && (r.ultima_resolucion < entera->ultima_resolucion ||
                           (r.ultima_resolucion == entera->ultima_resolucion && r.imagen.alto <= entera->imagen.alto))) ||
               !PiezaDeTextura(destino - it->first, pitch_destino, r.imagen.alto, alto_destino, log2_texel, x, y)) {
@@ -3798,7 +3799,7 @@ bool RenderDk::Copiar(const RegistrosCopia& reg) {
           }
           // The scene keeps its place, and after a pause a later tile of it may come first.
           if (!(im.ancho == 1280 && im.alto == 720) &&
-              !fh1::nativo::AdmitePiezas(im.alto, alto_destino, fotograma_ - otra.ultima_resolucion)) {
+              !fh1::nativo::AdmitePiezas(im.alto, alto_destino, fotograma_ - otra.ultima_resolucion, false)) {
             continue;
           }
           // By guest format: a biased 8888 has a float image, but 4-byte guest texels.
@@ -6247,8 +6248,8 @@ void RenderDk::SoltarGemelos1x() {
 
 float RenderDk::EscalaDeClase(uint32_t pitch, uint32_t muestras) const {
   // Only the screen-sized single-sample targets (pitch 1280: the scene, the post chain, the final image and its HUD); the
-  // shadow maps (1040), reflections (640) and the small chain keep the game's size.
-  return (escala_dr_ != 1.0f && muestras <= 1 && pitch >= 1280 && pitch < 1600) ? escala_dr_ : 1.0f;
+  // shadow maps (1040), reflections (640) and the small chain keep the game's size, and a car side in the paint shop (1480-1568).
+  return (escala_dr_ != 1.0f && muestras <= 1 && pitch == 1280) ? escala_dr_ : 1.0f;
 }
 
 // At a Swap's end (nothing is bound or pending): the targets of the old scale go, to be made again at the new one by

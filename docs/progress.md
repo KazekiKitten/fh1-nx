@@ -4109,16 +4109,22 @@ Without `beta` as well it is clearly worse (22.37 / 20.00 / 21.17 dB), so that s
 **To measure:** `tools/lsfg_bench` runs this file and an older commit's one after the other on the console (its GPU ms, no game).
 Then `EstimatedGpuOverheadMs` takes the measured numbers (2.5 and 3.5 ms now, estimates), which dynamic resolution allows for.
 
-## 2026-12-26: paint shop sides lost in dead ones, FOV, HUD size, Social shortcut (branch `paintshop-fixes`, not built yet)
+## 2026-12-26: paint shop stickers that stay behind, FOV, HUD size, Social shortcut (branch `paintshop-fixes`)
 
-A player's VW Beetle: an old driving scene in bands on the hood and roof, a decal that settles 30-40 texels beside its own highlight on the
-rear. Not reproduced: the test garage has a Corrado, whose sides are right on experimental build 7 (decals and groups land to the pixel).
+A player's classic VW Beetle (VW_BEETLE_68): stickers missing or in an old place after placing them, an old driving scene in bands on the hood.
+Reproduced on the console with experimental build 7: a star put on the rear does not show, or stays where it was while X goes from 38 to 84.
+
+**Cause of the stickers:** at every change the editor puts the edited side into the car's 2048x2048 layout, as a resolve of the side's width
+at the side's place. `Copiar` took it for a piece of the layout only if the layout was 2 frames old at most (60 for a side that is not in the
+first row), and the layout is drawn whole only on entering a side. Refused, the side got a texture of its own that nobody reads: the log has
+`1A867000, 2048x2048`, which is the layout's 1A83C000 + texel (1376, 0), the rear's place. The Corrado's logs have it too. Now a resolve
+narrower than its pitch by a whole tile is a piece whatever the age (`AdmitePiezas`, `estrecha`). The car in the editor samples the layout on
+the GPU: not one texture was uploaded in five minutes of moving stickers, so neither read-backs nor texture checks have a part in it.
 
 **A side's size:** twice its rectangle in the car's `LiveryMasks/Masks.xml` (LZX in the car's zip), the width rounded up to 32. It matches the
-Corrado's log (1920x534, 1920x554, 1952x690, 672x268, 672x368, 128x476). New Beetle: front 736x310, rear 704x332, top 1632x746, left 1728x580,
-right 1696x582, wing 288x532. The photo's bands are a 1280-wide picture read at a pitch of about 1630: the top's memory, read raw.
+Corrado's log (1920x534, 1920x554, 1952x690, 672x268, 672x368, 128x476) and the classic Beetle's (672x242, 672x384, 1472x694, 1568x512 twice).
 
-**Fixed, the likely cause of the photo:** the editor makes each side twice, about 2 s apart, the second inside the first one's memory (the
+**Also fixed, the likely cause of the bands in the photo (not reproduced):** the editor makes each side twice, about 2 s apart, the second inside the first one's memory (the
 Corrado's top moved 920 pages of 1342). `Copiar` takes a resolve inside a texture of the same size, whole tile rows further, for a piece of it,
 and never looked at that texture's age: the new side then went into the dead one, and its own address, with no resolve, was read from memory.
 It depends on the car's sizes only, so a car has it always or never. Now a texture takes pieces for 2 frames after its last resolve (60 if it
@@ -4132,8 +4138,9 @@ is taller than the piece; the 1280x720 scene always): `AdmitePiezas`. In v1.0.0 
   a race load, just after a 640x172 side, so opponents' paint could be hit. `sub_824904E8`: Direct3D clears an 8888 target's inside through
   depth, and its edges with the target's own surface, so a rectangle with colour alone is a real 4x target's (`ColorSoloPuedeSerGemelo`).
 
-**Open:** the rear's offset has no proven cause. The noisy group pictures were most likely saved by an older version (a new group's is right).
-**To check on the next build:** a New Beetle in the editor, top and rear, before and after placing; then a race with painted opponents.
+- With dynamic resolution on, a side 1472-1568 wide was scaled with the scene (`EscalaDeClase` took any pitch from 1280 to 1599).
+
+**Open:** the noisy group pictures were most likely saved by an older version (a new group's is right).
 
 Also: FIELD OF VIEW 50-200 % (at most 140 degrees vertical); HUD SIZE 80-150 % on the HUD page, speedometer and minimap, by a patched copy of
 `947_HUD.bsg` (`hud_size.h`; restart); Social opens with L3 + R3 held (L3 alone is the paint shop's ADVANCED CAMERA);

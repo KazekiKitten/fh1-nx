@@ -292,10 +292,14 @@ void TestPiezas() {
   // A New Beetle's top (1632x746) made again 15 tile rows into the memory of the one it replaces, 2 s later.
   using fh1::nativo::AdmitePiezas;
   EXPECT(uint32_t(fh1::nativo::DesplazamientoMosaico2D(0, 480, 1632, 2)) == 15u * 51u * 0x1000u);  // looks like its row 480
-  EXPECT(!AdmitePiezas(746, 746, 60));
-  EXPECT(!AdmitePiezas(746, 586, 600));
-  EXPECT(AdmitePiezas(746, 586, 0) && AdmitePiezas(746, 586, 1));  // its own bands
-  EXPECT(AdmitePiezas(2048, 1888, 30));                            // a side put into the layout
+  EXPECT(!AdmitePiezas(746, 746, 60, false));
+  EXPECT(!AdmitePiezas(746, 586, 600, false));
+  EXPECT(AdmitePiezas(746, 586, 0, false) && AdmitePiezas(746, 586, 1, false));  // its own bands
+  // A classic Beetle's rear (672 wide) and left side (1584) put into the 2048-wide layout minutes after it was drawn whole.
+  EXPECT(PiezaDeTextura(0x1A867000 - 0x1A83C000, 2048, 2048, 2048, 2, x, y) && x == 1376 && y == 0);
+  EXPECT(AdmitePiezas(2048, 2048, 20000, true));
+  EXPECT(PiezaDeTextura(0x1AB88000 - 0x1A83C000, 2048, 2048, 1632, 2, x, y) && x == 384 && y == 416);
+  EXPECT(AdmitePiezas(2048, 1632, 20000, true));
 }
 
 }  // namespace
