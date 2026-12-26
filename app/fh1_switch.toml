@@ -170,6 +170,11 @@
 # the game's own rate; lower values redraw it less often for frame time (a manual tradeoff, not the default).
 #pinyon_shift_fh1_env_map_rate = 1.0
 
+# The game's language (PROFILE page), after a restart. Without these two lines it is the console's system language, or
+# US English when the game does not have that one. The example is Brazilian Portuguese; the page writes both numbers.
+#user_language = 9
+#user_country = 13
+
 # Cheats (CHEATS page): Pinyon Shift's trainer. true plays a separate modded profile (a copy of yours, made on the
 # first start), so your own save is never touched; after a restart a TRAINER row appears in the settings menu
 # (credits, time of day and speed, free camera, any car in any event).
