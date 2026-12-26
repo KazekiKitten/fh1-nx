@@ -20,6 +20,9 @@
 /tools/switch/*/*.elf
 /tools/switch/*/*.nacp
 /tools/switch/*/*.map
+/tools/lsfg_bench/build/
+/tools/lsfg_bench/romfs/
+/tools/lsfg_bench/lsfgbench.*
 # Python bytecode.
 __pycache__/
 

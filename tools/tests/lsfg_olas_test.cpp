@@ -7,6 +7,7 @@
 #include <lsfg/backend/schedule.hpp>
 #include <lsfg/common/cache_store.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -16,6 +17,7 @@
 namespace graph = lsfg::graph;
 using fh1::deko::lsfg::AccesosDe;
 using fh1::deko::lsfg::Olas;
+using fh1::deko::lsfg::Omitidos;
 using fh1::deko::lsfg::Paso;
 
 namespace {
@@ -27,14 +29,16 @@ void Comprobar(bool ok, const std::string& que) {
   }
 }
 
-// Every dispatch once, reading what the graph's order gives it; no two dispatches between two waits touch an image one of
+// Every dispatch not left out once, reading what the graph's order (without those) gives it; no two dispatches between two waits touch an image one of
 // them stores into; nothing is sampled through a stale texture cache.
-bool MismoResultado(const graph::Graph& g, uint32_t fase, const std::vector<Paso>& pasos) {
+bool MismoResultado(const graph::Graph& g, uint32_t fase, const std::vector<Paso>& pasos,
+                    const std::vector<uint8_t>& omitidos) {
   const uint32_t n = uint32_t(g.dispatches.size());
   constexpr uint32_t kAntes = ~0u;
   std::vector<uint32_t> autor(g.images.size(), kAntes);
   std::vector<std::vector<uint32_t>> quiere(n);
   for (uint32_t d = 0; d < n; ++d) {
+    if (omitidos[d]) continue;
     for (uint32_t i : AccesosDe(g, d, fase).lee) quiere[d].push_back(autor[i]);
     for (uint32_t i : AccesosDe(g, d, fase).escribe) autor[i] = d;
   }
@@ -42,7 +46,7 @@ bool MismoResultado(const graph::Graph& g, uint32_t fase, const std::vector<Paso
   autor.assign(g.images.size(), kAntes);
   std::vector<uint8_t> vista(n), leida(g.images.size()), escrita(g.images.size()), sucia(g.images.size());
   for (const Paso& p : pasos) {
-    if (vista[p.dispatch]++) return false;
+    if (omitidos[p.dispatch] || vista[p.dispatch]++) return false;
     if (p.espera) {
       std::fill(leida.begin(), leida.end(), 0);
       std::fill(escrita.begin(), escrita.end(), 0);
@@ -57,7 +61,7 @@ bool MismoResultado(const graph::Graph& g, uint32_t fase, const std::vector<Paso
     for (uint32_t im : a.lee) leida[im] = 1;
     for (uint32_t im : a.escribe) escrita[im] = sucia[im] = 1, autor[im] = p.dispatch;
   }
-  return pasos.size() == n && autor == final_;
+  return pasos.size() == size_t(std::count(omitidos.begin(), omitidos.end(), 0)) && autor == final_;
 }
 
 void Cache(const std::string& dir) {
@@ -106,24 +110,42 @@ int main(int argc, char** argv) {
         continue;
       }
       Comprobar(s.cycle && s.cycle % graph::history_image_count == 0, nombre + ": the sources' turns match the history's");
-      size_t esperas = 0;
-      for (uint32_t fase = 0; fase < s.cycle; ++fase) {
-        auto pasos = Olas(g, fase);
-        Comprobar(MismoResultado(g, fase, pasos), nombre + ": the graph's result");
-        Comprobar(!pasos[0].espera, nombre + ": no wait before the first");
-        esperas = std::max<size_t>(esperas, std::count_if(pasos.begin(), pasos.end(), [](auto& p) { return p.espera; }));
-        // The check itself notices a missing wait, wherever it is.
-        for (Paso& p : pasos) {
-          if (!p.espera) continue;
-          const Paso antes = p;
-          p.espera = p.invalida = false;
-          Comprobar(!MismoResultado(g, fase, pasos), nombre + ": a missing wait went unnoticed");
-          p = antes;
+      // With everything, then as the game runs it.
+      for (const bool todo : {true, false}) {
+        const auto fuera = todo ? std::vector<uint8_t>(g.dispatches.size()) : Omitidos(g, flujo);
+        size_t esperas = 0, pasos_n = 0;
+        for (uint32_t fase = 0; fase < s.cycle; ++fase) {
+          auto pasos = Olas(g, fase, fuera);
+          pasos_n = pasos.size();
+          Comprobar(MismoResultado(g, fase, pasos, fuera), nombre + ": the graph's result");
+          Comprobar(!pasos[0].espera, nombre + ": no wait before the first");
+          esperas = std::max<size_t>(esperas, std::count_if(pasos.begin(), pasos.end(), [](auto& p) { return p.espera; }));
+          // The check itself notices a missing wait, wherever it is.
+          for (Paso& p : pasos) {
+            if (!p.espera) continue;
+            const Paso antes = p;
+            p.espera = p.invalida = false;
+            Comprobar(!MismoResultado(g, fase, pasos, fuera), nombre + ": a missing wait went unnoticed");
+            p = antes;
+          }
         }
+        std::printf("%-16s %zu of %zu dispatches, cycle %u, warm-up %u: %zu waits\n", nombre.c_str(), pasos_n,
+                    g.dispatches.size(), s.cycle, s.warmup_frames, esperas);
+        const uint32_t niveles = flujo == 4 ? 3 : flujo == 2 ? 4 : 5;
+        Comprobar(pasos_n == (todo ? 100 : 6 + 9 * niveles), nombre + ": the dispatches kept");
+        Comprobar(!todo || esperas == 41, nombre + ": 41 waits");
       }
-      std::printf("%-16s %zu dispatches, cycle %u, warm-up %u: %zu waits\n", nombre.c_str(), g.dispatches.size(), s.cycle,
-                  s.warmup_frames, esperas);
-      Comprobar(esperas == 41, nombre + ": 41 waits");
+      // Nothing kept reads what only a dispatch left out writes, but the coarsest kept level's start (zero).
+      const auto fuera = Omitidos(g, flujo);
+      std::vector<uint8_t> escrita(g.images.size(), 1);
+      for (uint32_t d = 0; d < fuera.size(); ++d)
+        for (uint32_t fase = 0; fuera[d] && fase < s.cycle; ++fase)
+          for (uint32_t i : AccesosDe(g, d, fase).escribe) escrita[i] = 0;
+      std::vector<uint32_t> huecos;
+      for (uint32_t d = 0; d < fuera.size(); ++d)
+        for (uint32_t i : AccesosDe(g, d, 0).lee)
+          if (!fuera[d] && !escrita[i] && std::find(huecos.begin(), huecos.end(), i) == huecos.end()) huecos.push_back(i);
+      Comprobar(huecos.size() == 1, nombre + ": one image left at zero");
     }
   }
   for (int i = 1; i < argc; ++i) Cache(argv[i]);
