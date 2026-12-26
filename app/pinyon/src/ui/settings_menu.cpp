@@ -1054,7 +1054,7 @@ std::unique_ptr<MenuScreen> SettingsPages::Hud() {
   // Scales the speedometer cluster (GAUGE_ANALOG) and minimap (MATERIAL_VIEWPORT)
   // in 947_HUD.bsg from their screen corners; applies at the next start.
   std::vector<Choice> hud_sizes;
-  for (int percent = 80; percent <= 150; percent += 10) {
+  for (int percent = 80; percent <= 200; percent += 10) {
     hud_sizes.push_back({std::to_string(percent) + "%",
                          {{"fh1_hud_size", std::to_string(percent)}}});
   }

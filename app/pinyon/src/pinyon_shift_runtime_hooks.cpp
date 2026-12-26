@@ -797,7 +797,7 @@ void PinyonShiftUiCompanionMemoryStream(PPCRegister& r4, PPCRegister& r5) {
 }
 
 REXCVAR_DEFINE_INT32(fh1_hud_size, fh1nx::hud_size::kHudSizeDefault, "FH1",
-                    "Scale the speedometer and minimap in 947_HUD.bsg (80-150%, step 10%; "
+                    "Scale the speedometer and minimap in 947_HUD.bsg (80-200%, step 10%; "
                     "requires restart)")
     .lifecycle(rex::cvar::Lifecycle::kRequiresRestart);
 
@@ -810,7 +810,8 @@ static bool TryHudSizeFileRead(PPCRegister& r4, const PPCRegister& r30) {
   const uint32_t source = LoadGuestU32(resource + 112u);
   const uint32_t size = LoadGuestU32(resource + 116u);
   const uint32_t position = LoadGuestU32(r30.u32 + 4u);
-  if (size != fh1nx::hud_size::kHudBsgSize || position >= size || !PinyonShiftGuestRangeReadable(source, size)) {
+  if (!fh1nx::hud_size::IsHudBsgSize(size) || position >= size ||
+      !PinyonShiftGuestRangeReadable(source, size)) {
     return false;
   }
   auto* memory = rex::system::kernel_state()->memory();
@@ -819,14 +820,18 @@ static bool TryHudSizeFileRead(PPCRegister& r4, const PPCRegister& r30) {
   if (!fh1nx::hud_size::IsHudBsg(original, size)) return false;
   static std::mutex mutex;
   static uint32_t buffer = 0u;
+  static uint32_t buffer_size = 0u;
   std::lock_guard lock(mutex);
-  if (buffer == 0u) {
+  if (buffer == 0u || buffer_size != size) {
     const uint32_t copy = memory->SystemHeapAlloc(size, 16u);
     if (copy == 0u) return false;
     std::memcpy(fh1::Host(base, copy), original, size);
     fh1nx::hud_size::PatchHudBsg(fh1::Host(base, copy), size, percent);
     buffer = copy;
-    pinyon_shift::diagnostics::RecordEvent("hud.size.patched", {{"percent", std::to_string(percent)}});
+    buffer_size = size;
+    REXLOG_INFO("[hud-size] patched 947_HUD.bsg ({} bytes) to {}%", size, percent);
+    pinyon_shift::diagnostics::RecordEvent(
+        "hud.size.patched", {{"percent", std::to_string(percent)}, {"bytes", std::to_string(size)}});
   }
   r4.u64 = buffer + position;
   return true;

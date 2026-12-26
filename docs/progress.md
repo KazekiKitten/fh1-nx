@@ -4151,6 +4151,6 @@ is taller than the piece; the 1280x720 scene always): `AdmitePiezas`. In v1.0.0 
 
 **Open:** the noisy group pictures were most likely saved by an older version (a new group's is right).
 
-Also: FIELD OF VIEW 50-200 % (at most 140 degrees vertical); HUD SIZE 80-150 % on the HUD page, speedometer and minimap, by a patched copy of
-`947_HUD.bsg` (`hud_size.h`; restart); Social opens with L3 + R3 held (L3 alone is the paint shop's ADVANCED CAMERA);
+Also: FIELD OF VIEW 50-200 % (at most 140 degrees vertical); HUD SIZE 80-200 % on the HUD page, speedometer and minimap, by a patched copy of
+`947_HUD.bsg` (both base 92224 B and Title Update 4 108850 B layouts, `hud_size.h`; restart); Social opens with L3 + R3 held (L3 alone is the paint shop's ADVANCED CAMERA);
 `switch_profile_stacks` off in the source too.

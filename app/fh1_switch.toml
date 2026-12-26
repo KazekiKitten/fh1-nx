@@ -240,7 +240,7 @@
 # Camera that reacts to G-force, corners and speed; needs a restart. The first start makes a changed copy of the game's
 # camera file next to the NRO (0.3 MB, 11 MB with Title Update 4).
 #fh1_immersive_camera = true
-# Size of the speedometer and minimap in 947_HUD.bsg (80-150 in steps of 10, default 100); needs a restart.
+# Size of the speedometer and minimap in 947_HUD.bsg (80-200 in steps of 10, default 100); needs a restart.
 #fh1_hud_size = 100
 # Title Update 4, offline: Minus on the card of an event you have won lets you race it again with your own car class,
 # laps, opponents and time of day.
