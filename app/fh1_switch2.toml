@@ -224,9 +224,16 @@
 
 # ---- Experimental (settings menu > EXPERIMENTAL) -----------------------------------------------------------------
 # Features ported from the PC versions of the game, all off by default. They change while you play, except the camera.
-# Weather: "off", "overcast", "rain", "storm", "snow", "blizzard", "changing" (grey hours, showers and storms that come and go
-# with the game's clock) or "winter" (the same with snow). The look only, the grip stays.
+# Weather: "off", "overcast", "rain", "storm", "snow", "blizzard", "changing" (or "dynamic": Colorado dynamic weather
+# with ~50% clear, elevation-gated rain/snow, smooth 60-90 s transitions and 4-6 min minimum durations), or "winter"
+# (dynamic winter weather). The look only, the grip stays.
 #fh1_weather = "off"
+# Dynamic weather Global Cold Front: "auto" (default, elevation gating + rare map-wide cold fronts),
+# "off" (elevation gating only), or "on" (snowline lowered across the entire map).
+#fh1_weather_cold_front = "auto"
+# Weather during races/events when dynamic weather is active: "clear" (default), "overcast", "rain",
+# "storm", "snow", "blizzard", "match" (hold free-roam weather), or "dynamic" (allow dynamic weather in races).
+#fh1_weather_race = "clear"
 # Daylight colours: "console" (the game's own) or "realistic" (less orange, thinner haze).
 #fh1_world_lighting = "console"
 # Radio station changes: "game" (about a second), "fast" or "instant".

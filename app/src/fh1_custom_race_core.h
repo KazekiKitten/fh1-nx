@@ -41,6 +41,19 @@ inline constexpr std::array<TimeChoice, 7> kTimes{{{0, "EVENT DEFAULT"},
                                                    {70200, "SUNSET"},
                                                    {86100, "MIDNIGHT"}}};
 
+struct WeatherChoice {
+  uint32_t id;  // 0 = settings default, 1..7 = Clear/Overcast/Rain/Storm/Snow/Blizzard/Dynamic
+  const char* label;
+};
+inline constexpr std::array<WeatherChoice, 8> kWeathers{{{0, "SETTINGS DEFAULT"},
+                                                         {1, "CLEAR"},
+                                                         {2, "OVERCAST"},
+                                                         {3, "RAIN"},
+                                                         {4, "THUNDERSTORM"},
+                                                         {5, "SNOW"},
+                                                         {6, "BLIZZARD"},
+                                                         {7, "DYNAMIC"}}};
+
 inline constexpr uint32_t kMinOpponents = 1, kMaxOpponents = 7;
 inline constexpr uint32_t kMinLaps = 1, kMaxLaps = 10;
 
@@ -72,6 +85,7 @@ struct Settings {
   uint32_t laps = 1;
   uint32_t opponents = 7;
   uint32_t time_of_day = 0;  // seconds, 0 = event default
+  uint32_t weather = 0;      // 0 = settings default, 1..7 = kWeathers
 };
 
 inline uint32_t Clamp(uint32_t v, uint32_t lo, uint32_t hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -83,6 +97,9 @@ inline Settings Sanitize(Settings s) {
   bool listed = false;
   for (const auto& t : kTimes) listed = listed || t.seconds == s.time_of_day;
   if (!listed) s.time_of_day = 0;
+  bool weather_listed = false;
+  for (const auto& w : kWeathers) weather_listed = weather_listed || w.id == s.weather;
+  if (!weather_listed) s.weather = 0;
   return s;
 }
 
@@ -93,6 +110,7 @@ inline Settings Defaults(const EventInfo& e) {
   s.laps = e.laps;
   s.opponents = e.drivers;
   s.time_of_day = 0;
+  s.weather = 0;
   return Sanitize(s);
 }
 

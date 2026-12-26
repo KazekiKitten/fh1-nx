@@ -200,16 +200,29 @@ inline constexpr Interruptor kSombrasArboles = {"TREE SHADOWS", "fh1_sombras_sin
 inline constexpr Interruptor kMotionBlur = {"MOTION BLUR", "fh1_motion_blur"};
 
 // EXPERIMENTAL (docs/experimental.md): features ported from the PC versions, all off by default. Live, except the camera.
-inline constexpr std::array<Fila, 3> kExperimentalFilas = {{
+inline constexpr std::array<Fila, 5> kExperimentalFilas = {{
     {"WEATHER",
      {{{"OFF", {{{"fh1_weather", "\"off\""}}}},
+       {"DYNAMIC", {{{"fh1_weather", "\"changing\""}}}},
        {"OVERCAST", {{{"fh1_weather", "\"overcast\""}}}},
        {"RAIN", {{{"fh1_weather", "\"rain\""}}}},
        {"THUNDERSTORM", {{{"fh1_weather", "\"storm\""}}}},
        {"SNOW", {{{"fh1_weather", "\"snow\""}}}},
        {"BLIZZARD", {{{"fh1_weather", "\"blizzard\""}}}},
-       {"CHANGING", {{{"fh1_weather", "\"changing\""}}}},
-       {"CHANGING, WINTER", {{{"fh1_weather", "\"winter\""}}}}}}},
+       {"WINTER", {{{"fh1_weather", "\"winter\""}}}}}}},
+    {"COLD FRONT",
+     {{{"AUTO", {{{"fh1_weather_cold_front", "\"auto\""}}}},
+       {"OFF", {{{"fh1_weather_cold_front", "\"off\""}}}},
+       {"ON", {{{"fh1_weather_cold_front", "\"on\""}}}}}}},
+    {"RACE WEATHER",
+     {{{"CLEAR", {{{"fh1_weather_race", "\"clear\""}}}},
+       {"OVERCAST", {{{"fh1_weather_race", "\"overcast\""}}}},
+       {"RAIN", {{{"fh1_weather_race", "\"rain\""}}}},
+       {"THUNDERSTORM", {{{"fh1_weather_race", "\"storm\""}}}},
+       {"SNOW", {{{"fh1_weather_race", "\"snow\""}}}},
+       {"BLIZZARD", {{{"fh1_weather_race", "\"blizzard\""}}}},
+       {"MATCH FREE ROAM", {{{"fh1_weather_race", "\"match\""}}}},
+       {"DYNAMIC", {{{"fh1_weather_race", "\"dynamic\""}}}}}}},
     {"WORLD LIGHTING",
      {{{"CONSOLE", {{{"fh1_world_lighting", "\"console\""}}}},
        {"REALISTIC", {{{"fh1_world_lighting", "\"realistic\""}}}}}}},

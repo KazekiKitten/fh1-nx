@@ -22,6 +22,7 @@ REXCVAR_DEFINE_BOOL(fh1_custom_race, false, "FH1",
 
 #if FH1_IS_TITLE_UPDATE_V4
 
+#include "fh1_rain_core.h"
 #include "guest_memory_nx.h"
 #include "live.h"
 
@@ -271,7 +272,7 @@ struct Row {
   int kind = 0;
   std::vector<uint32_t> values;
 };
-enum { kClass, kLaps, kOpponents, kTime };
+enum { kClass, kLaps, kOpponents, kTime, kWeather };
 std::vector<Row> rows;
 size_t selected_row = 0;
 
@@ -330,6 +331,7 @@ uint32_t ScreenEvent(uint8_t* base, uint32_t screen) {
 }
 
 void Disarm(Ui& ui, const char* why) {
+  fh1::rain::g_shared.custom_race_weather.store(0, std::memory_order_relaxed);
   if (!armed) return;
   for (const auto& sql : DisarmStatements()) ui.Sql(sql);
   armed = false;
@@ -355,13 +357,14 @@ bool Arm(Ui& ui) {
   int32_t drivers = 0;
   ui.Sql("SELECT COUNT(*) FROM EventParticipants WHERE EventID=" + std::to_string(settings.event),
          &drivers);
-  REXLOG_INFO("CUSTOM RACE: event {} armed: class {} laps {} opponents {} ({} placed) time {}{}",
+  REXLOG_INFO("CUSTOM RACE: event {} armed: class {} laps {} opponents {} ({} placed) time {} weather {}{}",
               settings.event, settings.class_id, settings.laps, settings.opponents, drivers,
-              settings.time_of_day, ok ? "" : " (some statements failed)");
+              settings.time_of_day, settings.weather, ok ? "" : " (some statements failed)");
   if (!ok || drivers <= 0) {
     Disarm(ui, "the event could not be set up");
     return false;
   }
+  fh1::rain::g_shared.custom_race_weather.store(int(settings.weather), std::memory_order_relaxed);
   return true;
 }
 
@@ -455,6 +458,10 @@ std::string Label(int kind, uint32_t value) {
       for (const auto& t : kTimes)
         if (t.seconds == value) return t.label;
       return std::to_string(value);
+    case kWeather:
+      for (const auto& w : kWeathers)
+        if (w.id == value) return w.label;
+      return std::to_string(value);
   }
   return {};
 }
@@ -467,6 +474,8 @@ const char* Help(int kind) {
     case kLaps: return "Number of laps of the circuit.";
     case kOpponents: return "Number of CPU drivers on the grid, from 1 to 7. You start at the back.";
     case kTime: return "Time of day at the start. Event default keeps the event's own time.";
+    case kWeather:
+      return "Weather for this custom race. Settings default uses your Experimental > Race Weather setting.";
   }
   return "";
 }
@@ -476,7 +485,8 @@ uint32_t& Value(int kind) {
     case kClass: return settings.class_id;
     case kLaps: return settings.laps;
     case kOpponents: return settings.opponents;
-    default: return settings.time_of_day;
+    case kTime: return settings.time_of_day;
+    default: return settings.weather;
   }
 }
 
@@ -496,6 +506,9 @@ void BuildRows() {
   Row tod{0, kTime, {}};
   for (const auto& t : kTimes) tod.values.push_back(t.seconds);
   rows.push_back(tod);
+  Row w{0, kWeather, {}};
+  for (const auto& c : kWeathers) w.values.push_back(c.id);
+  rows.push_back(w);
 }
 
 uint32_t MakeChoices(Ui& ui, const Row& row) {
@@ -680,7 +693,8 @@ bool TryBind(PPCContext& ctx, uint8_t* base) {
     for (uint32_t offset = 0; offset < 0x1C; offset += 4) Write(base, row.object + offset, 0);
     Write(base, row.object, 0x82049434);
     const char* name = row.kind == kClass ? "CAR CLASS" : row.kind == kLaps ? "LAPS"
-                       : row.kind == kOpponents ? "OPPONENTS" : "TIME OF DAY";
+                       : row.kind == kOpponents ? "OPPONENTS" : row.kind == kTime ? "TIME OF DAY"
+                       : "WEATHER";
     const uint32_t label = ui.Text(name);
     ui.Call(0x82471820, {row.object + 0x10, label});
     ui.Release(label);

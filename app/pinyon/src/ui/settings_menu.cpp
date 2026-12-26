@@ -628,6 +628,14 @@ std::unique_ptr<MenuScreen> SettingsPages::Experimental() {
   using namespace fh1nx::menu;
   std::vector<MenuRow> rows;
   for (const auto& fila : kExperimentalFilas) rows.push_back(FilaDeTabla(fila));
+  rows[1].enabled = [] {
+    const std::string w = rex::cvar::GetFlagByName("fh1_weather");
+    return w == "changing" || w == "dynamic";
+  };
+  rows[2].enabled = [] {
+    const std::string w = rex::cvar::GetFlagByName("fh1_weather");
+    return w == "changing" || w == "dynamic" || w == "winter";
+  };
   rows.push_back(Toggle(kCargasCortas.etiqueta, kCargasCortas.cvar));
   if (pinyon_shift::fh1::kTitleUpdateV4) rows.push_back(Toggle(kCarreraPropia.etiqueta, kCarreraPropia.cvar));
   rows.push_back(Toggle(kCamaraInmersiva.etiqueta, kCamaraInmersiva.cvar));

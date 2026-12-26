@@ -57,7 +57,8 @@ void Clamping() {
   e.laps = 2;
   e.drivers = 0;
   auto d = cr::Defaults(e);
-  CHECK(d.event == 4 && d.class_id == 4 && d.laps == 2 && d.opponents == 1 && d.time_of_day == 0);
+  CHECK(d.event == 4 && d.class_id == 4 && d.laps == 2 && d.opponents == 1 && d.time_of_day == 0 &&
+        d.weather == 0);
 
   const auto sql = cr::ArmStatements(Make(5, 0, 12, 0), true);
   CHECK(Count(sql, "INSERT INTO temp.EventParticipants") == 7);
@@ -113,6 +114,22 @@ void Types() {
         !cr::SupportedType(11) && !cr::SupportedType(12));
 }
 
+void WeatherSanitization() {
+  for (uint32_t id = 0; id <= 7; ++id) {
+    auto s = Make(5, 3, 4, 45000);
+    s.weather = id;
+    CHECK(cr::Sanitize(s).weather == id);
+  }
+  auto s = Make(5, 3, 4, 45000);
+  s.weather = 8;
+  CHECK(cr::Sanitize(s).weather == 0);
+  s.weather = 99;
+  CHECK(cr::Sanitize(s).weather == 0);
+  cr::EventInfo e;
+  e.id = 7;
+  CHECK(cr::Defaults(e).weather == 0);
+}
+
 void OfflineGate() {
   CHECK(cr::OfflineAllowed(true, 1, 0, false, false));
   CHECK(!cr::OfflineAllowed(false, 1, 0, false, false));
@@ -129,6 +146,7 @@ int main() {
   Order();
   LapsOnlyForCircuits();
   Types();
+  WeatherSanitization();
   OfflineGate();
   std::puts("custom race: OK");
   return 0;
