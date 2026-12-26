@@ -13,7 +13,7 @@ Costs are estimates until a line says "measured".
 | Realistic lighting | `fh1_world_lighting` = "console", "realistic" | both | ReImagined `hooks/world_lighting.cpp`, `platform/world_lighting.h` | none on the GPU |
 | Immersive camera | `fh1_immersive_camera` = false (restart), then Pinyon Shift's four strengths live | both | Pinyon Shift `mods_src/builtin/immersive_camera`, `tools/build-mod-archives.py` | none; one 0.2-11 MB file written once |
 | Custom Race | `fh1_custom_race` = false | TU4, offline | ReImagined `hooks/custom_race.cpp`, `platform/custom_race.h` | none |
-| Weather | `fh1_weather` = "off", "overcast", "rain", "storm", "snow", "blizzard", "changing", "winter" | both | ours | build 4, measured: 1-2.5 ms of GPU standing, about 3 in a race (overcast: none); the next build about 2-2.5 in a race (estimate) |
+| Weather | `fh1_weather` = "off", "changing"/"dynamic", "overcast", "rain", "storm", "snow", "blizzard", "winter"; `fh1_weather_cold_front` = "auto", "off", "on"; `fh1_weather_race` = "clear", "overcast", "rain", "storm", "snow", "blizzard", "match", "dynamic" | both | ours | build 4, measured: 1-2.5 ms of GPU standing, about 3 in a race (overcast/clear: none); build 5 about 2-2.5 in a race (estimate) |
 
 Order: loading, radio, lighting and camera in parallel, Custom Race beside them, rain on its own. One build at the end of the batch.
 
@@ -66,8 +66,8 @@ Each fades on its own (15 s; the ground's snow 40-60 s), so any weather runs int
 | Thunderstorm | Forza Horizon 2's: dark blue-grey clouds, slanting rain, lightning that lights the clouds and the land, thunder after it | Rain at 1.0, darker light, wind, a bolt and its glow in the sky for a second |
 | Snow | Large calm flakes, white verges and trees, grey tracks on the road, bright soft light | Ground snow and flakes. No wet road and no water on cars, the rain's two dearest layers |
 | Blizzard | Forza Horizon 3's Blizzard Mountain: a white-out at 130 m, flakes flying sideways, snow snaking over the road | The same with a gale: more flakes, thicker fog |
-| Changing | Clear, grey and wet hours, sometimes a storm | The game's own day and clock pick (38 % of the hours have a shower), so the same hour of the same day has the same weather |
-| Changing, winter | The same with snow; the ground stays white | |
+| Dynamic (`changing`/`dynamic`) | Natural Colorado weather fronts: ~49 % clear, ~27 % overcast, ~20 % rain or snow, ~4 % storm or blizzard. No hard cuts (60-90 s blends, 4-6 min dwell, 2-3 min severe peaks) | `src/renderer/fh1_dynamic_weather.h`: elevation snowline at Y = 210 m (±15 m hysteresis; Festival -12 m, Carson -15 m, lower Red Rock 12-160 m get Rain->Storm; Eagle Ridge 228-331 m, East Peaks 250-430 m, Red Rock Pass 270-357 m get Snow->Blizzard). `fh1_weather_cold_front` ("auto" ~12 % rare cycle, "off", "on") lowers the snowline to -100 m. Races obey `fh1_weather_race` (default "clear", or preset / "match" / "dynamic") and Custom Race's WEATHER row (TU4) |
+| Winter (`winter`) | The same dynamic cycle with snow everywhere; the ground stays white between showers | Same controller with permanent cold front and persistent ground snow |
 
 What costs nothing does most of the work: light, fog and sky are the game's own constants. GPU time of what is drawn, on the PC in the
 same scene (a car, traffic, 1280 x 720), and what that would be on the console if it scales as the rain did (an estimate until measured):
@@ -82,6 +82,7 @@ same scene (a car, traffic, 1280 x 720), and what that would be on the console i
 | Part | File |
 |---|---|
 | Which weather, its amounts, the constants of every shader | `src/renderer/fh1_rain_core.h` |
+| Dynamic weather state machine, elevation gating, cold fronts, race overrides | `src/renderer/fh1_dynamic_weather.h` (`tools/tests/run_dynamic_weather_test.sh`) |
 | Light and fog | `app/src/fh1_world_lighting.h`, `.cpp` |
 | Sky, clouds and sun | `src/renderer/fh1_weather_sky.h` |
 | When lightning strikes, its flash and thunder | `src/renderer/fh1_storm_core.h` |

@@ -131,8 +131,8 @@ inline float SampleRange(uint32_t& rng, float lo, float hi) {
 
 inline float SampleDwell(State s, uint32_t& rng) {
   switch (s) {
-    case State::kNormal:   return SampleRange(rng, 660.0f, 960.0f);
-    case State::kOvercast: return SampleRange(rng, 240.0f, 340.0f);
+    case State::kNormal:   return SampleRange(rng, 780.0f, 1080.0f);
+    case State::kOvercast: return SampleRange(rng, 240.0f, 320.0f);
     case State::kRain:
     case State::kSnow:     return SampleRange(rng, 240.0f, 360.0f);
     case State::kStorm:
@@ -310,7 +310,7 @@ struct DynamicWeather {
             case State::kRain:
             case State::kSnow:
               if (escalating) {
-                if (detail::NextUnit(rng) < 0.55f) {
+                if (detail::NextUnit(rng) < 0.60f) {
                   next = (state == State::kSnow) ? State::kBlizzard : State::kStorm;
                 } else {
                   next = State::kOvercast;

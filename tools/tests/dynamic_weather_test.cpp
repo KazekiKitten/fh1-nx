@@ -57,8 +57,8 @@ static double MinDwellFor(r::State s) {
 
 static double MaxDwellFor(r::State s) {
   switch (s) {
-    case r::State::kNormal:   return 960.5;
-    case r::State::kOvercast: return 340.5;
+    case r::State::kNormal:   return 1080.5;
+    case r::State::kOvercast: return 320.5;
     case r::State::kRain:
     case r::State::kSnow:     return 360.5;
     case r::State::kStorm:

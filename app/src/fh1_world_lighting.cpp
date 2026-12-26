@@ -140,11 +140,35 @@ uint32_t CustomRaceLayers(int custom_override) {
   }
 }
 
+uint32_t RaceLayers(rain::RaceWeatherMode rw) {
+  switch (rw) {
+    case rain::RaceWeatherMode::kRain: return rain::kRainLayers;
+    case rain::RaceWeatherMode::kStorm: return rain::kRainLayers | rain::kStormLayers;
+    case rain::RaceWeatherMode::kSnow:
+    case rain::RaceWeatherMode::kBlizzard: return rain::kRainLayers | rain::kSnowLayers;
+    case rain::RaceWeatherMode::kDynamic: return rain::kRainLayers | rain::kSnowLayers | rain::kStormLayers;
+    default: return 0;
+  }
+}
+
+uint32_t ActiveLayers(rain::Mode mode, rain::RaceWeatherMode rw, int custom_override) {
+  uint32_t layers = rain::LayersOf(mode);
+  if (mode == rain::Mode::kChanging || mode == rain::Mode::kWinter) layers |= RaceLayers(rw);
+  if (custom_override >= 2) layers |= CustomRaceLayers(custom_override);
+  return layers;
+}
+
+void SyncWeatherLayers(rain::Mode mode) {
+  const auto rw = rain::RaceWeatherMode(g_race_weather.load(std::memory_order_relaxed));
+  const int custom_override = rain::g_shared.custom_race_weather.load(std::memory_order_relaxed);
+  rain::g_shared.layers.store(ActiveLayers(mode, rw, custom_override), std::memory_order_relaxed);
+  rain::g_shared.wanted.store(mode != rain::Mode::kOff || custom_override >= 2, std::memory_order_relaxed);
+}
+
 void SetWeather(std::string_view value) {
   const rain::Mode mode = rain::ParseMode(value);
   g_weather_mode.store(int(mode), std::memory_order_relaxed);
-  rain::g_shared.layers.store(rain::LayersOf(mode), std::memory_order_relaxed);
-  rain::g_shared.wanted.store(mode != rain::Mode::kOff, std::memory_order_relaxed);
+  SyncWeatherLayers(mode);
 }
 
 // Called every frame while there is weather; without the calls the loops fade out by themselves. Each sound is made when it is
@@ -190,7 +214,10 @@ bool StepWeather(rain::Look& look) {
   const int custom_override = shared.custom_race_weather.load(std::memory_order_relaxed);
   if (mode == rain::Mode::kOff && custom_override < 2 &&
       shared.cloud.load(std::memory_order_relaxed) == 0.0f &&
-      shared.white.load(std::memory_order_relaxed) == 0.0f) {
+      shared.white.load(std::memory_order_relaxed) == 0.0f &&
+      shared.wet.load(std::memory_order_relaxed) == 0.0f &&
+      shared.amount.load(std::memory_order_relaxed) == 0.0f &&
+      shared.snow.load(std::memory_order_relaxed) == 0.0f) {
     if (shared.wanted.load(std::memory_order_relaxed)) {
       shared.layers.store(0, std::memory_order_relaxed);
       shared.wanted.store(false, std::memory_order_relaxed);
@@ -199,7 +226,8 @@ bool StepWeather(rain::Look& look) {
   }
   const std::lock_guard guard(lock);
   if (custom_override >= 2) {
-    const uint32_t needed = rain::LayersOf(mode) | CustomRaceLayers(custom_override);
+    const uint32_t needed =
+        ActiveLayers(mode, rain::RaceWeatherMode(g_race_weather.load(std::memory_order_relaxed)), custom_override);
     if (shared.layers.load(std::memory_order_relaxed) != needed) {
       shared.layers.store(needed, std::memory_order_relaxed);
     }
@@ -266,11 +294,6 @@ void InitOnce() {
     g_mode.store(int(wl::ParseMode(value)), std::memory_order_relaxed);
     REXLOG_INFO("[world-lighting] mode: {}", value);
   });
-  SetWeather(REXCVAR_GET(fh1_weather));
-  rex::cvar::RegisterChangeCallback("fh1_weather", [](std::string_view, std::string_view value) {
-    SetWeather(value);
-    REXLOG_INFO("[weather] mode: {}", value);
-  });
   g_cold_front.store(int(rain::ParseColdFrontMode(REXCVAR_GET(fh1_weather_cold_front))), std::memory_order_relaxed);
   rex::cvar::RegisterChangeCallback("fh1_weather_cold_front", [](std::string_view, std::string_view value) {
     g_cold_front.store(int(rain::ParseColdFrontMode(value)), std::memory_order_relaxed);
@@ -279,7 +302,13 @@ void InitOnce() {
   g_race_weather.store(int(rain::ParseRaceWeatherMode(REXCVAR_GET(fh1_weather_race))), std::memory_order_relaxed);
   rex::cvar::RegisterChangeCallback("fh1_weather_race", [](std::string_view, std::string_view value) {
     g_race_weather.store(int(rain::ParseRaceWeatherMode(value)), std::memory_order_relaxed);
+    SyncWeatherLayers(rain::Mode(g_weather_mode.load(std::memory_order_relaxed)));
     REXLOG_INFO("[weather] race: {}", value);
+  });
+  SetWeather(REXCVAR_GET(fh1_weather));
+  rex::cvar::RegisterChangeCallback("fh1_weather", [](std::string_view, std::string_view value) {
+    SetWeather(value);
+    REXLOG_INFO("[weather] mode: {}", value);
   });
 }
 
