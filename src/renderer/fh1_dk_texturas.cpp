@@ -76,9 +76,8 @@ constexpr uint16_t kSwizzleRGGG = (1 << 3) | (1 << 6) | (1 << 9);
 constexpr uint16_t kSwizzleRGBA = (1 << 3) | (2 << 6) | (3 << 9);
 constexpr uint16_t kSwizzleBGRA = 2 | (1 << 3) | (0 << 6) | (3 << 9);
 constexpr uint64_t kFotogramasSinUsoParaSoltar = 120;
-// A cached binding asks again at least this often, or the eviction takes a texture in use as idle (its next check can be
-// 512 frames away). The answer is the fast hit: no fingerprint.
-constexpr uint64_t kFotogramasEnlaceMax = kFotogramasSinUsoParaSoltar / 2;
+// Or the eviction takes a texture in use as idle.
+static_assert(kFotogramasEnlaceMax <= kFotogramasSinUsoParaSoltar / 2);
 constexpr uint32_t kDescriptoresReservados = 8;  // 0-2 empty textures, the rest free for the renderer
 
 // The sampler's type in the constant table (D3DXPARAMETER_TYPE): what the translator declared the texture as.
@@ -642,6 +641,9 @@ void RenderDk::LiberarTexSlot(uint32_t id) noexcept {
 }
 
 bool RenderDk::RevalidarTexturaEnSitio(TexturaDk& t) {
+  if (VuelveAUsarse(t.ultimo_uso, fotograma_)) {
+    return false;  // PrepararTextura starts its checks over
+  }
   if (fotograma_ < t.siguiente) {
     if (t.ultimo_uso < fotograma_) t.ultimo_uso = fotograma_;
     return true;
@@ -862,7 +864,8 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
         rapida && rapida->imagen.viva &&
         ((forzar && rapida->validado_entero_fotograma == fotograma_) ||
          (!forzar && (rapida->fotograma == fotograma_ ||
-                      (rapida->con_contenido && fotograma_ < rapida->siguiente))))) [[likely]] {
+                      (rapida->con_contenido && fotograma_ < rapida->siguiente &&
+                       !VuelveAUsarse(rapida->ultimo_uso, fotograma_)))))) [[likely]] {
       rapida->ultimo_uso = fotograma_;
       ancho_out = rapida->imagen.ancho;
       alto_out = rapida->imagen.alto;
@@ -1328,6 +1331,11 @@ uint32_t RenderDk::PrepararTextura(const uint32_t* f, uint16_t tipo_shader, uint
     cache_texturas_.Poner(clave, hash_textura, encontrada);
   }
   TexturaDk& textura = *encontrada;
+  if (VuelveAUsarse(textura.ultimo_uso, fotograma_)) {
+    textura.siguiente = fotograma_;
+    textura.intervalo = 1;
+    textura.estables_seguidas = 0;
+  }
   textura.ultimo_uso = fotograma_;
   if (!textura.imagen.viva) {
     // BC: the size in whole blocks, as the Vulkan backend (the shaders' 1/size is the host size).

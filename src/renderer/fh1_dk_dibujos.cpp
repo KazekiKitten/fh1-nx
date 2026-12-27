@@ -6219,7 +6219,7 @@ void RenderDk::DrainRetiredChunks() {
         return false;
       }
       const uint64_t vh = ts->tex->siguiente > fotograma_ ? ts->tex->siguiente - 1 : fotograma_;
-      new_min_tex = std::min(new_min_tex, vh);
+      new_min_tex = std::min({new_min_tex, vh, fotograma_ + kFotogramasEnlaceMax});
       return true;
     };
     for (uint32_t i = 0; i < slot.tex_inline_count; ++i) {

@@ -21,6 +21,17 @@ inline uint64_t PruebaDeFrescura(bool fresco, uint64_t fotograma) {
   return fresco ? fotograma : 0;
 }
 
+// ---- Textures that come back
+
+// A cached binding asks again at least this often, and the use is noted then (the next check can be 512 frames away).
+inline constexpr uint64_t kFotogramasEnlaceMax = 60;
+
+// Whether a texture was not drawn for a while. The game may have loaded another one into its memory since, or be about to:
+// a car's cockpit gets the memory of the last car's. Its checks then start over, every frame at first.
+inline bool VuelveAUsarse(uint64_t ultimo_uso, uint64_t fotograma) {
+  return fotograma > ultimo_uso + kFotogramasEnlaceMax + 1;
+}
+
 // ---- Resolved textures and the game's memory
 
 inline constexpr uint32_t kFotogramasDestinoPropio = 30;
