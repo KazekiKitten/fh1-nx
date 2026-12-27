@@ -1,7 +1,7 @@
 # Weather and the features from the PC ports
 
 Made on the branch `experimental` (2026-12-25), in main since 2026-12-26: five features from the PC ports and weather. All are on
-by default but the realistic lighting. The settings menu has the radio on AUDIO, the realistic lighting on LIGHTING and the rest on
+by default but the realistic lighting and the wipers. The settings menu has the radio on AUDIO, the realistic lighting on LIGHTING and the rest on
 GAMEPLAY. With all of them off the picture and the speed are what they were before.
 Costs are estimates until a line says "measured".
 
@@ -109,7 +109,8 @@ bit alone, or the snow would cover their whole patch. Not there: snow on cars, t
 | Splashes | Up to 640 quads that find the ground in the scene's depth | `kSplashVs` | under 0.1 ms |
 | Wheel spray | 28 soft puffs behind each of the 8 nearest cars, from their speed. All of what weather costs more when moving; 28 octagons took over from 32 quads | `kSprayVs` | none standing, 1.2-1.8 ms in a race with 32 quads (build 4, measured as the difference), about half of it now |
 | Drops on the lens | 64 small drops that show the picture bent; outside views only | `kLensVs` | under 0.1 ms |
-| Drops on the windscreen | Cockpit view only, instead of the lens: they run down, and up at speed. Drawn 1.3 m away, so the cabin hides them | `kGlassFs` | 0.8-1.5 ms, instead of the lens drops |
+| Drops on the windscreen | Cockpit view only, instead of the lens: they run down, and up at speed. Drawn 1.3 m away, so the cabin hides them, and over the car's hood and body, which are told from the cabin by the draw's own middle and radius | `kGlassFs`, `rain::OutsideTheGlass` | 0.8-1.5 ms, instead of the lens drops |
+| Wipers | `fh1_wipers` = false (default). Cockpit view only. Two simple blades in the windscreen drops' own shader, placed from the car's middle and mirrored for right-hand drive. They clear the drops, which come back in about 2 s. The less falls, the longer they rest. One set of values for every car, the middle of where the cars' own wipers are; those stay where they are. None on the six open cars without a real windscreen (`HasWindscreen`) | `kGlassFs` (`Wiper`), `rain::Wipers` | not measured |
 | Sky | Constants of the game's own sky, cloud, sun and star shaders, changed for those draws only | `fh1_weather_sky.h`, `app/src/fh1_dk_graphics.cpp` (`CieloCubierto`) | none |
 | Sound | An 8 s loop made from noise and drops at the first shower (83 frames, a piece each), 3 MB of memory | `app/src/fh1_rain_sound.h` | two multiply-adds a sample on the audio thread |
 
@@ -137,7 +138,7 @@ bit alone, or the snow would cover their whole patch. Not there: snow on cars, t
   function is an exact twin (base 82B9B668, TU4 82C59DC8), reached by pointer. The same call says which camera is in use.
 - **With `fh1_msaa`** only the streaks are drawn.
 
-Not there: wipers, wet grass and dirt, water on people and buildings, and true reflections of what is outside the picture (past
+Not there: wet grass and dirt, water on people and buildings, and true reflections of what is outside the picture (past
 its sides the picture is read turned over). A roof the game has no echo for (a bridge, a petrol station) does not stop the rain.
 
 Checked on the PC: `tools/tests/run_rain_test.sh`, `run_storm_test.sh`, `run_weather_sky_test.sh`, `run_weather_sound_test.sh`, and the real renderer over three captured frames through an OpenGL stand-in for

@@ -587,12 +587,25 @@ void main() {
 }
 )";
 
-// The windscreen in the cockpit: the glass is a plane in the car's space in front of the driver's eyes, and everything nearer
-// than it (the cabin) hides it. The drops go down it when slow and up it with the wind (rain::Glass).
+// The windscreen in the cockpit: the glass is a plane in the car's space in front of the driver's eyes, and the cabin
+// hides it: all that is nearer than 1.3 m and not outside (rain::OutsideTheGlass). The drops go down it when slow and up it with
+// the wind (rain::Glass).
 constexpr const char* kGlassVs = R"(
 layout(location = 0) out vec3 v;  // the pixel's direction in the car's space
 layout(location = 1) out vec2 here;
+layout(location = 2) flat out float middle;  // the car's middle, metres to the right of the eyes
+layout(location = 3) flat out vec3 blades;   // xy: the way they point; z: metres they blur, a metre from the axle
+// Where the blades are now: kGlassFs has the time of a place, so this solves its cubic for the place.
+void Blades() {
+  float when = 0.5 - abs(1.0 - 2.0 * min(u.haze.z / 1.3, 1.0)), y = when;
+  for (int i = 0; i < 5; ++i) y -= (y * (0.6 + 1.6 * y * y) - when) / (0.6 + 4.8 * y * y);
+  float x = 1.0 - (0.057 + 0.943 * (y + 0.5));
+  vec2 way = vec2(x, 1.0 - abs(x));
+  float pace = u.haze.z < 1.3 ? 0.943 / dot(way, way) / (0.6 + 4.8 * y * y) * 2.0 / 1.3 : 0.0;  // radians a second
+  blades = vec3(normalize(way), pace * 0.004);
+}
 void main() {
+  Blades();
   vec2 p = vec2(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0);
   gl_Position = vec4(p, u.forward.w / 1.3, 1.0);
   here = 0.5 + vec2(0.5, -0.5) * p;
@@ -601,34 +614,66 @@ void main() {
     if (u.car[i + 3].w > 0.0) { car = i; break; }
   }
   v = (u.forward.xyz + p.x * u.ray_right.xyz + p.y * u.ray_up.xyz) * mat3(u.car[car].xyz, u.car[car + 1].xyz, u.car[car + 2].xyz);
-  if (dot(u.forward.xyz, u.car[car + 2].xyz) < 0.0) v.xz = -v.xz;  // traffic and the player's cars face opposite ways
+  middle = clamp(dot(u.car[car + 3].xyz, u.car[car].xyz), -0.6, 0.6);
+  if (dot(u.forward.xyz, u.car[car + 2].xyz) < 0.0) {  // traffic and the player's cars face opposite ways
+    v.xz = -v.xz;
+    middle = -middle;
+  }
 }
 )";
 
 constexpr const char* kGlassFs = R"(
 layout(location = 0) in vec3 v;
 layout(location = 1) in vec2 here;
+layout(location = 2) flat in float middle;
+layout(location = 3) flat in vec3 blades;
 layout(location = 0) out vec4 colour;
 layout(binding = 0) uniform sampler2D picture;
+const float SWEEP = 1.3;  // seconds up and down (rain::Wipers); kGlassVs has it and the numbers of `up` and `y` too
+// One wiper, p metres from its axle: how much of the blade is here, and how long ago it passed.
+vec2 Wiper(vec2 p, float reach) {
+  float r = length(p);
+  if (r > reach || p.y < 0.0) return vec2(0.0, 100.0);
+  float wide = r > 0.1 ? 0.007 : 0.004;
+  float blur = r * blades.z;
+  float off = dot(p, blades.xy) > 0.0 ? abs(p.x * blades.y - p.y * blades.x) : 1.0;
+  float blade = smoothstep(wide + blur + 0.0015, wide - 0.0015, off) * wide / (wide + 0.5 * blur);
+  // How far round it is, -0.5 where the blade rests and 0.5 where it turns back: x / (x + y) stands in for the angle.
+  float y = (1.0 - p.x / (abs(p.x) + p.y) - 0.057) / 0.943 - 0.5;
+  if (r < 0.1 || abs(y) > 0.5) return vec2(blade, 100.0);
+  float up = SWEEP * 0.5 * (0.5 + y * (0.6 + 1.6 * y * y)), down = SWEEP - up;
+  float t = u.haze.z;
+  return vec2(blade, t >= down ? t - down : t >= up ? t - up : t + u.haze.w - down);
+}
 void main() {
   // The plane leans back 58 degrees and is 0.75 m in front of the eyes.
   float facing = v.z * 0.53 + v.y * 0.848;
   vec2 at;
+  float blade = 0.0, wet = 1.0;
   if (v.z > 0.15 && facing > 0.05) {
     vec3 q = v * (0.40 / facing);
     at = vec2(q.x, q.y * 0.53 - q.z * 0.848);
+    if (u.haze.z >= 0.0) {
+      // Like the wipers of most cars: a plane that leans back 62 degrees, its axles 0.24 m below the eyes and 1.08 m ahead, one
+      // before the driver and one in the car's middle. The blades rest away from the driver.
+      vec3 g = v * (0.295 / max(v.z * 0.469 + v.y * 0.883, 0.05));
+      vec2 p = vec2(middle < 0.0 ? middle - g.x : g.x - middle, g.y * 0.469 - g.z * 0.883 + 1.066);
+      vec2 a = Wiper(p + vec2(0.57, 0.0), 0.70), b = Wiper(p, 0.68);
+      blade = max(a.x, b.x);
+      wet = smoothstep(0.0, 2.2, min(a.y, b.y));
+    }
   } else {  // the side windows
     vec3 q = v * (0.7 / max(abs(v.x), 0.05));
     at = vec2(q.z, q.y);
   }
   float snow_amt = 0.45 * FLAKES;
   float frost = FLAKES > 0.0 ? clamp((snow_amt - DROPS) / max(snow_amt, 0.01), 0.0, 1.0) : 0.0;
-  float amount = max(DROPS, snow_amt) * (1.0 - u.view.y);
+  float amount = max(DROPS, snow_amt) * (1.0 - u.view.y) * wet;
   vec3 drop = Running(vec2(at.x, at.y * -u.view.w) * 24.0 + 200.0, 0, 0.55 * amount);
   float speck = 0.0;
   if (drop.z < 0.05) { drop = Resting(at * 46.0 + 300.0, ivec2(0), 0.62 * amount); speck = frost; }
   if (drop.z < 0.05) { drop = Resting(at * 80.0 + 350.0, ivec2(1, 0), 0.38 * amount); speck = frost; }
-  if (drop.z < 0.03) discard;
+  if (max(drop.z, blade) < 0.03) discard;
   vec2 s = vec2(drop.x, drop.y);
   vec3 seen = textureLod(picture, clamp(here - s * vec2(0.035, -0.06) * (1.0 - 0.6 * frost), 0.0, 1.0), 0.0).rgb;
   vec3 air = u.root.rgb;
@@ -636,7 +681,8 @@ void main() {
   float glint = smoothstep(0.35, 0.0, length(s - vec2(0.3, 0.42)));
   seen = seen * (1.0 - 0.4 * rim) + air * (0.04 + 0.3 * glint);
   seen = mix(seen, air * 0.92, 0.25 * frost + 0.45 * speck * (1.0 - rim));
-  colour = vec4(seen, drop.z * mix(0.9, 0.72, speck));
+  float drops_left = drop.z * mix(0.9, 0.72, speck) * (1.0 - blade);
+  colour = vec4(mix(seen, air * 0.08, blade / (blade + drops_left)), blade + drops_left);
 }
 )";
 
@@ -723,6 +769,9 @@ void RenderDk::AnotarCieloLluvia(const uint32_t* registros, const uint64_t clave
 
 // Each draw of a screen-sized pass while the rain is on: notes the cars and says what to change in its stencil (Dibujar).
 uint32_t RenderDk::AnotarDibujoLluvia(const uint32_t* registros, uint32_t control_profundidad, uint64_t huella_ps) {
+  if (rain::g_shared.view.load(std::memory_order_relaxed) == 2) {
+    lluvia_.trafico.NoteCabin(registros + 0x4000);
+  }
   if (!(control_profundidad & 0x1)) {
     return 0;
   }
@@ -745,6 +794,10 @@ uint32_t RenderDk::AnotarDibujoLluvia(const uint32_t* registros, uint32_t contro
   }
   if (referencia <= rain::kCarStencil && referencia != lluvia_.trafico.last_id) {
     lluvia_.trafico.Note(registros + 0x4000, referencia);
+  }
+  if (referencia <= rain::kCarStencil && rain::g_shared.view.load(std::memory_order_relaxed) == 2 &&
+      rain::OutsideTheGlass(registros + 0x4000)) {
+    return 8;
   }
   return 0;
 }
@@ -827,6 +880,16 @@ void RenderDk::DibujarLluvia() {
   lluvia_caida_.Step(camara.position, paso);
   l.trafico.Step(paso);
   l.cristal.Step(lluvia_caida_.Speed(), paso);
+  if (tiempo.view.load(std::memory_order_relaxed) == 2 && l.trafico.in_cabin && tiempo.wipers.load(std::memory_order_relaxed) &&
+      tiempo.windscreen.load(std::memory_order_relaxed)) {
+    l.escobillas.Step(std::max(gotas, 0.45f * aire_del_tiempo.snow) * (1.0f - tiempo.shelter.load(std::memory_order_relaxed)), paso);
+    // Not on the rear window when the player looks back: the car's third axis points to its back.
+    const float* atras = l.trafico.cabin.axis[2];
+    if (camara.forward[0] * atras[0] + camara.forward[1] * atras[1] + camara.forward[2] * atras[2] < 0.0f) {
+      aire_del_tiempo.wiper_clock = l.escobillas.clock;
+      aire_del_tiempo.wiper_before = l.escobillas.before;
+    }
+  }
   l.segundos += std::clamp(paso, 0.0, 0.1);
   // Where the last lightning stands: chosen from where the camera looked when it struck.
   aire_del_tiempo.strike = tiempo.strike.load(std::memory_order_relaxed);
@@ -1048,7 +1111,9 @@ void RenderDk::DibujarLluvia() {
   }
   if (hay_cristal) {
     if (dentro && con_celdas) {
+      // Over what is further than the cabin, and over the hood and the body, which can be as near.
       pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
+      pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kDetras, {rain::kRoadStencil, rain::kRoadStencil}, Mezcla::kAlfa);
     } else if (!dentro) {
       pase.Pintar(l.vs_lente, l.fs_lente, rain::kLensDrops * 4, Z::kNada, {}, Mezcla::kAlfa);
     }

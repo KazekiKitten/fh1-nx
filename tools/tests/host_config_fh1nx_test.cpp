@@ -181,7 +181,8 @@ int main(int argc, char** argv) {
   std::set<std::string> juego;
   filas(fh1nx::menu::kClima, juego, &rendimiento);
   filas(std::array{fh1nx::menu::kLuzMundo, fh1nx::menu::kRadio}, juego, &rendimiento);
-  for (const auto& i : {fh1nx::menu::kCargasCortas, fh1nx::menu::kCamaraInmersiva, fh1nx::menu::kCarreraPropia}) {
+  for (const auto& i : {fh1nx::menu::kLimpiaparabrisas, fh1nx::menu::kCargasCortas, fh1nx::menu::kCamaraInmersiva,
+                        fh1nx::menu::kCarreraPropia}) {
     Comprobar(mayusculas(i.etiqueta), i.etiqueta);
     claves.push_back(i.cvar);
   }

@@ -1,4 +1,4 @@
-// FH1-nx: rain (fh1_weather): where there is a roof, and which camera the game is showing.
+// FH1-nx: rain (fh1_weather): where there is a roof, which camera the game is showing and whether the car has a windscreen.
 //
 // The game's own reverb knows both: COpenWorldReverb::Update (base sub_82B9B668, TU4 sub_82C59DC8, the same fields) gets the
 // camera each frame and holds the zones of the loaded part of the map: height bands with triangles seen from above, each corner
@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 #if FH1_IS_TITLE_UPDATE_V4
 #define FH1_RAIN_REVERB_UPDATE sub_82C59DC8
@@ -71,6 +72,28 @@ void AddZone(uint8_t* base, uint32_t zone, const float camera[3], rain::Cover& c
   }
 }
 
+// The name of the player's car (Data_Car.MediaName), or "": the first car of the world whose driver is the player. The game
+// keeps it in the car as a std::string, up to 15 letters in place. The fields are the same in TU4.
+std::string PlayersCar(uint8_t* base) {
+  const auto plausible = [](uint32_t address) { return address >= 0x00100000 && address < 0xF0000000; };
+  uint32_t world = Load32(base, fh1nx::Fh1GuestAddr(0x832DF024u));
+  for (int i = 0; i < 2 && plausible(world); ++i) world = Load32(base, world + 4);
+  if (!plausible(world)) return {};
+  const uint32_t begin = Load32(base, world + 128), end = Load32(base, world + 132);
+  if (!plausible(begin) || end < begin || end - begin > 4 * 64) return {};
+  for (uint32_t at = begin; at < end; at += 4) {
+    const uint32_t car = Load32(base, at);
+    if (!plausible(car) || Load32(base, car + 11728) != 0) continue;
+    const uint32_t name = car + 12388, length = Load32(base, name + 16), room = Load32(base, name + 20);
+    const uint32_t text = room < 16 ? name : Load32(base, name);
+    if (length > 64 || room < length || !plausible(text)) return {};
+    std::string out(length, '\0');
+    std::memcpy(out.data(), forza::GuestPtr(base, text), length);
+    return out;
+  }
+  return {};
+}
+
 void ReadGame(uint8_t* base, uint32_t reverb, uint32_t listener) {
   static float last[3] = {1e9f, 0.0f, 0.0f};
   static uint32_t calls = 0;
@@ -88,6 +111,9 @@ void ReadGame(uint8_t* base, uint32_t reverb, uint32_t listener) {
       ++calls >= 30) {
     calls = 0;
     std::memcpy(last, camera, sizeof(last));
+    if (shared.wipers.load(std::memory_order_relaxed)) {
+      shared.windscreen.store(rain::HasWindscreen(PlayersCar(base)), std::memory_order_relaxed);
+    }
     shared.cover.Begin(camera[0], camera[2]);
     const uint32_t head = Load32(base, reverb + 160);
     uint32_t node = head ? Load32(base, head) : 0;

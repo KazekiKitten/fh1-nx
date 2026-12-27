@@ -114,7 +114,8 @@ gamma and colour temperature. **L + R + right stick click** also turns the right
 
 GAMEPLAY has the dynamic weather (WEATHER, COLD FRONT, and RACE WEATHER, which keeps races clear unless you change it),
 CUSTOM RACE (Title Update 4: Minus on the card of an event you've won), SHORTER LOADING and IMMERSIVE CAMERA, all on by
-default. Fast radio switching is on AUDIO, and WORLD LIGHTING on LIGHTING keeps the console's look unless you change it.
+default. WIPERS there is experimental and off by default: two simple blades on the windscreen in the cockpit when it rains or snows.
+Fast radio switching is on AUDIO, and WORLD LIGHTING on LIGHTING keeps the console's look unless you change it.
 FIELD OF VIEW is on DISPLAY (50 to 200 %), and HUD SIZE on HUD makes the speedometer and minimap 80 to 150 % of their size after a restart.
 Rain and snow cost GPU time: if you want every frame, set WEATHER to OFF. A `fh1nx.toml` that already has these settings keeps its own values.
 

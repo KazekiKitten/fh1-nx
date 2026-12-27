@@ -1994,6 +1994,7 @@ class RenderDk final : public DestinosNativos {
     ImagenDk hoyos;   // where puddles stand, drawn once
     rain::Traffic trafico;
     rain::Glass cristal;
+    rain::Wipers escobillas;
     uint32_t escena_base = 0;    // where the game resolves the scene's colour
     bool espera_escena = false;  // the scene pass has ended and that resolve has not come yet
     double segundos = 0.0;

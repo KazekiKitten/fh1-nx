@@ -224,6 +224,7 @@ inline constexpr std::array<Fila, 3> kClima = {{
        {"MATCH FREE ROAM", {{{"fh1_weather_race", "\"match\""}}}},
        {"DYNAMIC", {{{"fh1_weather_race", "\"dynamic\""}}}}}}},
 }};
+inline constexpr Interruptor kLimpiaparabrisas = {"WIPERS", "fh1_wipers"};
 inline constexpr Interruptor kCargasCortas = {"SHORTER LOADING", "fh1_short_loading"};
 inline constexpr Interruptor kCamaraInmersiva = {"IMMERSIVE CAMERA", "fh1_immersive_camera"};
 inline constexpr Interruptor kCarreraPropia = {"CUSTOM RACE", "fh1_custom_race"};  // Title Update 4 only
