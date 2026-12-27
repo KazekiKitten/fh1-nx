@@ -506,13 +506,15 @@ inline bool ReadCar(const uint32_t* constants, uint32_t id, Car& car, bool cabin
 }
 
 // In the cockpit's view: whether this draw is a part of the car that is seen through the glass, the hood or the body, and not of
-// the cabin. c116 is the part's middle in the car's space and its radius. The body and the cabin are both around the driver, but
-// the body's middle is higher and further ahead: this line has every cabin right, and the bodies of all but 4 of 150 cars.
+// the cabin. c116 is the part's middle in the car's space and its radius; the shaders of the paint and of some trim have them in
+// c159, and 0 0 0 1 in c116. The body and the cabin are both around the driver, but the body's middle is higher and further ahead:
+// this line has every cabin right, and the bodies of all but 4 of 150 cars.
 inline bool OutsideTheGlass(const uint32_t* constants) {
   Car car;
   if (!ReadCar(constants, 0, car, true)) return false;
   float part[4];
   std::memcpy(part, constants + 116 * 4, sizeof(part));
+  if (std::fabs(part[1]) < 0.05f) std::memcpy(part, constants + 159 * 4, sizeof(part));  // no part's middle is on the ground
   float up = part[1], back = part[2];  // from the eyes
   for (uint32_t c = 0; c < 3; ++c) {
     up += float(car.position[c]) * car.axis[1][c];

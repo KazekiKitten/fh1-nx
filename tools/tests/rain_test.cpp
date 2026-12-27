@@ -361,7 +361,18 @@ static void Cars() {
     set(116, 1, y);
     set(116, 2, z);
     set(116, 3, radius);
-    return r::OutsideTheGlass(k.data());
+    set(159, 1, 0.586f);  // left from a part before: not looked at
+    set(159, 2, 0.412f);
+    set(159, 3, 1.555f);
+    const bool is = r::OutsideTheGlass(k.data());
+    set(116, 1, 0.0f);  // the same part in the paint's shader
+    set(116, 2, 0.0f);
+    set(116, 3, 1.0f);
+    set(159, 1, y);
+    set(159, 2, z);
+    set(159, 3, radius);
+    CHECK(r::OutsideTheGlass(k.data()) == is);
+    return is;
   };
   CHECK(outside(0.634f, -1.302f, 0.962f) && outside(0.819f, -0.681f, 1.607f));  // the hood and the body
   CHECK(!outside(0.586f, 0.412f, 1.555f) && !outside(0.606f, 0.093f, 0.673f));  // the cabin, a seat
