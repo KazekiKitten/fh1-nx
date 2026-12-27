@@ -588,8 +588,8 @@ void main() {
 )";
 
 // The windscreen in the cockpit: the glass is a plane in the car's space in front of the driver's eyes, and the cabin
-// hides it: all that is nearer than 1.3 m and not outside (rain::OutsideTheGlass). The drops go down it when slow and up it with
-// the wind (rain::Glass).
+// hides it: all that is nearer than 1.3 m. The blades are drawn over what is outside too (rain::OutsideTheGlass). The drops go down
+// it when slow and up it with the wind (rain::Glass).
 constexpr const char* kGlassVs = R"(
 layout(location = 0) out vec3 v;  // the pixel's direction in the car's space
 layout(location = 1) out vec2 here;
@@ -662,6 +662,11 @@ void main() {
     vec3 q = v * (0.7 / max(abs(v.x), 0.05));
     at = vec2(q.z, q.y);
   }
+  if (ONLY_BLADES) {
+    if (blade < 0.03) discard;
+    colour = vec4(u.root.rgb * 0.04, blade);
+    return;
+  }
   float snow_amt = 0.45 * FLAKES;
   float frost = FLAKES > 0.0 ? clamp((snow_amt - DROPS) / max(snow_amt, 0.01), 0.0, 1.0) : 0.0;
   float amount = max(DROPS, snow_amt) * (1.0 - u.view.y) * wet;
@@ -733,7 +738,9 @@ bool RenderDk::CrearShadersLluvia() {
       {&l.fs_coche, false, {kCommon, kDrops, kCarFs}}, {&l.vs_salpicadura, true, {kCommon, kSplashVs}},
       {&l.fs_salpicadura, false, {kSplashFs}},         {&l.vs_estela, true, {kCommon, kSprayVs}},
       {&l.fs_estela, false, {kCommon, kSprayFs}},      {&l.vs_lente, true, {kCommon, kLensVs}},
-      {&l.fs_lente, false, {kCommon, kLensFs}},        {&l.fs_parabrisas, false, {kCommon, kDrops, kGlassFs}},
+      {&l.fs_lente, false, {kCommon, kLensFs}},
+      {&l.fs_parabrisas, false, {kCommon, kDrops, "const bool ONLY_BLADES = false;\n", kGlassFs}},
+      {&l.fs_escobillas, false, {kCommon, kDrops, "const bool ONLY_BLADES = true;\n", kGlassFs}},
       {&l.vs_parabrisas, true, {kCommon, kGlassVs}},   {&l.fs_celdas, false, {kCommon, kCellsFs}},
       {&l.fs_hoyos, false, {kHollowsFs}},
   };
@@ -792,7 +799,7 @@ uint32_t RenderDk::AnotarDibujoLluvia(const uint32_t* registros, uint32_t contro
     lluvia_.trafico.Note(registros + 0x4000, referencia);
   }
   if (referencia <= rain::kCarStencil && rain::g_shared.view.load(std::memory_order_relaxed) == 2 &&
-      rain::OutsideTheGlass(registros + 0x4000)) {
+      rain::g_shared.wipers.load(std::memory_order_relaxed) && rain::OutsideTheGlass(registros + 0x4000)) {
     return 8;
   }
   return 0;
@@ -1107,9 +1114,10 @@ void RenderDk::DibujarLluvia() {
   }
   if (hay_cristal) {
     if (dentro && con_celdas) {
-      // Over what is further than the cabin, and over the hood and the body, which can be as near.
       pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
-      pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kDetras, {rain::kRoadStencil, rain::kRoadStencil}, Mezcla::kAlfa);
+      if (aire_del_tiempo.wiper_clock >= 0.0f) {  // the blades go on over the hood and the body, which can be as near as the cabin
+        pase.Pintar(l.vs_parabrisas, l.fs_escobillas, 3, Z::kDetras, {rain::kRoadStencil, rain::kRoadStencil}, Mezcla::kAlfa);
+      }
     } else if (!dentro) {
       pase.Pintar(l.vs_lente, l.fs_lente, rain::kLensDrops * 4, Z::kNada, {}, Mezcla::kAlfa);
     }

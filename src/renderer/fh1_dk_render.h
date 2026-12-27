@@ -1984,7 +1984,8 @@ class RenderDk final : public DestinosNativos {
   // The weather (fh1_dk_rain.cpp).
   struct LluviaDk {
     DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_agua{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
-        fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{}, vs_parabrisas{}, fs_celdas{}, fs_hoyos{};
+        fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{}, fs_escobillas{}, vs_parabrisas{}, fs_celdas{},
+        fs_hoyos{};
     DkShader vs_suelo{}, fs_suelo{}, vs_copo{}, fs_copo{}, vs_rayo{}, fs_rayo{}, vs_resplandor{}, fs_resplandor{};
     ShadersClima shaders, suelo, copos, relampago;
     uint32_t rayo = 0;       // the last lightning's number

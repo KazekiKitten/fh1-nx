@@ -339,6 +339,9 @@ static void Cars() {
   pose(0.23f, 0.02f, -0.57f, 0.01f);
   inside.NoteCabin(k.data());
   CHECK(!inside.in_cabin);  // the driver
+  pose(0.23f, 0.08f, -0.70f, -0.13f);
+  inside.NoteCabin(k.data());
+  CHECK(!inside.in_cabin);  // the Impreza 22B's, the furthest seen
   pose(0.0f, 0.3f, -0.94f, 0.3f);
   set(243, 3, 271.0f);
   inside.NoteCabin(k.data());
@@ -377,6 +380,8 @@ static void Cars() {
   CHECK(outside(0.634f, -1.302f, 0.962f) && outside(0.819f, -0.681f, 1.607f));  // the hood and the body
   CHECK(!outside(0.586f, 0.412f, 1.555f) && !outside(0.606f, 0.093f, 0.673f));  // the cabin, a seat
   CHECK(!outside(0.7f, -0.38f, 0.02f));                                         // a needle
+  pose(0.02f, -0.57f, 0.01f, 0.0f);
+  CHECK(!outside(0.634f, -1.302f, 0.962f));  // the driver, whatever its bones are
   pose(-0.32f, -0.9f, -5.0f, 0.0f);
   CHECK(!outside(0.634f, -1.302f, 0.962f));  // another car's
 }

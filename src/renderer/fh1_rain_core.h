@@ -505,13 +505,20 @@ inline bool ReadCar(const uint32_t* constants, uint32_t id, Car& car, bool cabin
   return from_camera < range * range;
 }
 
+// Of what the cockpit's view has around the camera: the driver, 0.53 to 0.72 m from the eyes in seven cars. The lowest car's own
+// place is 0.8 m away.
+inline bool IsDriver(const Car& car) {
+  const double* p = car.position;
+  return p[0] * p[0] + p[1] * p[1] + p[2] * p[2] <= 0.76 * 0.76;
+}
+
 // In the cockpit's view: whether this draw is a part of the car that is seen through the glass, the hood or the body, and not of
-// the cabin. c116 is the part's middle in the car's space and its radius; the shaders of the paint and of some trim have them in
-// c159, and 0 0 0 1 in c116. The body and the cabin are both around the driver, but the body's middle is higher and further ahead:
-// this line has every cabin right, and the bodies of all but 4 of 150 cars.
+// the cabin or the driver, whose c116 is a bone's. c116 is the part's middle in the car's space and its radius; the shaders of the
+// paint and of some trim have them in c159, and 0 0 0 1 in c116. The body and the cabin are both around the driver, but the
+// body's middle is higher and further ahead: this line has every cabin right, and the bodies of all but 4 of 150 cars.
 inline bool OutsideTheGlass(const uint32_t* constants) {
   Car car;
-  if (!ReadCar(constants, 0, car, true)) return false;
+  if (!ReadCar(constants, 0, car, true) || IsDriver(car)) return false;
   float part[4];
   std::memcpy(part, constants + 116 * 4, sizeof(part));
   if (std::fabs(part[1]) < 0.05f) std::memcpy(part, constants + 159 * 4, sizeof(part));  // no part's middle is on the ground
@@ -546,8 +553,7 @@ struct Traffic {
   // Any draw in the cockpit's view.
   void NoteCabin(const uint32_t* constants) {
     if (in_cabin || !ReadCar(constants, kCarStencil + 1, cabin, true)) return;  // a number no pixel has
-    const double* p = cabin.position;
-    in_cabin = p[0] * p[0] + p[1] * p[1] + p[2] * p[2] > 0.7 * 0.7;  // the lowest car's is 0.8 m away
+    in_cabin = !IsDriver(cabin);
   }
   void Note(const uint32_t* constants, uint32_t id) {
     last_id = id;
