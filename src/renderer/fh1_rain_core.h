@@ -223,7 +223,7 @@ struct Cover {
 struct Shared {
   std::atomic<bool> wanted{false};      // fh1_weather is not "off"
   std::atomic<bool> wipers{false};      // fh1_wipers
-  std::atomic<bool> windscreen{true};   // HasWindscreen of the player's car
+  std::atomic<bool> windscreen{false};  // HasWindscreen of the player's car; false while it is not known or the wipers are off
   std::atomic<uint32_t> layers{0};      // the Layers it can need: their shaders are made before the first drop
   std::atomic<float> cloud{0.0f}, amount{0.0f}, snow{0.0f}, storm{0.0f}, white{0.0f};  // Look, amount: its rain
   std::atomic<float> wind{1.0f};        // metres a second, with its gusts
@@ -595,7 +595,7 @@ struct Glass {
   }
 };
 
-// `car`: the game's name of it (Data_Car.MediaName), "" while not known. The open cars with nothing for a wiper to wipe.
+// `car`: the game's name of it (Data_Car.MediaName). The open cars with nothing for a wiper to wipe.
 inline bool HasWindscreen(std::string_view car) {
   constexpr std::string_view kOpen[] = {"AST_DBR1_58",    "FER_250TestaRossa_57", "JAG_DType_56",
                                         "LOT_2Eleven_09", "MAZ_MX5SL_10",         "RAD_SR8LM_10"};
@@ -638,10 +638,11 @@ struct Wet {
   float haze[4];       // the scene's fog, x: density, y: start (the view halves every 1 / x metres after y); zw: Wipers::clock (-1: off) and before
   float bolt[4];       // the last lightning: its foot from the camera; w: seconds since, or -1
   float flash[4];      // x: the lightning's light now, 0-1; y: its number, for a hash; z, w: 0
-  float car[kMaxCars][4][4];  // right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car)
+  // Right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car). The last is the cabin.
+  float car[kMaxCars + 1][4][4];
   uint32_t cells[Cover::kCells * Cover::kCells / 16][4];
 };
-static_assert(sizeof(Wet) == 16 * (16 + 6 + 5 + 32 + 144));
+static_assert(sizeof(Wet) == 16 * (16 + 6 + 5 + 36 + 144));
 
 // The weather beside the rain, for Wet.
 struct Air {
@@ -709,9 +710,8 @@ inline void FillWet(Wet& w, const Block& streaks, const Camera& camera, const Tr
   w.view[1] = shelter;
   w.view[2] = glass.travel;
   w.view[3] = !cockpit ? 0.0f : glass.up ? -1.0f : 1.0f;
-  if (cockpit && traffic.in_cabin) {  // in the last place, which the eighth car seldom needs
-    float (&car)[4][4] = w.car[kMaxCars - 1];
-    std::memset(car, 0, sizeof(car));
+  if (cockpit && traffic.in_cabin) {
+    float (&car)[4][4] = w.car[kMaxCars];
     for (uint32_t c = 0; c < 3; ++c) {
       for (uint32_t a = 0; a < 3; ++a) car[a][c] = traffic.cabin.axis[a][c];
       car[3][c] = float(traffic.cabin.position[c]);

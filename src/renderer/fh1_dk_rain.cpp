@@ -608,7 +608,7 @@ void main() {
   gl_Position = vec4(p, u.forward.w / 1.3, 1.0);
   here = 0.5 + vec2(0.5, -0.5) * p;
   int car = 0;
-  for (int i = 0; i < 32; i += 4) {
+  for (int i = 0; i < 36; i += 4) {
     if (u.car[i + 3].w > 0.0) { car = i; break; }
   }
   v = (u.forward.xyz + p.x * u.ray_right.xyz + p.y * u.ray_up.xyz) * mat3(u.car[car].xyz, u.car[car + 1].xyz, u.car[car + 2].xyz);
@@ -740,11 +740,18 @@ bool RenderDk::CrearShadersLluvia() {
       {&l.fs_estela, false, {kCommon, kSprayFs}},      {&l.vs_lente, true, {kCommon, kLensVs}},
       {&l.fs_lente, false, {kCommon, kLensFs}},
       {&l.fs_parabrisas, false, {kCommon, kDrops, "const bool ONLY_BLADES = false;\n", kGlassFs}},
-      {&l.fs_escobillas, false, {kCommon, kDrops, "const bool ONLY_BLADES = true;\n", kGlassFs}},
       {&l.vs_parabrisas, true, {kCommon, kGlassVs}},   {&l.fs_celdas, false, {kCommon, kCellsFs}},
       {&l.fs_hoyos, false, {kHollowsFs}},
   };
   return CompilarClima(l.shaders, partes, "rain");
+}
+
+bool RenderDk::CrearShadersEscobillas() {
+  LluviaDk& l = lluvia_;
+  const ParteClima partes[] = {
+      {&l.fs_escobillas, false, {kCommon, kDrops, "const bool ONLY_BLADES = true;\n", kGlassFs}},
+  };
+  return CompilarClima(l.limpiaparabrisas, partes, "wipers");
 }
 
 // The sky's draw in a screen-sized pass (Dibujar): this pass shows the outdoors, so it gets rain when it ends.
@@ -761,6 +768,9 @@ void RenderDk::AnotarCieloLluvia(const uint32_t* registros, const uint64_t clave
   }
   if (capas & rain::kStormLayers) {
     CrearShadersRayo();
+  }
+  if (capas && rain::g_shared.wipers.load(std::memory_order_relaxed)) {
+    CrearShadersEscobillas();
   }
   if (!lista) {
     return;
@@ -1115,7 +1125,8 @@ void RenderDk::DibujarLluvia() {
   if (hay_cristal) {
     if (dentro && con_celdas) {
       pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
-      if (aire_del_tiempo.wiper_clock >= 0.0f) {  // the blades go on over the hood and the body, which can be as near as the cabin
+      // The blades go on over the hood and the body, which can be as near as the cabin. At rest too: they lie there.
+      if (aire_del_tiempo.wiper_clock >= 0.0f && l.limpiaparabrisas.estado > 0) {
         pase.Pintar(l.vs_parabrisas, l.fs_escobillas, 3, Z::kDetras, {rain::kRoadStencil, rain::kRoadStencil}, Mezcla::kAlfa);
       }
     } else if (!dentro) {

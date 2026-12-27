@@ -104,6 +104,12 @@ void ReadGame(uint8_t* base, uint32_t reverb, uint32_t listener) {
   shared.altitude.store(camera[1], std::memory_order_relaxed);
   shared.altitude_valid.store(true, std::memory_order_relaxed);
   shared.view.store(int(Load32(base, listener + 80)), std::memory_order_relaxed);
+  // Every time, not with the roofs below: the player can take another car or turn the wipers on in between.
+  if (!shared.wipers.load(std::memory_order_relaxed)) {
+    shared.windscreen.store(false, std::memory_order_relaxed);
+  } else if (const std::string car = PlayersCar(base); !car.empty()) {
+    shared.windscreen.store(rain::HasWindscreen(car), std::memory_order_relaxed);
+  }
 
   const std::lock_guard guard(shared.cover_lock);
   // Again after a few metres, and once a second for the parts of the map that load meanwhile.
@@ -111,9 +117,6 @@ void ReadGame(uint8_t* base, uint32_t reverb, uint32_t listener) {
       ++calls >= 30) {
     calls = 0;
     std::memcpy(last, camera, sizeof(last));
-    if (shared.wipers.load(std::memory_order_relaxed)) {
-      shared.windscreen.store(rain::HasWindscreen(PlayersCar(base)), std::memory_order_relaxed);
-    }
     shared.cover.Begin(camera[0], camera[2]);
     const uint32_t head = Load32(base, reverb + 160);
     uint32_t node = head ? Load32(base, head) : 0;

@@ -758,6 +758,7 @@ class RenderDk final : public DestinosNativos {
   };
   bool CompilarClima(ShadersClima& g, std::span<const ParteClima> partes, const char* nombre);
   bool CrearShadersLluvia();
+  bool CrearShadersEscobillas();
   bool CrearShadersSuelo();
   void PintarSuelo(const PaseClima& pase);
   bool CrearShadersCopos();
@@ -1987,7 +1988,7 @@ class RenderDk final : public DestinosNativos {
         fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{}, fs_escobillas{}, vs_parabrisas{}, fs_celdas{},
         fs_hoyos{};
     DkShader vs_suelo{}, fs_suelo{}, vs_copo{}, fs_copo{}, vs_rayo{}, fs_rayo{}, vs_resplandor{}, fs_resplandor{};
-    ShadersClima shaders, suelo, copos, relampago;
+    ShadersClima shaders, suelo, copos, relampago, limpiaparabrisas;
     uint32_t rayo = 0;       // the last lightning's number
     double rayo_pie[3] = {};  // where it stands
     ImagenDk agua;    // the wet road, half as wide and high

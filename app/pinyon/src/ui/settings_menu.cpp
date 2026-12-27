@@ -641,7 +641,6 @@ void SettingsPages::AddGameplayRows(std::vector<MenuRow>& rows) {
     return w == "changing" || w == "dynamic" || w == "winter";
   };
   rows.push_back(Toggle(kLimpiaparabrisas.etiqueta, kLimpiaparabrisas.cvar));
-  rows.back().enabled = [] { return rex::cvar::GetFlagByName("fh1_weather") != "off"; };
   if (pinyon_shift::fh1::kTitleUpdateV4) rows.push_back(Toggle(kCarreraPropia.etiqueta, kCarreraPropia.cvar));
   rows.push_back(Toggle(kCargasCortas.etiqueta, kCargasCortas.cvar));
   rows.push_back(Toggle(kCamaraInmersiva.etiqueta, kCamaraInmersiva.cvar));

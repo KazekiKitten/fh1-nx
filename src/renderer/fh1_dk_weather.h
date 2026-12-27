@@ -17,7 +17,7 @@ layout(std140, binding = 0) uniform Rain {
   vec4 ray_right, ray_up, world, cover, view;
   vec4 root;
   vec4 snow, wind, haze, bolt, flash;
-  vec4 car[32];
+  vec4 car[36];  // eight cars and the cabin
   uvec4 cells[144];
 } u;
 #define TIME u.ray_right.w

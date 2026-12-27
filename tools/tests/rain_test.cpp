@@ -303,7 +303,7 @@ static void Cars() {
   CHECK(w.clock > 0.0f && w.clock < 0.11f);  // the rain has stopped: the sweep goes on
   for (int i = 0; i < 2000; ++i) w.Step(0.0f, 0.1);
   CHECK(w.clock == r::Wipers::kLong);
-  CHECK(r::HasWindscreen("") && r::HasWindscreen("EAE_Speedster_12") && !r::HasWindscreen("RAD_SR8LM_10"));
+  CHECK(r::HasWindscreen("EAE_Speedster_12") && !r::HasWindscreen("RAD_SR8LM_10"));
 
   r::Camera camera;
   camera.px = camera.py = 1.0f;
@@ -351,11 +351,16 @@ static void Cars() {
   pose(0.0f, 0.5f, -1.2f, 0.3f);
   inside.NoteCabin(k.data());  // the first is kept, before or after the driver
   r::FillWet(*wet, r::Block{}, camera, inside, cover, 0.7f, 0.6f, 0.0f, glass, true, 5000.0);
-  const auto& own = wet->car[r::kMaxCars - 1];
+  const auto& own = wet->car[r::kMaxCars];
   CHECK(own[3][3] == 1.0f && own[3][0] == 0.3f && own[1][1] == 1.0f && own[0][3] == 64.0f && Near(wet->view[0], -1.19, 0.001));
   CHECK(wet->car[0][3][3] == 0.0f);  // not the driver
+  r::Traffic full = traffic;  // eight cars and the cabin: the eighth keeps its place
+  full.in_cabin = true;
+  full.cabin = inside.cabin;
+  r::FillWet(*wet, r::Block{}, camera, full, cover, 0.7f, 0.6f, 0.0f, glass, true, 5000.0);
+  CHECK(full.count == r::kMaxCars && wet->car[r::kMaxCars - 1][0][3] == float(full.cars[r::kMaxCars - 1].id) && own[0][3] == 64.0f);
   r::FillWet(*wet, r::Block{}, camera, inside, cover, 0.7f, 0.6f, 0.0f, glass, false, 5000.0);
-  CHECK(wet->car[r::kMaxCars - 1][3][3] == 0.0f);  // another view
+  CHECK(own[3][3] == 0.0f);  // another view
   inside.Clear();
   CHECK(!inside.in_cabin);
   // The parts of the Audi quattro's cockpit model, with the eyes at 0.32 0.9 0.32 in the car's space.
