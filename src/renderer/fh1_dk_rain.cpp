@@ -594,15 +594,13 @@ constexpr const char* kGlassVs = R"(
 layout(location = 0) out vec3 v;  // the pixel's direction in the car's space
 layout(location = 1) out vec2 here;
 layout(location = 2) flat out float middle;  // the car's middle, metres to the right of the eyes
-layout(location = 3) flat out vec3 blades;   // xy: the way they point; z: metres they blur, a metre from the axle
+layout(location = 3) flat out vec2 blades;   // the way they point
 // Where the blades are now: kGlassFs has the time of a place, so this solves its cubic for the place.
 void Blades() {
   float when = 0.5 - abs(1.0 - 2.0 * min(u.haze.z / 1.3, 1.0)), y = when;
   for (int i = 0; i < 5; ++i) y -= (y * (0.6 + 1.6 * y * y) - when) / (0.6 + 4.8 * y * y);
   float x = 1.0 - (0.057 + 0.943 * (y + 0.5));
-  vec2 way = vec2(x, 1.0 - abs(x));
-  float pace = u.haze.z < 1.3 ? 0.943 / dot(way, way) / (0.6 + 4.8 * y * y) * 2.0 / 1.3 : 0.0;  // radians a second
-  blades = vec3(normalize(way), pace * 0.004);
+  blades = normalize(vec2(x, 1.0 - abs(x)));
 }
 void main() {
   Blades();
@@ -626,7 +624,7 @@ constexpr const char* kGlassFs = R"(
 layout(location = 0) in vec3 v;
 layout(location = 1) in vec2 here;
 layout(location = 2) flat in float middle;
-layout(location = 3) flat in vec3 blades;
+layout(location = 3) flat in vec2 blades;
 layout(location = 0) out vec4 colour;
 layout(binding = 0) uniform sampler2D picture;
 const float SWEEP = 1.3;  // seconds up and down (rain::Wipers); kGlassVs has it and the numbers of `up` and `y` too
@@ -634,10 +632,8 @@ const float SWEEP = 1.3;  // seconds up and down (rain::Wipers); kGlassVs has it
 vec2 Wiper(vec2 p, float reach) {
   float r = length(p);
   if (r > reach || p.y < 0.0) return vec2(0.0, 100.0);
-  float wide = r > 0.1 ? 0.007 : 0.004;
-  float blur = r * blades.z;
-  float off = dot(p, blades.xy) > 0.0 ? abs(p.x * blades.y - p.y * blades.x) : 1.0;
-  float blade = smoothstep(wide + blur + 0.0015, wide - 0.0015, off) * wide / (wide + 0.5 * blur);
+  float off = dot(p, blades) > 0.0 ? abs(p.x * blades.y - p.y * blades.x) : 1.0;
+  float blade = smoothstep(0.0095, 0.0065, off);
   // How far round it is, -0.5 where the blade rests and 0.5 where it turns back: x / (x + y) stands in for the angle.
   float y = (1.0 - p.x / (abs(p.x) + p.y) - 0.057) / 0.943 - 0.5;
   if (r < 0.1 || abs(y) > 0.5) return vec2(blade, 100.0);
@@ -682,7 +678,7 @@ void main() {
   seen = seen * (1.0 - 0.4 * rim) + air * (0.04 + 0.3 * glint);
   seen = mix(seen, air * 0.92, 0.25 * frost + 0.45 * speck * (1.0 - rim));
   float drops_left = drop.z * mix(0.9, 0.72, speck) * (1.0 - blade);
-  colour = vec4(mix(seen, air * 0.08, blade / (blade + drops_left)), blade + drops_left);
+  colour = vec4(mix(seen, air * 0.04, blade / (blade + drops_left)), blade + drops_left);
 }
 )";
 
