@@ -42,6 +42,8 @@ REXCVAR_DEFINE_STRING(fh1_weather_cold_front, "auto", "FH1",
 REXCVAR_DEFINE_STRING(fh1_weather_race, "clear", "FH1",
                       "Weather during races/events when dynamic weather is active: clear (default), overcast, rain, storm, "
                       "snow, blizzard, match (hold free-roam weather) or dynamic (keep changing in races). Live");
+REXCVAR_DEFINE_BOOL(fh1_wipers, false, "FH1",
+                    "Experimental: two simple wipers on the windscreen in the cockpit while rain or snow falls. Live");
 
 #if FH1_IS_TITLE_UPDATE_V4
 #define FH1_WL_SET_ANIMATED sub_82E114D8
@@ -304,6 +306,10 @@ void InitOnce() {
     g_race_weather.store(int(rain::ParseRaceWeatherMode(value)), std::memory_order_relaxed);
     SyncWeatherLayers(rain::Mode(g_weather_mode.load(std::memory_order_relaxed)));
     REXLOG_INFO("[weather] race: {}", value);
+  });
+  rain::g_shared.wipers.store(REXCVAR_GET(fh1_wipers), std::memory_order_relaxed);
+  rex::cvar::RegisterChangeCallback("fh1_wipers", [](std::string_view, std::string_view) {
+    rain::g_shared.wipers.store(REXCVAR_GET(fh1_wipers), std::memory_order_relaxed);
   });
   SetWeather(REXCVAR_GET(fh1_weather));
   rex::cvar::RegisterChangeCallback("fh1_weather", [](std::string_view, std::string_view value) {

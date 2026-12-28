@@ -282,6 +282,29 @@ static void Cars() {
   glass.Step(40.0f, dt);
   CHECK(glass.up);
 
+  // The wipers: seconds from one sweep to the next, 0 if there is none in a minute.
+  const auto every = [](float falling) {
+    r::Wipers w;
+    int sweeps = 0;
+    for (int i = 0; i < 3600; ++i) {
+      w.Step(falling, 1.0 / 60.0);
+      if (w.clock == 0.0f && ++sweeps == 3) return w.before;
+    }
+    CHECK(sweeps == 0);
+    return 0.0f;
+  };
+  CHECK(every(0.0f) == 0.0f);
+  CHECK(every(0.1f) > 4.0f && every(0.1f) < 6.0f);
+  CHECK(every(r::Drops(r::kSteady)) >= r::Wipers::kSweep && every(r::Drops(r::kSteady)) < 1.4f);
+  r::Wipers w;
+  w.Step(1.0f, dt);
+  CHECK(w.clock == 0.0f);  // at the first drops
+  w.Step(0.0f, 0.1);
+  CHECK(w.clock > 0.0f && w.clock < 0.11f);  // the rain has stopped: the sweep goes on
+  for (int i = 0; i < 2000; ++i) w.Step(0.0f, 0.1);
+  CHECK(w.clock == r::Wipers::kLong);
+  CHECK(r::HasWindscreen("EAE_Speedster_12") && !r::HasWindscreen("RAD_SR8LM_10"));
+
   r::Camera camera;
   camera.px = camera.py = 1.0f;
   camera.position[0] = -3.0;
@@ -292,7 +315,80 @@ static void Cars() {
   CHECK(wet->world[0] == r::kNoisePeriod - 3.0f && wet->ray_up[3] == 0.7f && wet->world[3] == 0.6f && wet->view[3] == -1.0f);
   r::FillAir(*wet, {.snow = 0.5f, .white = 1.0f, .fog_density = 0.01f, .bolt = {1.0f, 2.0f, 3.0f}, .bolt_age = 0.1f, .strike = 4097}, r::Fall{});
   CHECK(wet->snow[0] == 0.5f && wet->snow[1] == 1.0f && wet->haze[0] == 0.01f && wet->bolt[3] == 0.1f && wet->flash[1] == 1.0f);
+  CHECK(wet->haze[2] == -1.0f);  // no wipers
+  r::FillAir(*wet, {.wiper_clock = 0.5f, .wiper_before = 2.0f}, r::Fall{});
+  CHECK(wet->haze[2] == 0.5f && wet->haze[3] == 2.0f);
   CHECK(wet->cover[3] == 0.0f && wet->ray_right[3] < 1024.0f && wet->car[0][3][0] == 8.0f);
+
+  // The cockpit, as a recorded frame has it: the driver, leaning, and the cabin, in any order.
+  const auto pose = [&](float lean, float x, float y, float z) {
+    k.assign(k.size(), 0);
+    const float c = std::cos(lean), s = std::sin(lean);
+    const float rows[4][3] = {{1, 0, 0}, {0, c, s}, {0, -s, c}, {x, y, z}};
+    for (uint32_t r = 0; r < 4; ++r) {
+      for (uint32_t i = 0; i < 3; ++i) set(8 + r, i, rows[r][i]);
+    }
+  };
+  r::Traffic inside;
+  pose(0.0f, 30.0f, -0.94f, 0.3f);
+  inside.NoteCabin(k.data());
+  CHECK(!inside.in_cabin);  // too far for a cabin
+  pose(0.0f, 0.0f, 0.1f, 0.0f);
+  inside.NoteCabin(k.data());
+  CHECK(!inside.in_cabin);  // round the eyes: a sky
+  pose(0.23f, 0.02f, -0.57f, 0.01f);
+  inside.NoteCabin(k.data());
+  CHECK(!inside.in_cabin);  // the driver
+  pose(0.23f, 0.08f, -0.70f, -0.13f);
+  inside.NoteCabin(k.data());
+  CHECK(!inside.in_cabin);  // the Impreza 22B's, the furthest seen
+  pose(0.0f, 0.3f, -0.94f, 0.3f);
+  set(243, 3, 271.0f);
+  inside.NoteCabin(k.data());
+  CHECK(inside.in_cabin);
+  pose(0.23f, 0.02f, -0.57f, 0.01f);
+  inside.Note(k.data(), 6);
+  pose(0.0f, 0.5f, -1.2f, 0.3f);
+  inside.NoteCabin(k.data());  // the first is kept, before or after the driver
+  r::FillWet(*wet, r::Block{}, camera, inside, cover, 0.7f, 0.6f, 0.0f, glass, true, 5000.0);
+  const auto& own = wet->car[r::kMaxCars];
+  CHECK(own[3][3] == 1.0f && own[3][0] == 0.3f && own[1][1] == 1.0f && own[0][3] == 64.0f && Near(wet->view[0], -1.19, 0.001));
+  CHECK(wet->car[0][3][3] == 0.0f);  // not the driver
+  r::Traffic full = traffic;  // eight cars and the cabin: the eighth keeps its place
+  full.in_cabin = true;
+  full.cabin = inside.cabin;
+  r::FillWet(*wet, r::Block{}, camera, full, cover, 0.7f, 0.6f, 0.0f, glass, true, 5000.0);
+  CHECK(full.count == r::kMaxCars && wet->car[r::kMaxCars - 1][0][3] == float(full.cars[r::kMaxCars - 1].id) && own[0][3] == 64.0f);
+  r::FillWet(*wet, r::Block{}, camera, inside, cover, 0.7f, 0.6f, 0.0f, glass, false, 5000.0);
+  CHECK(own[3][3] == 0.0f);  // another view
+  inside.Clear();
+  CHECK(!inside.in_cabin);
+  // The parts of the Audi quattro's cockpit model, with the eyes at 0.32 0.9 0.32 in the car's space.
+  pose(-0.32f, -0.9f, -0.32f, 0.0f);
+  const auto outside = [&](float y, float z, float radius) {
+    set(116, 1, y);
+    set(116, 2, z);
+    set(116, 3, radius);
+    set(159, 1, 0.586f);  // left from a part before: not looked at
+    set(159, 2, 0.412f);
+    set(159, 3, 1.555f);
+    const bool is = r::OutsideTheGlass(k.data());
+    set(116, 1, 0.0f);  // the same part in the paint's shader
+    set(116, 2, 0.0f);
+    set(116, 3, 1.0f);
+    set(159, 1, y);
+    set(159, 2, z);
+    set(159, 3, radius);
+    CHECK(r::OutsideTheGlass(k.data()) == is);
+    return is;
+  };
+  CHECK(outside(0.634f, -1.302f, 0.962f) && outside(0.819f, -0.681f, 1.607f));  // the hood and the body
+  CHECK(!outside(0.586f, 0.412f, 1.555f) && !outside(0.606f, 0.093f, 0.673f));  // the cabin, a seat
+  CHECK(!outside(0.7f, -0.38f, 0.02f));                                         // a needle
+  pose(0.02f, -0.57f, 0.01f, 0.0f);
+  CHECK(!outside(0.634f, -1.302f, 0.962f));  // the driver, whatever its bones are
+  pose(-0.32f, -0.9f, -5.0f, 0.0f);
+  CHECK(!outside(0.634f, -1.302f, 0.962f));  // another car's
 }
 
 void Sound() {

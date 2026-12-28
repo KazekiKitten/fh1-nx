@@ -758,6 +758,7 @@ class RenderDk final : public DestinosNativos {
   };
   bool CompilarClima(ShadersClima& g, std::span<const ParteClima> partes, const char* nombre);
   bool CrearShadersLluvia();
+  bool CrearShadersEscobillas();
   bool CrearShadersSuelo();
   void PintarSuelo(const PaseClima& pase);
   bool CrearShadersCopos();
@@ -1984,16 +1985,20 @@ class RenderDk final : public DestinosNativos {
   // The weather (fh1_dk_rain.cpp).
   struct LluviaDk {
     DkShader vs_gota{}, fs_gota{}, vs_entero{}, fs_calzada{}, fs_agua{}, fs_coche{}, vs_salpicadura{}, fs_salpicadura{}, vs_estela{},
-        fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{}, vs_parabrisas{}, fs_celdas{}, fs_hoyos{};
+        fs_estela{}, vs_lente{}, fs_lente{}, fs_parabrisas{}, fs_escobillas{}, fs_espejo{}, vs_parabrisas{}, fs_celdas{},
+        fs_hoyos{};
     DkShader vs_suelo{}, fs_suelo{}, vs_copo{}, fs_copo{}, vs_rayo{}, fs_rayo{}, vs_resplandor{}, fs_resplandor{};
-    ShadersClima shaders, suelo, copos, relampago;
+    ShadersClima shaders, suelo, copos, relampago, limpiaparabrisas;
     uint32_t rayo = 0;       // the last lightning's number
     double rayo_pie[3] = {};  // where it stands
     ImagenDk agua;    // the wet road, half as wide and high
+    ImagenDk espejo;  // the scene without the wipers' blades, for the next frame's wet road
+    uint64_t espejo_fotograma = 0;  // when that was drawn
     ImagenDk celdas;  // what the drops' cells need this frame
     ImagenDk hoyos;   // where puddles stand, drawn once
     rain::Traffic trafico;
     rain::Glass cristal;
+    rain::Wipers escobillas;
     uint32_t escena_base = 0;    // where the game resolves the scene's colour
     bool espera_escena = false;  // the scene pass has ended and that resolve has not come yet
     double segundos = 0.0;

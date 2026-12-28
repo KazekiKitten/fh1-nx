@@ -222,6 +222,8 @@ struct Cover {
 // cover map has one.
 struct Shared {
   std::atomic<bool> wanted{false};      // fh1_weather is not "off"
+  std::atomic<bool> wipers{false};      // fh1_wipers
+  std::atomic<bool> windscreen{false};  // HasWindscreen of the player's car; false while it is not known or the wipers are off
   std::atomic<uint32_t> layers{0};      // the Layers it can need: their shaders are made before the first drop
   std::atomic<float> cloud{0.0f}, amount{0.0f}, snow{0.0f}, storm{0.0f}, white{0.0f};  // Look, amount: its rain
   std::atomic<float> wind{1.0f};        // metres a second, with its gusts
@@ -293,7 +295,8 @@ inline constexpr uint64_t kRoadPs[] = {
 inline bool IsRoad(uint64_t ps) { return std::binary_search(std::begin(kRoadPs), std::end(kRoadPs), ps); }
 
 // The scene's stencil: 0 the world, 0x01-0x3F each car's own number, 0x80 where a car's shadow is being worked out. While it
-// rains the road gets 0x40 on top, and the draws that test the stencil do not look at that bit.
+// rains the road gets 0x40 on top, and so does the player's car outside its windscreen in the cockpit's view; the draws that test
+// the stencil do not look at that bit.
 inline constexpr uint32_t kRoadStencil = 0x40;
 inline constexpr uint32_t kCarStencil = 0x3F;
 
@@ -478,7 +481,8 @@ struct Car {
 };
 
 // The vertex constants of a car's draw: c8-c10 its axes and c11 its place. The body is its first draw; the wheels come later.
-inline bool ReadCar(const uint32_t* constants, uint32_t id, Car& car) {
+// `cabin`: the car the camera is in, whose place is from the camera; its c243-c245 are something else's.
+inline bool ReadCar(const uint32_t* constants, uint32_t id, Car& car, bool cabin = false) {
   const auto at = [&](uint32_t reg, uint32_t c) {
     float f;
     std::memcpy(&f, constants + reg * 4 + c, 4);
@@ -494,10 +498,36 @@ inline bool ReadCar(const uint32_t* constants, uint32_t id, Car& car) {
     }
     if (!(std::fabs(length - 1.0f) < 0.02f)) return false;
     car.position[c] = at(11, c);
-    const double d = car.position[c] - double(at(243 + c, 3));
+    const double d = car.position[c] - (cabin ? 0.0 : double(at(243 + c, 3)));
     from_camera += d * d;
   }
-  return from_camera < double(kCarRange * kCarRange);
+  const double range = cabin ? 3.0 : double(kCarRange);
+  return from_camera < range * range;
+}
+
+// Of what the cockpit's view has around the camera: the driver, 0.53 to 0.72 m from the eyes in seven cars. The lowest car's own
+// place is 0.8 m away.
+inline bool IsDriver(const Car& car) {
+  const double* p = car.position;
+  return p[0] * p[0] + p[1] * p[1] + p[2] * p[2] <= 0.76 * 0.76;
+}
+
+// In the cockpit's view: whether this draw is a part of the car that is seen through the glass, the hood or the body, and not of
+// the cabin or the driver, whose c116 is a bone's. c116 is the part's middle in the car's space and its radius; the shaders of the
+// paint and of some trim have them in c159, and 0 0 0 1 in c116. The body and the cabin are both around the driver, but the
+// body's middle is higher and further ahead: this line has every cabin right, and the bodies of all but 4 of 150 cars.
+inline bool OutsideTheGlass(const uint32_t* constants) {
+  Car car;
+  if (!ReadCar(constants, 0, car, true) || IsDriver(car)) return false;
+  float part[4];
+  std::memcpy(part, constants + 116 * 4, sizeof(part));
+  if (std::fabs(part[1]) < 0.05f) std::memcpy(part, constants + 159 * 4, sizeof(part));  // no part's middle is on the ground
+  float up = part[1], back = part[2];  // from the eyes
+  for (uint32_t c = 0; c < 3; ++c) {
+    up += float(car.position[c]) * car.axis[1][c];
+    back += float(car.position[c]) * car.axis[2][c];
+  }
+  return -back > 1.0f || 0.45f * up - 0.79f * back + 0.43f * part[3] > 0.93f;
 }
 
 // The cars of one frame, and how fast each goes: its place against the last frame's.
@@ -511,8 +541,20 @@ struct Traffic {
     bool known = false, seen = false;
   };
   std::array<Mover, kCarStencil + 1> movers{};
+  // In the cockpit the driver and the cabin have their place from the camera, whatever number they are drawn with. The driver
+  // leans forward, 0.57 m from the eyes. The cabin's place is the car's, on the ground.
+  Car cabin;
+  bool in_cabin = false;
 
-  void Clear() { count = last_id = 0; }
+  void Clear() {
+    count = last_id = 0;
+    in_cabin = false;
+  }
+  // Any draw in the cockpit's view.
+  void NoteCabin(const uint32_t* constants) {
+    if (in_cabin || !ReadCar(constants, kCarStencil + 1, cabin, true)) return;  // a number no pixel has
+    in_cabin = !IsDriver(cabin);
+  }
   void Note(const uint32_t* constants, uint32_t id) {
     last_id = id;
     for (uint32_t i = 0; i < count; ++i) {
@@ -553,6 +595,29 @@ struct Glass {
   }
 };
 
+// `car`: the game's name of it (Data_Car.MediaName). The open cars with nothing for a wiper to wipe.
+inline bool HasWindscreen(std::string_view car) {
+  constexpr std::string_view kOpen[] = {"AST_DBR1_58",    "FER_250TestaRossa_57", "JAG_DType_56",
+                                        "LOT_2Eleven_09", "MAZ_MX5SL_10",         "RAD_SR8LM_10"};
+  return std::find(std::begin(kOpen), std::end(kOpen), car) == std::end(kOpen);
+}
+
+// The wipers in the cockpit. The shader works out from two times where the blades are and when each place was last wiped.
+struct Wipers {
+  static constexpr float kSweep = 1.3f;  // seconds up and down again (SWEEP in kGlassFs)
+  static constexpr float kLong = 100.0f;
+  float clock = kLong;   // since the last sweep began; it goes faster in the heaviest rain
+  float before = kLong;  // from the sweep before to that one
+  // `falling`: what falls on the glass, 0 to 1. The less it is, the longer they rest. A sweep that has begun always ends.
+  void Step(float falling, double dt) {
+    clock = std::min(clock + float(std::clamp(dt, 0.0, 0.1)) * (1.0f + 0.4f * Smooth(0.7f, 1.0f, falling)), kLong);
+    if (falling > 0.02f && clock >= kSweep + 4.0f * (1.0f - Smooth(0.0f, 0.6f, falling))) {
+      before = clock;
+      clock = 0.0f;
+    }
+  }
+};
+
 // ---- The constants of every rain shader (std140, fh1_dk_rain.cpp): the streaks' block and the rest.
 
 inline constexpr uint32_t kMaxSplashes = 640;
@@ -570,18 +635,20 @@ struct Wet {
   float root[4];       // the square root of the streaks' colour, which is what the scene's target holds
   float snow[4];       // x: flakes in the air 0-1; y: snow on the ground 0-1; z: gale 0-1; w: thunderstorm 0-1
   float wind[4];       // xy: the wind over the ground (x and z), metres a second; zw: metres it has blown, within the patterns' period
-  float haze[4];       // the scene's fog, x: density, y: start (the view halves every 1 / x metres after y); z, w: 0
+  float haze[4];       // the scene's fog, x: density, y: start (the view halves every 1 / x metres after y); zw: Wipers::clock (-1: off) and before
   float bolt[4];       // the last lightning: its foot from the camera; w: seconds since, or -1
   float flash[4];      // x: the lightning's light now, 0-1; y: its number, for a hash; z, w: 0
-  float car[kMaxCars][4][4];  // right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car)
+  // Right, up, forward (w: id, speed along it, sideways speed), place from the camera (w: 1 own car). The last is the cabin.
+  float car[kMaxCars + 1][4][4];
   uint32_t cells[Cover::kCells * Cover::kCells / 16][4];
 };
-static_assert(sizeof(Wet) == 16 * (16 + 6 + 5 + 32 + 144));
+static_assert(sizeof(Wet) == 16 * (16 + 6 + 5 + 36 + 144));
 
 // The weather beside the rain, for Wet.
 struct Air {
   float snow = 0.0f, white = 0.0f, storm = 0.0f;
   float fog_density = 0.0f, fog_start = 0.0f;
+  float wiper_clock = -1.0f, wiper_before = 0.0f;
   float flash = 0.0f;
   float bolt[3] = {};  // from the camera
   float bolt_age = -1.0f;
@@ -591,7 +658,7 @@ inline void FillAir(Wet& w, const Air& air, const Fall& fall) {
   const float gale = Smooth(3.0f, 12.0f, fall.wind);
   const float values[5][4] = {{air.snow, air.white, gale, air.storm},
                               {kWindWay[0] * fall.wind, kWindWay[1] * fall.wind, float(fall.blown[0]), float(fall.blown[1])},
-                              {air.fog_density, air.fog_start, 0.0f, 0.0f},
+                              {air.fog_density, air.fog_start, air.wiper_clock, air.wiper_before},
                               {air.bolt[0], air.bolt[1], air.bolt[2], air.bolt_age},
                               {air.flash, float(air.strike % 4096u), 0.0f, 0.0f}};
   static_assert(offsetof(Wet, car) - offsetof(Wet, snow) == sizeof(values));
@@ -643,7 +710,18 @@ inline void FillWet(Wet& w, const Block& streaks, const Camera& camera, const Tr
   w.view[1] = shelter;
   w.view[2] = glass.travel;
   w.view[3] = !cockpit ? 0.0f : glass.up ? -1.0f : 1.0f;
-  if (own >= 0 && nearest < 6.0f) w.car[own][3][3] = 1.0f;  // the camera is in or on it
+  if (cockpit && traffic.in_cabin) {
+    float (&car)[4][4] = w.car[kMaxCars];
+    for (uint32_t c = 0; c < 3; ++c) {
+      for (uint32_t a = 0; a < 3; ++a) car[a][c] = traffic.cabin.axis[a][c];
+      car[3][c] = float(traffic.cabin.position[c]);
+    }
+    car[0][3] = float(traffic.cabin.id);
+    car[3][3] = 1.0f;
+    w.view[0] = car[3][1] - 0.25f;
+  } else if (own >= 0 && nearest < 6.0f) {
+    w.car[own][3][3] = 1.0f;  // the camera is in or on it
+  }
   static_assert(sizeof(w.cells) == Cover::kCells * Cover::kCells);
   std::memcpy(w.cells, cover.cells.data(), sizeof(w.cells));
 }

@@ -220,7 +220,7 @@
 #fh1_update_root = ""
 
 # ---- Weather and features from the PC versions (settings menu > GAMEPLAY, LIGHTING and AUDIO) --------------------
-# All on by default but the realistic daylight. They change while you play, except the camera.
+# All on by default but the realistic daylight and the wipers. They change while you play, except the camera.
 # Weather: "off", "overcast", "rain", "storm", "snow", "blizzard", "changing" (default; or "dynamic": Colorado weather
 # with ~50% clear, elevation-gated rain/snow, smooth 60-90 s transitions and 4-6 min minimum durations), or "winter"
 # (dynamic winter weather). The look only, the grip stays.
@@ -231,6 +231,8 @@
 # Weather during races/events when dynamic weather is active: "clear" (default), "overcast", "rain",
 # "storm", "snow", "blizzard", "match" (hold free-roam weather), or "dynamic" (allow dynamic weather in races).
 #fh1_weather_race = "clear"
+# Experimental: two simple wipers on the windscreen in the cockpit while rain or snow falls.
+#fh1_wipers = false
 # Daylight colours: "console" (the game's own) or "realistic" (less orange, thinner haze).
 #fh1_world_lighting = "console"
 # Radio station changes: "game" (about a second), "fast" (default) or "instant".
