@@ -595,6 +595,7 @@ layout(location = 0) out vec3 v;  // the pixel's direction in the car's space
 layout(location = 1) out vec2 here;
 layout(location = 2) flat out float middle;  // the car's middle, metres to the right of the eyes
 layout(location = 3) flat out vec2 blades;   // the way they point
+layout(location = 4) flat out float across;  // on the picture, for 1 of v.x / v.z
 // Where the blades are now: kGlassFs has the time of a place, so this solves its cubic for the place.
 void Blades() {
   float when = 0.5 - abs(1.0 - 2.0 * min(u.haze.z / 1.3, 1.0)), y = when;
@@ -613,9 +614,11 @@ void main() {
   }
   v = (u.forward.xyz + p.x * u.ray_right.xyz + p.y * u.ray_up.xyz) * mat3(u.car[car].xyz, u.car[car + 1].xyz, u.car[car + 2].xyz);
   middle = clamp(dot(u.car[car + 3].xyz, u.car[car].xyz), -0.6, 0.6);
+  across = 0.5 / dot(u.ray_right.xyz, u.car[car].xyz);  // the car's first axis can point to either side of the picture
   if (dot(u.forward.xyz, u.car[car + 2].xyz) < 0.0) {  // traffic and the player's cars face opposite ways
     v.xz = -v.xz;
     middle = -middle;
+    across = -across;
   }
 }
 )";
@@ -625,9 +628,31 @@ layout(location = 0) in vec3 v;
 layout(location = 1) in vec2 here;
 layout(location = 2) flat in float middle;
 layout(location = 3) flat in vec2 blades;
+layout(location = 4) flat in float across;
 layout(location = 0) out vec4 colour;
 layout(binding = 0) uniform sampler2D picture;
+layout(binding = 1) uniform sampler2D depths;
+layout(binding = 2) uniform usampler2D numbers;
 const float SWEEP = 1.3;  // seconds up and down (rain::Wipers); kGlassVs has it and the numbers of `up` and `y` too
+// The driver's wiper reaches past a narrow car's pillar into the side window: from there towards the middle of the windscreen the
+// cabin comes first and then the outdoors again. This looks from places at least 0.33 m aside for each metre ahead, as far as
+// 0.2, which is well inside the windscreen.
+bool PastThePillar() {
+  const int STEPS = 16;
+  float side = middle < 0.0 ? 1.0 : -1.0, out_there = side * v.x / v.z;
+  if (out_there < 0.33) return false;
+  float way = side * (0.2 - out_there) * across;
+  float cabin = 0.0;  // how wide, 1 is the picture: a pillar is wider than 0.045, a race car's cage is not
+  for (int i = 1; i <= STEPS; ++i) {
+    vec2 at = here + vec2(way * float(i) / float(STEPS), 0.0);
+    // The hood and the body, as near as the cabin, have the road's bit (rain::OutsideTheGlass).
+    ivec2 pixel = ivec2(at * u.half_screen.xy * 2.0);
+    bool near = texelFetch(depths, pixel, 0).r * 1.3 > u.forward.w && (texelFetch(numbers, pixel, 0).r & 64u) == 0u;
+    if (!near && cabin > 0.045) return true;
+    cabin = near ? cabin + abs(way) / float(STEPS) : 0.0;
+  }
+  return false;
+}
 // One wiper, p metres from its axle: how much of the blade is here, and how long ago it passed.
 vec2 Wiper(vec2 p, float reach) {
   float r = length(p);
@@ -655,6 +680,7 @@ void main() {
       vec3 g = v * (0.295 / max(v.z * 0.469 + v.y * 0.883, 0.05));
       vec2 p = vec2(middle < 0.0 ? middle - g.x : g.x - middle, g.y * 0.469 - g.z * 0.883 + 1.066);
       vec2 a = Wiper(p + vec2(0.57, 0.0), 0.70), b = Wiper(p, 0.68);
+      if ((a.x > 0.0 || a.y < 100.0) && PastThePillar()) a = vec2(0.0, 100.0);
       blade = max(a.x, b.x);
       wet = smoothstep(0.0, 2.2, min(a.y, b.y));
     }
@@ -685,6 +711,14 @@ void main() {
   float drops_left = drop.z * mix(0.9, 0.72, speck) * (1.0 - blade);
   colour = vec4(mix(seen, air * 0.04, blade / (blade + drops_left)), blade + drops_left);
 }
+)";
+
+// The scene before the blades go on it, for the next frame's wet road: nothing outdoors mirrors them.
+constexpr uint32_t kMirrorWidth = 640, kMirrorHeight = 360;
+constexpr const char* kMirrorFs = R"(#version 460
+layout(location = 0) out vec4 colour;
+layout(binding = 0) uniform sampler2D scene;
+void main() { colour = textureLod(scene, gl_FragCoord.xy / vec2(640.0, 360.0), 0.0); }
 )";
 
 }  // namespace
@@ -750,6 +784,7 @@ bool RenderDk::CrearShadersEscobillas() {
   LluviaDk& l = lluvia_;
   const ParteClima partes[] = {
       {&l.fs_escobillas, false, {kCommon, kDrops, "const bool ONLY_BLADES = true;\n", kGlassFs}},
+      {&l.fs_espejo, false, {kMirrorFs}},
   };
   return CompilarClima(l.limpiaparabrisas, partes, "wipers");
 }
@@ -1029,10 +1064,10 @@ void RenderDk::DibujarLluvia() {
   const auto leer = [&](uint32_t ranura, const ImagenDk& imagen) {
     dkCmdBufBindTexture(cmd, DkStage_Fragment, ranura, dkMakeTextureHandle(VistaDe(imagen, 0x688, 0x688), 0));
   };
-  if (con_celdas || (con_hoyos && !hay_hoyos)) {
-    // What the layers read, each into its own image, and then the scene's targets again.
-    DkImageView vistas[5];
-    const DkImageView* colores[4] = {};
+  // What the layers read, each into its own image (aparte, llenar), and then the scene's targets again (a_la_escena).
+  DkImageView vistas[5];
+  const DkImageView* colores[4] = {};
+  const auto aparte = [&] {
     DesactivarTiledCache(true);
     DkColorState sin_mezcla;
     dkColorStateDefaults(&sin_mezcla);
@@ -1044,38 +1079,20 @@ void RenderDk::DibujarLluvia() {
     dkCmdBufBindColorState(cmd, &sin_mezcla);
     dkCmdBufBindColorWriteState(cmd, &todo);
     dkCmdBufBindDepthStencilState(cmd, &sin_z);
-    const auto llenar = [&](const ImagenDk& imagen, const DkShader& fs, float w, float h) {
-      dkImageViewDefaults(&vistas[0], &imagen.imagen);
-      colores[0] = &vistas[0];
-      dkCmdBufBindRenderTargets(cmd, colores, 1, nullptr);
-      const DkViewport todo_el = {0.0f, 0.0f, w, h, 0.0f, 1.0f};
-      const DkScissor recorte = {0, 0, uint32_t(std::ceil(w)), uint32_t(std::ceil(h))};
-      dkCmdBufSetViewports(cmd, 0, &todo_el, 1);
-      dkCmdBufSetScissors(cmd, 0, &recorte, 1);
-      const DkShader* shaders[2] = {&l.vs_entero, &fs};
-      dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
-      dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
-    };
-    if (con_hoyos && !hay_hoyos) {
-      llenar(l.hoyos, l.fs_hoyos, 257.0f, 257.0f);
-      if (con_agua) {
-        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-      }
-    }
-    if (con_celdas) {
-      llenar(l.celdas, l.fs_celdas, 128.0f, 128.0f);
-    }
-    if (con_agua) {
-      leer(4, l.hoyos);
-      llenar(l.agua, l.fs_calzada, ancho * 0.5f, alto * 0.5f);
-    }
-    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-    if (con_agua) {
-      leer(3, l.agua);
-    }
-    if (con_celdas) {
-      leer(5, l.celdas);
-    }
+  };
+  const auto llenar = [&](const ImagenDk& imagen, const DkShader& fs, float w, float h) {
+    dkImageViewDefaults(&vistas[0], &imagen.imagen);
+    colores[0] = &vistas[0];
+    dkCmdBufBindRenderTargets(cmd, colores, 1, nullptr);
+    const DkViewport todo_el = {0.0f, 0.0f, w, h, 0.0f, 1.0f};
+    const DkScissor recorte = {0, 0, uint32_t(std::ceil(w)), uint32_t(std::ceil(h))};
+    dkCmdBufSetViewports(cmd, 0, &todo_el, 1);
+    dkCmdBufSetScissors(cmd, 0, &recorte, 1);
+    const DkShader* shaders[2] = {&l.vs_entero, &fs};
+    dkCmdBufBindShaders(cmd, DkStageFlag_GraphicsMask, shaders, 2);
+    dkCmdBufDraw(cmd, DkPrimitive_Triangles, 3, 1, 0, 0);
+  };
+  const auto a_la_escena = [&] {
     uint32_t n = 0;
     for (uint32_t i = 0; i < 4; ++i) {
       if (imagenes_pase_[i]) {
@@ -1089,6 +1106,38 @@ void RenderDk::DibujarLluvia() {
     dkCmdBufSetScissors(cmd, 0, &tijera, 1);
     dkCmdBufBindColorState(cmd, &cs);
     dkCmdBufBindColorWriteState(cmd, &cws);
+  };
+  if (con_celdas || (con_hoyos && !hay_hoyos)) {
+    aparte();
+    if (con_hoyos && !hay_hoyos) {
+      llenar(l.hoyos, l.fs_hoyos, 257.0f, 257.0f);
+      if (con_agua) {
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+      }
+    }
+    if (con_celdas) {
+      llenar(l.celdas, l.fs_celdas, 128.0f, 128.0f);
+    }
+    if (con_agua) {
+      leer(4, l.hoyos);
+      // The last frame's own picture has the blades in it.
+      const bool con_espejo = l.espejo.viva && l.espejo_fotograma + 1 == fotograma_;
+      if (con_espejo) {
+        leer(0, l.espejo);
+      }
+      llenar(l.agua, l.fs_calzada, ancho * 0.5f, alto * 0.5f);
+      if (con_espejo) {
+        leer(0, *escena);
+      }
+    }
+    dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+    if (con_agua) {
+      leer(3, l.agua);
+    }
+    if (con_celdas) {
+      leer(5, l.celdas);
+    }
+    a_la_escena();
   }
   if (con_hoyos && hay_suelo) {
     leer(4, l.hoyos);
@@ -1124,6 +1173,17 @@ void RenderDk::DibujarLluvia() {
   }
   if (hay_cristal) {
     if (dentro && con_celdas) {
+      if (con_agua && aire_del_tiempo.wiper_clock >= 0.0f && l.limpiaparabrisas.estado > 0 &&
+          existe(l.espejo, DkImageFormat_RGBA8_Unorm, kMirrorWidth, kMirrorHeight, "rain: the scene without wipers")) {
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+        leer(0, *color);
+        aparte();
+        llenar(l.espejo, l.fs_espejo, float(kMirrorWidth), float(kMirrorHeight));
+        dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+        leer(0, *escena);
+        a_la_escena();
+        l.espejo_fotograma = fotograma_;
+      }
       pase.Pintar(l.vs_parabrisas, l.fs_parabrisas, 3, Z::kEscena, {}, Mezcla::kAlfa);
       // The blades go on over the hood and the body, which can be as near as the cabin. At rest too: they lie there.
       if (aire_del_tiempo.wiper_clock >= 0.0f && l.limpiaparabrisas.estado > 0) {
