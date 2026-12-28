@@ -1698,6 +1698,10 @@ std::unique_ptr<MenuScreen> SettingsPages::Cheats() {
   rows.push_back(Toggle("TRAINER", "pinyon_shift_cheats"));
   return std::make_unique<MenuScreen>("CHEATS", std::move(rows), [] {
 #if defined(__SWITCH__)
+    if (cheats::Requested() && !cheats::Enabled()) {
+      return std::string("CHEATS ARE OFF: YOUR SAVE COULD NOT BE COPIED TO THE MODDED PROFILE. FREE SOME SPACE ON THE SD "
+                         "CARD AND RESTART");
+    }
     return std::string("TURN ON, RESTART: A TRAINER ROW APPEARS IN THIS MENU. CHEATS PLAY A SEPARATE MODDED PROFILE, A "
                        "COPY OF YOUR SAVE MADE AT THE FIRST START (IT CAN TAKE A WHILE: LET IT FINISH)");
 #else
@@ -1754,13 +1758,15 @@ std::unique_ptr<MenuScreen> SettingsPages::TrainerPlayer() {
   rows.push_back(amount_row("ADD CREDITS", kAddAmounts, int(std::size(kAddAmounts)), 1,
                             [](int32_t credits) { cheats::AddCredits(credits); }));
   // Any scalar profile field goes through cheat_set_profile_fields; the
-  // wristband level also unlocks the events it gates.
+  // wristband level also unlocks the events it gates. Quoted: a bare text
+  // makes the whole config file unreadable.
   std::vector<Choice> wristbands;
-  wristbands.push_back({"UNCHANGED", {{"cheat_set_profile_fields", ""}}});
+  wristbands.push_back({"UNCHANGED", {{"cheat_set_profile_fields", config::Quote("")}}});
   for (const char* level : {"1", "2", "3", "4", "5", "6", "7", "8"}) {
     wristbands.push_back(
         {std::string("LEVEL ") + level,
-         {{"cheat_set_profile_fields", std::string("Main/WristbandLevel=") + level}}});
+         {{"cheat_set_profile_fields",
+           config::Quote(std::string("Main/WristbandLevel=") + level)}}});
   }
   rows.push_back(Setting("SET WRISTBAND", std::move(wristbands)));
   return std::make_unique<MenuScreen>("PLAYER", std::move(rows), [] {

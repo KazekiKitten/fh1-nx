@@ -20,6 +20,7 @@
 #include <rex/ui/window.h>
 #include <rex/ui/windowed_app_context.h>
 
+#include "cheats.h"
 #include "config/host_config.h"
 #include "live/live.h"
 #include "live/online_ui.h"
@@ -51,6 +52,7 @@ MenuFh1::~MenuFh1() {
     rex::ui::UnregisterBind("bind_game_menu");
   }
   rex::ui::UnregisterBind("bind_stick_triggers");
+  pinyon_shift::cheats::SetAppliedCallback(nullptr);
   PinyonShiftSetPauseSettingsHandler(nullptr);
   host_ui_.reset();  // before the drawer and the presenter go
 }
@@ -87,6 +89,23 @@ void MenuFh1::Instalar() {
   pinyon_shift::ui::ApplyMasterVolume();
   rex::cvar::RegisterChangeCallback("pinyon_shift_master_volume",
                                     [](std::string_view, std::string_view) { pinyon_shift::ui::ApplyMasterVolume(); });
+  // The trainer, as PinyonShiftApp sets it up: SET CREDITS works while the game runs, and a cheat that applies once is
+  // cleared from fh1nx.toml, or the next start would apply it again. Called on a guest thread.
+  pinyon_shift::cheats::InstallChangeLog();
+  pinyon_shift::cheats::SetAppliedCallback([this](std::string_view setting) {
+    rex::ui::Window* window = partes_.window();
+    if (!window) return;
+    window->app_context().CallInUIThreadDeferred([this, name = std::string(setting)] {
+      const bool credits = name == "cheat_set_credits";
+      if (credits) rex::cvar::SetFlagByName(name, "-1");
+      bool saved = CargarConfig();
+      if (saved) {
+        config_->Set(name, credits ? "-1" : "\"\"");
+        saved = config_->Save();
+      }
+      if (!saved) REXLOG_ERROR("[menu] could not clear {} in fh1nx.toml: the next start applies it again", name);
+    });
+  });
 }
 
 bool MenuFh1::CargarConfig() {
@@ -180,7 +199,9 @@ void MenuFh1::Alternar() {
     return;
   }
   if (!AsegurarHostUi()) return;
-  if (!host_ui_->Open(pinyon_shift::ui::CreateSettingsMenu(*host_ui_, *config_))) {
+  pinyon_shift::ui::SettingsServices services;
+  services.trainer = true;  // the TRAINER row, shown while cheats are on
+  if (!host_ui_->Open(pinyon_shift::ui::CreateSettingsMenu(*host_ui_, *config_, std::move(services)))) {
     no_disponible_ = true;
     REXLOG_WARN("[menu] the game's UI fonts or textures did not load (game_root/media/ui)");
   }
