@@ -223,7 +223,7 @@ struct Cover {
 struct Shared {
   std::atomic<bool> wanted{false};      // fh1_weather is not "off"
   std::atomic<bool> wipers{false};      // fh1_wipers
-  std::atomic<bool> windscreen{false};  // HasWindscreen of the player's last known car; false before one or with the wipers off
+  std::atomic<bool> windscreen{false};  // HasWindscreen of the player's car; false while it is not known or the wipers are off
   std::atomic<uint32_t> layers{0};      // the Layers it can need: their shaders are made before the first drop
   std::atomic<float> cloud{0.0f}, amount{0.0f}, snow{0.0f}, storm{0.0f}, white{0.0f};  // Look, amount: its rain
   std::atomic<float> wind{1.0f};        // metres a second, with its gusts

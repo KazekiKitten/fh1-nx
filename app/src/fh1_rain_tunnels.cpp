@@ -107,8 +107,9 @@ void ReadGame(uint8_t* base, uint32_t reverb, uint32_t listener) {
   // Every time, not with the roofs below: the player can take another car or turn the wipers on in between.
   if (!shared.wipers.load(std::memory_order_relaxed)) {
     shared.windscreen.store(false, std::memory_order_relaxed);
-  } else if (const std::string car = PlayersCar(base); !car.empty()) {
-    shared.windscreen.store(rain::HasWindscreen(car), std::memory_order_relaxed);
+  } else {
+    const std::string car = PlayersCar(base);
+    shared.windscreen.store(!car.empty() && rain::HasWindscreen(car), std::memory_order_relaxed);
   }
 
   const std::lock_guard guard(shared.cover_lock);
