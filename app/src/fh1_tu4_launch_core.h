@@ -305,10 +305,9 @@ inline bool CopyTree(const std::string& from, const std::string& to, const std::
   return ok;
 }
 
-// Title Update 4 rewrites a save so that the base game no longer reads it: it plays its own copy of the base game's
-// saves, made once. An existing Title Update 4 folder is never touched, and the base folder is only read.
-inline bool CopyBaseSaves(const std::string& folder) {
-  const std::string from = folder + "/" + kBaseSaves, to = folder + "/" + kTu4Saves, partial = to + ".partial";
+// The saves in `from` copied to `to`, once: an existing `to` is never touched, and `from` is only read.
+inline bool CopySavesOnce(const std::string& from, const std::string& to) {
+  const std::string partial = to + ".partial";
   struct stat st;
   if (stat(to.c_str(), &st) == 0) return true;
   if (stat(partial.c_str(), &st) == 0 && !RemoveTree(partial)) return false;
@@ -316,6 +315,17 @@ inline bool CopyBaseSaves(const std::string& folder) {
   if (CopyTree(from, partial) && std::rename(partial.c_str(), to.c_str()) == 0) return true;
   RemoveTree(partial);
   return false;
+}
+
+// Title Update 4 rewrites a save so that the base game no longer reads it: it plays its own copy.
+inline bool CopyBaseSaves(const std::string& folder) {
+  return CopySavesOnce(folder + "/" + kBaseSaves, folder + "/" + kTu4Saves);
+}
+
+// The folder the game plays in with cheats on: a copy of the player's `saves` beside them. "" if the copy failed.
+inline std::string CheatSaves(const std::string& saves) {
+  const std::string modded = saves + "-modded";
+  return CopySavesOnce(saves, modded) ? modded : std::string();
 }
 
 // Starts of the program with this hash that never got to a running game (ClearFailedStarts).

@@ -182,7 +182,8 @@
 
 # Cheats (CHEATS page): Pinyon Shift's trainer. true plays a separate modded profile (a copy of yours, made on the
 # first start), so your own save is never touched; after a restart a TRAINER row appears in the settings menu
-# (credits, time of day and speed, free camera, any car in any event).
+# (credits, time of day and speed, free camera, any car in any event). The copy is fh1nx-modded/, or fh1nx-tu4-modded/
+# with Title Update 4; delete it to start again from your own progress.
 #pinyon_shift_cheats = false
 
 # The debug frame capture (needs gpu_record_thread off): "captura" (default) dumps the next frame to captures/ when

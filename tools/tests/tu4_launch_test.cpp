@@ -210,6 +210,33 @@ static void TestSaves(const fs::path& t) {
   CHECK(!fs::exists(tu4) && !fs::exists(partial));
 }
 
+// The cheats' profile: a copy beside the saves it was made from, one for each version of the game.
+static void TestCheatSaves(const fs::path& t) {
+  const std::string save = "B13EBABEBABEBABE/4D5309C9/00000001/save/data";
+  const fs::path base = t / "fh1nx", tu4 = t / "fh1nx-tu4", modded = t / "fh1nx-modded";
+  CHECK(CheatSaves(base.string()) == modded.string() && !fs::exists(modded));  // a first start: the game makes it
+  Write(base / save, "progress");
+  Write(base / "cache/big", "cache");
+  Write(tu4 / save, "tu4 progress");
+  Write(modded.string() + ".partial/stale", "from an interrupted copy");
+  CHECK(CheatSaves(base.string()) == modded.string());
+  CHECK(Read(modded / save) == "progress" && !fs::exists(modded / "cache") && !fs::exists(modded / "stale"));
+  CHECK(CheatSaves(tu4.string()) == tu4.string() + "-modded" && Read(tu4.string() + "-modded/" + save) == "tu4 progress");
+  // Cheated progress stays in the copy, and the copy is made only once.
+  Write(modded / save, "cheated");
+  CHECK(CheatSaves(base.string()) == modded.string());
+  CHECK(Read(modded / save) == "cheated" && Read(base / save) == "progress" && Read(tu4 / save) == "tu4 progress");
+  // A copy that fails names no folder: the game must not take an empty one for the player's saves.
+  fs::remove_all(modded);
+  rlimit old{}, small{4, 0};
+  getrlimit(RLIMIT_FSIZE, &old);
+  small.rlim_max = old.rlim_max;
+  setrlimit(RLIMIT_FSIZE, &small);
+  CHECK(CheatSaves(base.string()).empty());
+  setrlimit(RLIMIT_FSIZE, &old);
+  CHECK(!fs::exists(modded) && !fs::exists(modded.string() + ".partial") && Read(base / save) == "progress");
+}
+
 static void TestArguments() {
   char a[] = "sdmc:/switch/fh1-nx/fh1nx.nro", b[] = "--x=a b", quote[] = "a\"b";
   char* argv[] = {a, b, quote};
@@ -308,6 +335,7 @@ int main() {
   TestUpdateFiles(fresh());
   TestUnpack(fresh());
   TestSaves(fresh());
+  TestCheatSaves(fresh());
   TestArguments();
   TestChoice(fresh());
   fs::remove_all(root);

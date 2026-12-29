@@ -37,6 +37,8 @@
 #include "fh1_system_language.h"
 #include "fh1_thread_entries.h"
 #include "fh1_tu4_addresses.h"
+#include "fh1_tu4_launch_core.h"
+#include "cheats.h"
 #include "ui/music.h"
 #include "live/live.h"
 
@@ -116,6 +118,16 @@ class Fh1NxApp : public rex::ReXApp {
     }
     // Configure Title Update 4 update_data_root (xex_apply_patches + own save folder on TU4 builds).
     fh1nx::dlc::ConfigurePaths(paths, folder);
+    own_saves_ = paths.user_data_root;
+    // Cheats play a copy of this version's saves (as PinyonShiftApp::OnConfigurePaths does). Without the copy they stay
+    // off, and the player's own saves are used. fh1nx.toml is only loaded after this, so the setting is read from it here.
+    if (pinyon_shift::cheats::Requested() ||
+        fh1nx::tu4::TomlValue(rex::path_to_utf8(config_path_), "pinyon_shift_cheats") == "true") {
+      if (const std::string modded = fh1nx::tu4::CheatSaves(rex::path_to_utf8(own_saves_)); !modded.empty()) {
+        paths.user_data_root = rex::to_path(modded);
+        pinyon_shift::cheats::SetProfileIsolated();
+      }
+    }
   }
 
   // The PGO-instrumented build (FH1_PGO=generate) saves its counts to pgo/ every 2 minutes, when the game loses focus
@@ -133,9 +145,9 @@ class Fh1NxApp : public rex::ReXApp {
     REXLOG_INFO("{}", fh1::code_blocks::Note());
     fh1::small_alloc::Enable();
     fh1nx::pgo::Start();
-    // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay.
-    fh1nx::dlc::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(), user_data_root(),
-                                  game_data_root());
+    // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay. The player's own
+    // saves: packs installed there are not copied to the cheats' profile.
+    fh1nx::dlc::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(), own_saves_, game_data_root());
     // Immersive camera overlay (fh1_immersive_camera, on by default).
     fh1nx::camara::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(),
                                      game_data_root());
@@ -184,6 +196,12 @@ class Fh1NxApp : public rex::ReXApp {
     if (claves_migradas_) {
       REXLOG_INFO("config: {} setting(s) renamed from nfsmw_ to fh1_ in {}", claves_migradas_,
                   rex::path_to_utf8(migrado_.filename()));
+    }
+    if (pinyon_shift::cheats::Enabled()) {
+      REXLOG_INFO("cheats: on, playing the modded profile {}", rex::path_to_utf8(user_data_root()));
+    } else if (pinyon_shift::cheats::Requested()) {
+      REXLOG_ERROR("cheats: off, {} could not be copied to the modded profile (SD card full?)",
+                   rex::path_to_utf8(own_saves_));
     }
   }
 
@@ -260,6 +278,7 @@ class Fh1NxApp : public rex::ReXApp {
   uint32_t claves_migradas_ = 0;
   std::filesystem::path migrado_;
   std::filesystem::path config_path_;
+  std::filesystem::path own_saves_;  // user_data_root without cheats
   std::unique_ptr<fh1nx::MenuFh1> menu_;
 };
 
