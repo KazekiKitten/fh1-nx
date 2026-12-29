@@ -99,6 +99,8 @@ void MenuFh1::Instalar() {
       const bool credits = name == "cheat_set_credits";
       if (credits) rex::cvar::SetFlagByName(name, "-1");
       bool saved = CargarConfig();
+      // The wristband applied is the one read at the start. Another one in the file is a later choice, for the next start.
+      if (saved && !credits && config_->Get(name) != rex::cvar::GetFlagByName(name)) return;
       if (saved) {
         config_->Set(name, credits ? "-1" : "\"\"");
         saved = config_->Save();
