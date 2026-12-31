@@ -46,6 +46,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 REXCVAR_DECLARE(std::string, fh1_lsfg_folder);
@@ -689,6 +690,8 @@ struct State {
   bool busy[kFuentes]{};
   bool active = false;
   bool stop = false;
+  std::atomic<bool> present_failed{false};
+  bool rebuild_swapchain = false;  // consumed on the painting thread after Drain
   int interval_now = -1;
 };
 
@@ -701,6 +704,18 @@ void Submit(DkQueue queue, DkCmdBuf cmd) {
 
 void PresentWorkerEntry(void*) {
   State& st = g_state;
+  const auto fail = [&] {
+    // A failed deko3d queue cannot be submitted to again. Release both BeginFrame
+    // and Drain, including any job the painter queued while this one was in flight.
+    {
+      std::lock_guard lock(st.mutex);
+      st.present_failed = true;
+      st.jobs.clear();
+      std::fill(std::begin(st.busy), std::end(st.busy), false);
+    }
+    st.cv.notify_all();
+    REXLOG_WARN("[lsfg] presentation failed, using real frames until renderer shutdown");
+  };
   // 500 ms sliding window of presented frame intervals (real + generated) for the FPS/FG overlay.
   constexpr size_t kCap = 64;
   std::array<uint32_t, kCap> dts_us{};
@@ -709,6 +724,7 @@ void PresentWorkerEntry(void*) {
 
   for (;;) {
     Job job;
+    Presentacion* cadena;
     {
       std::unique_lock lock(st.mutex);
       st.cv.wait(lock, [&] { return st.stop || !st.jobs.empty(); });
@@ -716,8 +732,8 @@ void PresentWorkerEntry(void*) {
         return;
       }
       job = st.jobs.front();
+      cadena = st.cadena;
     }
-    Presentacion* cadena = st.cadena;
     const uint32_t k = job.k;
     const uint32_t w = cadena->ancho();
     const uint32_t h = cadena->alto();
@@ -725,6 +741,7 @@ void PresentWorkerEntry(void*) {
     dkCmdBufAddMemory(st.present_cmd, st.present_commands->block, k * kPresentar, kPresentar);
     dkQueueWaitFence(st.present_queue, &st.ready[k]);
     const auto show = [&](int interval, bool generated) {
+      if (dkQueueIsInErrorState(st.present_queue)) return false;
       const int target = dkQueueAcquireImage(st.present_queue, cadena->cadena());
       const DkGpuAddr marca = st.marcas->gpu() + (k * kMarcas + (generated ? kGenerado : kReal)) * 16;
       dkCmdBufBarrier(st.present_cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
@@ -739,12 +756,18 @@ void PresentWorkerEntry(void*) {
       }
       dkCmdBufBarrier(st.present_cmd, DkBarrier_Full, DkInvalidateFlags_Image);
       dkCmdBufReportCounter(st.present_cmd, DkCounter_Timestamp, marca + 16);
+      if (dkQueueIsInErrorState(st.present_queue)) return false;
       Submit(st.present_queue, st.present_cmd);
+      // PresentImage flushes the queue itself. Include the last reader's fence in
+      // that submission: another flush after a failed present aborts in deko3d.
+      if (!generated) dkQueueSignalFence(st.present_queue, &st.done[k], false);
       if (interval != st.interval_now) {
         dkSwapchainSetSwapInterval(cadena->cadena(), uint32_t(interval));
         st.interval_now = interval;
       }
+      if (dkQueueIsInErrorState(st.present_queue)) return false;
       dkQueuePresentImage(st.present_queue, cadena->cadena(), target);
+      if (dkQueueIsInErrorState(st.present_queue)) return false;
       static uint64_t last = 0, start = 0;
       static uint32_t gens = 0, reals = 0, over25 = 0;
       static double sum_gen = 0.0, sum_real = 0.0, worst = 0.0;
@@ -789,18 +812,17 @@ void PresentWorkerEntry(void*) {
         gens = reals = over25 = 0;
         sum_gen = sum_real = worst = 0.0;
       }
+      return true;
     };
     if (job.generado) {
-      show(job.interval_gen, true);
+      if (!show(job.interval_gen, true)) return fail();
       const uint64_t shown_at = NowNs();
       const uint64_t until = shown_at + uint64_t(std::max(0.0, job.step_ns - 2e6));
       if (const uint64_t ahora = NowNs(); ahora < until) {
         svcSleepThread(int64_t(until - ahora));
       }
     }
-    show(job.interval_real, false);
-    dkQueueSignalFence(st.present_queue, &st.done[k], false);
-    dkQueueFlush(st.present_queue);
+    if (!show(job.interval_real, false)) return fail();
     {
       std::lock_guard lock(st.mutex);
       st.jobs.pop_front();
@@ -921,14 +943,14 @@ bool Planned(bool ui_open) {
 #endif
   const auto modo = fh1::ajustes::LsfgModo();
   if (modo == fh1::ajustes::ModoLsfg::kOff) {
-    // User explicitly turned LSFG off: forget any failure so re-enabling retries cleanly.
+    // Retry resource or shader failures on re-enable. A faulted queue needs a new renderer.
     g_reintento.Olvidar();
     g_hold_fps.store(0, std::memory_order_relaxed);
     g_active.store(false, std::memory_order_relaxed);
     g_shown_fps.store(0.0f, std::memory_order_relaxed);
     return false;
   }
-  if (ui_open || forza::kbd::IsKeyboardActive()) {
+  if (g_state.present_failed || ui_open || forza::kbd::IsKeyboardActive()) {
     g_hold_fps.store(0, std::memory_order_relaxed);
     g_active.store(false, std::memory_order_relaxed);
     g_shown_fps.store(0.0f, std::memory_order_relaxed);
@@ -979,7 +1001,12 @@ void Drain() {
     st.active = false;
   }
   if (st.present_queue) {
-    dkQueueWaitIdle(st.present_queue);
+    if (!st.present_failed) dkQueueWaitIdle(st.present_queue);
+    if (dkQueueIsInErrorState(st.present_queue)) {
+      st.present_failed = true;
+      // A failed present may have acquired a window buffer or queued a fence that never fires.
+      st.rebuild_swapchain = true;
+    }
   }
   if (st.lsfg_queue) {
     dkQueueWaitIdle(st.lsfg_queue);
@@ -992,6 +1019,11 @@ void Drain() {
     st.gen->Reset();
   }
   st.last_ns = 0;
+}
+
+bool DrainForDirectPresent() {
+  Drain();
+  return std::exchange(g_state.rebuild_swapchain, false);
 }
 
 DkImage* BeginFrame(Dispositivo& disp, Compilador& compilador, const Presentacion& cadena) {
@@ -1026,9 +1058,21 @@ DkImage* BeginFrame(Dispositivo& disp, Compilador& compilador, const Presentacio
     return nullptr;
   }
   // The job after this image's last one reads it too.
-  std::unique_lock lock(st.mutex);
-  st.cv.wait(lock, [&] { return !st.busy[kSiguiente[st.next_k]]; });
-  return &st.fuente[st.next_k]->image;
+  const uint32_t k = st.next_k;
+  {
+    std::unique_lock lock(st.mutex);
+    st.cv.wait(lock, [&] { return st.present_failed || (!st.busy[k] && !st.busy[kSiguiente[k]]); });
+    if (st.present_failed) return nullptr;
+  }
+  // busy ends at submission. Before reading the timestamps or recording over this
+  // slot's command memory, the CPU needs GPU completion too. BeginDraw's GPU wait
+  // only protects the source image. dkFenceWait polls first, even with a timeout.
+  if (st.done_used[k]) {
+    const auto result = dkFenceWait(&st.done[k], 2'000'000'000ll);
+    // deko3d also releases outstanding waits when a queue faults.
+    if (result != DkResult_Success || st.present_failed) return nullptr;
+  }
+  return &st.fuente[k]->image;
 }
 
 void BeginDraw(DkCmdBuf cmd) {
@@ -1141,6 +1185,7 @@ void SubmitFrame(Dispositivo& disp, Presentacion& cadena) {
   job.interval_gen = std::clamp(int(job.step_ns / kRefreshNs), 1, 4);
   {
     std::lock_guard lock(st.mutex);
+    if (st.present_failed) return;
     st.busy[k] = true;
     st.jobs.push_back(job);
   }
@@ -1181,7 +1226,7 @@ void Shutdown() {
     threadClose(&st.present_thread);
     st.thread_started = false;
   }
-  if (st.present_queue) {
+  if (st.present_queue && !st.present_failed) {
     dkQueueWaitIdle(st.present_queue);
   }
   if (st.lsfg_queue) {
@@ -1208,6 +1253,8 @@ void Shutdown() {
     st.lsfg_queue = nullptr;
   }
   st.cadena = nullptr;
+  st.present_failed = false;
+  st.rebuild_swapchain = false;
   st.interval_now = -1;
   g_reintento.Olvidar();
   g_active.store(false, std::memory_order_relaxed);

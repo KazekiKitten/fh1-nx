@@ -318,7 +318,9 @@ class PresentadorDeko3d final : public Presenter {
     const bool usar_lsfg = destino_img != nullptr;
     int imagen = -1;
     if (!usar_lsfg) {
-      lsfg::Drain();
+      if (lsfg::DrainForDirectPresent()) {
+        cadena_.Crear(proveedor_.dispositivo(), ancho, alto, 0, ventana_);
+      }
 #if !defined(__SWITCH2__)  // a swap interval would turn its variable refresh rate off
       // At every image: a new swapchain (docking) starts at 0.
       cadena_.PonerIntervalo(REXCVAR_GET(fh1_vsync) ? 1 : 0);

@@ -36,6 +36,10 @@ double EstimatedGpuOverheadMs();
 // frame history. Safe to call when inactive.
 void Drain();
 
+// Drain before acquiring a real frame directly. True once if the window buffers
+// must be replaced after a failed LSFG presentation.
+bool DrainForDirectPresent();
+
 // One real frame, on the painting thread: BeginFrame gives the image to draw it into (the swapchain's size, RGBA8), or
 // null when LSFG cannot run (Planned is false until the next try: present as usual). BeginDraw goes before the draws into it
 // (the GPU waits for what still reads that image), EndDraw after them; SubmitFrame once `cmd` has been submitted.
