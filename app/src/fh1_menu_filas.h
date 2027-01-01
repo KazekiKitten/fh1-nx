@@ -128,13 +128,16 @@ inline constexpr std::array<Fila, kFilasRendimiento> kRendimiento = {{
 }};
 
 // CONTROLS, both consoles, live (the SDK's switch_input_driver.cpp).
-inline constexpr std::array<Fila, 2> kControles = {{
+inline constexpr std::array<Fila, 3> kControles = {{
     // By letter, the Switch's A is the Xbox's A; by position, the Switch's B is (the bottom button on both pads).
     {"FACE BUTTONS",
      {{{"BY LETTER", {{{"input_xbox_layout", "false"}}}}, {"BY POSITION", {{{"input_xbox_layout", "true"}}}}}}},
     // Also L + R + right stick click (fh1_menu.cpp).
     {"RIGHT STICK TRIGGERS",
      {{{"OFF", {{{"input_right_stick_triggers", "false"}}}}, {"ON", {{{"input_right_stick_triggers", "true"}}}}}}},
+    // DualSense / DualShock 4 through Controller ToolBox (fh1_ctb_triggers.cpp).
+    {"ANALOG TRIGGERS (CTB)",
+     {{{"OFF", {{{"input_ctb_triggers", "false"}}}}, {"ON", {{{"input_ctb_triggers", "true"}}}}}}},
 }};
 
 // LIGHTING, both consoles, live: the colour grade of the finished picture, HUD included (fh1_ajustes_graficos.h,

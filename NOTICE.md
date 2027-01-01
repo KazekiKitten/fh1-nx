@@ -44,3 +44,9 @@ usually also breaks this license (see [docs/takedowns.md](docs/takedowns.md)).
 `thirdparty/smaa/` holds SMAA (Subpixel Morphological Antialiasing: Jimenez, Echevarria, Masia, Navarro and Gutierrez), MIT
 licence (`thirdparty/smaa/LICENSE.txt`), taken from renut_nx_ultimate_base. The renderer compiles its `SMAA.hlsl` as GLSL
 (`src/renderer/fh1_dk_smaa.cpp`, `fh1_dk_smaa_fuente.inc`) and uses its two lookup textures (`AreaTex.h`, `SearchTex.h`).
+
+## CTB client library
+
+`thirdparty/ctb-client/` holds mctrig, the client library of Controller ToolBox (CTB) 0.6.23, copyright (C) 2026 the
+Controller ToolBox (CTB) contributors, GPL-2.0-or-later (`thirdparty/ctb-client/LICENSE`), used here under GPL-3.0 as
+"or later" allows. FH1-nx reads the analog triggers with it (`app/src/fh1_ctb_triggers.cpp`).
