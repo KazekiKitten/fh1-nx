@@ -472,6 +472,8 @@ add_executable(${FH1_TARGET}
     ${FH1_BASE_ONLY_SOURCES}
     ${FH1_ORPHAN_SOURCE}
     src/fh1_pgo.cpp
+    src/fh1_ctb_triggers.cpp
+    "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/ctb-client/mctrig.c"
     src/fh1_code_blocks.cpp
     src/fh1_small_alloc.cpp
     ${FH1_LIVE_SOURCES}
@@ -517,6 +519,7 @@ if(FH1_TITLE_UPDATE_V4)
     target_compile_definitions(${FH1_TARGET} PRIVATE PINYON_SHIFT_TITLE_UPDATE_V4=1)
 endif()
 target_include_directories(${FH1_TARGET} PRIVATE "${FH1_RENDERER_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/uam")
+target_include_directories(${FH1_TARGET} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../thirdparty/ctb-client")
 target_include_directories(${FH1_TARGET} BEFORE PRIVATE ${FH1_GPU_INCLUDES})
 if(REXGLUE_PLATFORM_SWITCH2)
     # SYSTEM, so after every other folder: Mesa's Vulkan headers are in it too, and the SDK has its own.

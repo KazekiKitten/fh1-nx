@@ -16,6 +16,8 @@ asset_pack_build = false
 input_xbox_layout = false
 # true: the right stick's vertical axis is analog triggers.
 input_right_stick_triggers = false
+# Analog L2/R2 from DualSense / DualShock 4 through Controller ToolBox; harmless without it.
+input_ctb_triggers = true
 # The settings menu: L + R + Minus. The SDK's debug overlay chord is off.
 pad_chord_game_menu = "LB+RB+BACK"
 pad_chord_debug_overlay = ""

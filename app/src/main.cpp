@@ -25,6 +25,7 @@
 #include "fh1_dk_graphics.h"
 #include "fh1_ajustes_graficos.h"
 #include "fh1_camara_inmersiva.h"
+#include "fh1_ctb_triggers.h"
 #include "fh1_dlc.h"
 #include "fh1_re_fixes.h"
 #include "fh1_pgo.h"
@@ -145,6 +146,7 @@ class Fh1NxApp : public rex::ReXApp {
     REXLOG_INFO("{}", fh1::code_blocks::Note());
     fh1::small_alloc::Enable();
     fh1nx::pgo::Start();
+    fh1nx::ctb::Start();  // analog L2/R2 through Controller ToolBox, if the console has it
     // Marketplace DLC root, raw STFS auto-import, hidden DLC filter, and base Rally adapter overlay. The player's own
     // saves: packs installed there are not copied to the cheats' profile.
     fh1nx::dlc::InitializeRuntime(runtime(), rex::filesystem::GetExecutableFolder(), own_saves_, game_data_root());
@@ -186,6 +188,7 @@ class Fh1NxApp : public rex::ReXApp {
     menu_.reset();  // its host UI before the presenter and the drawer go
     fh1::perfil::Desinstalar();  // before the drawer the window removes itself from
     fh1nx::pgo::Stop();
+    fh1nx::ctb::Stop();
   }
 
   void OnPostInitLogging() override {

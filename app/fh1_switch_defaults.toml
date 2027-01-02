@@ -18,6 +18,8 @@ asset_pack_build = false
 input_xbox_layout = false
 # The right stick is the camera; true makes its vertical axis analog triggers (CONTROLS page; L + R + right stick click).
 input_right_stick_triggers = false
+# Analog L2/R2 from DualSense / DualShock 4 through Controller ToolBox; harmless without it.
+input_ctb_triggers = true
 # The swapchain presents the newest image at each refresh (interval 0); true waits for one refresh an image.
 fh1_vsync = false
 # The settings menu (app/src/fh1_menu.cpp): L + R + Minus, through the SDK's chord, which hides those buttons from the

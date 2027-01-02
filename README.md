@@ -107,10 +107,15 @@ ones you're most likely to want:
 | `fh1_vsync` | (Switch 1) `true` keeps every image on the screen for at least one refresh (60 FPS at most); `false` (default) always shows the newest one |
 | `input_xbox_layout` | `true` maps the buttons by position like an Xbox pad instead of by letter |
 | `input_right_stick_triggers` | `true` makes the right stick analog triggers: up is the throttle, down the brake |
+| `input_ctb_triggers` | `true` (default) reads analog L2/R2 from a DualSense or DualShock 4 through [Controller ToolBox](https://github.com/zktvml/Controller-ToolBox-CTB) (its Mission Control for Bluetooth, sys-con for USB). Without CTB it does nothing and ZL/ZR work as before |
 
 The settings menu (**L + R + Minus**, or SETTINGS in the pause menu) changes these while you play: VSYNC is on its
-PERFORMANCE page, FACE BUTTONS and RIGHT STICK TRIGGERS on CONTROLS, and LIGHTING has saturation, contrast, brightness,
+PERFORMANCE page, FACE BUTTONS, RIGHT STICK TRIGGERS and ANALOG TRIGGERS (CTB) on CONTROLS, and LIGHTING has saturation, contrast, brightness,
 gamma and colour temperature. **L + R + right stick click** also turns the right stick's triggers on and off. Any controller you connect plays right away, together with the ones already there.
+
+With CTB installed, gas and brake are analog and work together, and the right stick stays the camera. It covers player
+slots 1-4; the Joy-Con in handheld mode, and pads without analog triggers, stay on/off. Keep CTB's own "gas/brake on
+the right stick" (`trigger_stick`) off, or CTB takes the stick before the game sees it.
 
 GAMEPLAY has the dynamic weather (WEATHER, COLD FRONT, and RACE WEATHER, which keeps races clear unless you change it),
 CUSTOM RACE (Title Update 4: Minus on the card of an event you've won), SHORTER LOADING and IMMERSIVE CAMERA, all on by

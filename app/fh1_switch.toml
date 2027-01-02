@@ -107,6 +107,10 @@
 # trigger). ZL and ZR still work, and the stick no longer moves the camera up and down. false is the default.
 #input_right_stick_triggers = false
 
+# Analog triggers (CONTROLS page, live): DualSense / DualShock 4 L2 and R2 through Controller ToolBox (CTB). Does nothing
+# without CTB, where ZL and ZR stay on or off. true is the default.
+#input_ctb_triggers = true
+
 # ---- Troubleshooting ---------------------------------------------------------------------------------------------
 
 # Log file logs/fh1nx_NNN.log next to the game. Useful for bug reports; turning it off saves a little SD writing.
